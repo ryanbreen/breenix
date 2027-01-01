@@ -150,6 +150,13 @@ pub mod measurement {
         WORKER_START_REFUSED.with(core::cell::Cell::get)
     }
     std::thread_local! {
+        static WORKER_STAYS: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+    /// While `stays`, a stop on this thread finds the commit worker still in
+    /// a pass, as on a disk that is slow.
+    pub fn keep_worker_busy(stays: bool) { WORKER_STAYS.with(|cell| cell.set(stays)); }
+    pub(super) fn worker_stays() -> bool { WORKER_STAYS.with(core::cell::Cell::get) }
+    std::thread_local! {
         static PRICING_REFUSED: core::cell::Cell<Option<super::ops::Error>> = const { core::cell::Cell::new(None) };
     }
     /// While `Some(error)`, each trial on this thread that prices the
@@ -883,6 +890,10 @@ mod search_fingers;
 mod extent_runs;
 
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/many_extents.rs"]
+mod many_extents;
+
+#[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/fill_interface.rs"]
 mod fill_interface;
 
@@ -1450,8 +1461,7 @@ struct StopFound {
     // Nor did the commits that were waited for give it any.
     full: bool,
 }
-/// The thread that stops a mount on a loop device, or any as the machine goes
-/// down (`stop_mount`), and its deadline.
+/// The thread that stops a mount (`stop_mount`), and its deadline.
 #[derive(Default)]
 struct Stopping {
     thread: core::sync::atomic::AtomicUsize,
@@ -3694,9 +3704,12 @@ impl InodeCache {
 impl<W: Wait> MountState<W> {
     /// Record a refused publication or replay step: a retry waits for the memory
     /// epoch to move. One of a commit that swap waits for must not wait for good.
-    fn wait_for_memory(&mut self) {
+    fn wait_for_memory(&mut self) { self.wait_to_retry(Errno(ENOMEM)) }
+    /// `wait_for_memory` for a step that `refusal` ended. Only a shortage of
+    /// memory has more set aside.
+    fn wait_to_retry(&mut self, refusal: Errno) {
         let last = self.memory_wait;
-        self.memory_wait = Some(if crate::task::park::paging() && memory::ready(last) {
+        self.memory_wait = Some(if refusal == Errno(ENOMEM) && crate::task::park::paging() && memory::ready(last) {
             memory::ran_out(last)
         } else {
             memory::Refused { epoch: memory::epoch(), ..last.unwrap_or_default() }
@@ -3978,18 +3991,8 @@ impl<W: Wait> MountState<W> {
     fn attrs(&mut self, ino: u64) -> Result<NodeAttrs, Errno> {
         let mut inode = self.inode(ino)?;
         if self.page_indexes(ino).next().is_some() {
-            let result = self.files.extents(ino);
-            let extents = self.observed(result)?;
-            // Both are in file order.
-            let mut extents = extents.iter().map(|(k, e)|
-                (k.offset, k.offset + u64::from(e.num_blocks) * BLOCK_SIZE as u64)).peekable();
-            inode.nblocks += self.page_indexes(ino)
-                .filter(|page| {
-                    let offset = page * BLOCK_SIZE as u64;
-                    while extents.next_if(|&(_, end)| end <= offset).is_some() {}
-                    extents.peek().is_none_or(|&(start, _)| offset < start)
-                })
-                .count() as u64;
+            let result = self.files.unmapped(ino, self.page_indexes(ino));
+            inode.nblocks += self.observed(result)?;
         }
         attributes(ino, inode)
     }
@@ -4406,13 +4409,11 @@ impl<W: Wait> MountState<W> {
                     self.next_files = Some(copy);
                     self.replay_cursor = ReplayCursor::default();
                 }
-                // A refusal in the copy's tree or space maps arrives as a
-                // metadata allocation failure (review C1): classify by errno.
-                Err(error) if errno(error) == Errno(ENOMEM) => {
-                    self.wait_for_memory();
+                Err(error) => {
+                    let Some(refusal) = refusal(error) else { return Replayed::Failed(error) };
+                    self.wait_to_retry(refusal);
                     return Replayed::More;
                 }
-                Err(error) => return Replayed::Failed(error),
             }
         }
         let (Some(next), Some(log)) = (self.next_files.as_mut(), self.files.log.as_ref()) else {
@@ -4431,16 +4432,17 @@ impl<W: Wait> MountState<W> {
                 // DEV-88(3): the copy holds a prefix of the replay and perhaps
                 // part of a change. N's installed view and N+1's record are
                 // unchanged: drop the copy outside the exclusion and replay
-                // the whole record again when memory frees.
-                Err(error) if errno(error) == Errno(ENOMEM) => {
+                // the whole record again when memory frees. A read that was
+                // refused before the device took it goes the same way.
+                Err(error) => {
+                    let Some(refusal) = refusal(error) else { return Replayed::Failed(error) };
                     let copy = self.next_files.take();
-                    self.wait_for_memory();
+                    self.wait_to_retry(refusal);
                     if self.stale_views.is_none() {
                         self.stale_views = copy.map(|copy| (*copy, None, None));
                     }
                     return Replayed::More;
                 }
-                Err(error) => return Replayed::Failed(error),
             }
         }
         if log.get(self.replay_cursor).is_some() { Replayed::More } else { Replayed::Done }
@@ -4591,21 +4593,15 @@ impl<W: Wait> MountState<W> {
         #[cfg(test)]
         super::btree::measurement::refresh_call();
         if result.is_ok() { self.fresh = false; }
-        // A storage/allocation failure may have interrupted a multi-item edit.
-        // Do not publish that transaction. Reservation refusals return before
-        // mutation via admission; an ENOSPC here is still a bug.
+        // An edit that failed before its first change left the transaction as
+        // it was. The mount fails only for what such an edit found on the
+        // disk. No memory, no space, a limit, and a read that was refused or
+        // whose wait for its turn ended are errors of this call alone
+        // (docs/fs/breenfs-read-only.md).
         if let Err(error) = result.as_ref() {
             self.record_metadata(*error);
-            match (error, errno(*error)) {
-                // Admission expiry here stopped an edit already in custody.
-                // Keep the failed generation from being published.
-                (ops::Error::Metadata(super::btree::ReadFailure {
-                    cause: super::btree::ReadCause::Ahci(
-                        crate::block::read_failure::AhciReadError::AdmissionTimeout
-                    ), ..
-                }), _) => self.fail("edited", Errno(EIO)),
-                (_, error @ Errno(EIO | ENOSPC)) => self.fail("edited", error),
-                _ => {}
+            if latches_on_read(*error) {
+                self.fail("edited", Errno(EIO));
             }
         }
         // An error after the operation's first change poisoned the open
@@ -5001,7 +4997,7 @@ impl<W: Wait> MountState<W> {
                 edit(&mut trial)?;
                 let mut step = None;
                 if bounded && !trial.serve_closed_orphans() { return Ok(false); }
-                trial.prepare_commit_trimming(bound, bounded.then_some(&mut step))?;
+                trial.prepare_commit_trimming(bound, bounded.then_some(&mut step), ops::TRIM_BATCH)?;
                 let (blocks, units) = trial.free_capacity();
                 let floor = if trial.waiting_releases() > waiting {
                     trial.single_root_floor()
@@ -5078,10 +5074,11 @@ impl<W: Wait> MountState<W> {
         // (lock_order). Its uncopied nodes are priced at the most a path has,
         // the root's level plus one, so the price is no lower than the
         // worker's for the same batch.
-        let result = self.files.reservation_paths(ino);
-        let mut paths = self.observed(result)?;
+        let result = self.files.batch_paths(ino, floor, ops::TRIM_BATCH, false);
+        let (mut paths, _) = self.observed(result)?;
         paths.uncopied_fs_nodes = paths.uncopied_fs_nodes.checked_add(paths.fs_height + 1).ok_or(Errno(ENOSPC))?;
-        let batch = trim_batch_estimate(&paths).ok_or(Errno(ENOSPC))?.blocks().map_err(|_| Errno(ENOSPC))?;
+        let batch = trim_batch_estimate(&paths, ops::TRIM_BATCH).ok_or(Errno(ENOSPC))?
+            .blocks().map_err(|_| Errno(ENOSPC))?;
         self.reserve_data_and(ino, floor, usize::from(mapped_tail), Operation::Truncate, false, batch, checked)
     }
     /// `reserve_data`, with `extra` blocks for edits planned outside the
@@ -5157,11 +5154,11 @@ impl<W: Wait> MountState<W> {
             .and_then(|n| n.checked_mul(4 * (paths.fs_height + 2)))
             .and_then(|n| n.checked_add(carved))
             .ok_or(Errno(ENOSPC))?;
-        // The file's nodes that its runs and its INODE item can reach: every
-        // one of them for new data, whose runs are not counted one by one.
-        let uncopied_fs_nodes = if operation == Operation::InPlace {
-            paths.uncopied_fs_nodes.min((3 * runs + 1) * (paths.fs_height + 1))
-        } else { paths.uncopied_fs_nodes };
+        // The file's nodes that its runs and its INODE item can reach. New
+        // data is priced as if each page were a run, with the two leaves
+        // that the neighbours of a data run it cuts can reach.
+        let reached = if operation == Operation::InPlace { 3 * runs + 1 } else { 5 * pages + 1 };
+        let uncopied_fs_nodes = paths.uncopied_fs_nodes.min(reached.saturating_mul(paths.fs_height + 1));
         let copies = uncopied_fs_nodes.checked_add(fs_levels).ok_or(Errno(ENOSPC))?;
         let shared = paths.shared_copy_changes(copies).ok_or(Errno(ENOSPC))?;
         let space_changes = copies.checked_add(pages)
@@ -5477,19 +5474,22 @@ impl<W: Wait> MountState<W> {
         operation: Operation,
     ) -> Result<Grant, AdmissionError> {
         let result = self.files.metadata_reservation_paths(objects, new_inode, orphans);
-        let paths = self.observed(result)?;
+        let mut paths = self.observed(result)?;
+        // An edit copies at most four nodes of each level, whatever else the
+        // objects hold.
+        paths.uncopied_fs_nodes = paths.uncopied_fs_nodes.min(edits.max(3).saturating_mul(4 * (paths.fs_height + 2)));
         let estimate = metadata_estimate(&paths, edits).ok_or(Errno(ENOSPC))?;
         // The objects share one tree (metadata_reservation_paths).
         let tree = objects.iter().copied().min().unwrap_or(2);
         let estimate = self.with_orphan_growth(estimate, tree, edits)?;
         self.reserve_namespace(estimate, operation)
     }
-    /// One batch of `ino`'s pending trim, priced as the worker prices it
-    /// (review M7).
-    fn reserve_trim_batch(&mut self, ino: u64) -> Result<Grant, AdmissionError> {
-        let result = self.files.metadata_reservation_paths(&[ino], false, true);
-        let paths = self.observed(result)?;
-        let estimate = trim_batch_estimate(&paths).ok_or(Errno(ENOSPC))?;
+    /// One batch of changes to `ino`'s extents from `start` on, as its
+    /// pending trim's next, priced as the worker prices it (review M7).
+    fn reserve_trim_batch(&mut self, ino: u64, start: u64) -> Result<Grant, AdmissionError> {
+        let result = self.files.trim_paths(ino, start, ops::TRIM_BATCH, false);
+        let (paths, _) = self.observed(result)?;
+        let estimate = trim_batch_estimate(&paths, ops::TRIM_BATCH).ok_or(Errno(ENOSPC))?;
         let estimate = self.with_orphan_growth(estimate, ino, 3)?;
         self.reserve_namespace(estimate, Operation::Truncate)
     }
@@ -5550,18 +5550,34 @@ impl<W: Wait> MountState<W> {
             // return unused worst-case paths (E24 ledger 509(n)).
             let space = replay_space.unwrap_or(self.replay_space);
             let debt = self.metadata_debt(space, true);
-            let debt = match debt {
-                Ok(debt) => debt,
-                Err(error) => {
+            let mut retained = match debt {
+                Ok(debt) => debt.saturating_sub(self.metadata_reserved),
+                Err(error) if latches_on_read(error) => {
                     self.reservations.release(grant);
                     return self.edited(objects, Err(error));
                 }
+                // The change is made and what it owes is not known now: keep
+                // all that was granted for it.
+                Err(_) => grant.blocks(),
             };
-            let retained = debt.saturating_sub(self.metadata_reserved);
-            if retained > grant.blocks()
-                || (replay_space.is_none() && self.reservations.settle(&mut grant, retained).is_err()) {
-                self.reservations.release(grant);
-                return self.edited(objects, Err(ops::Error::ENOSPC));
+            if retained > grant.blocks() {
+                // The change owes more than was foreseen. It is made, so the
+                // rest has to be had now, or the generation that holds it may
+                // not fit on the disk.
+                let more = self.grants.try_reserve(2).ok()
+                    .and_then(|()| self.reserve_blocks(retained - grant.blocks(), Operation::Truncate).ok());
+                let Some(more) = more else {
+                    self.reservations.release(grant);
+                    self.fail("unfunded-edit", Errno(ENOSPC));
+                    return self.edited(objects, Err(ops::Error::ENOSPC));
+                };
+                self.metadata_reserved += more.blocks();
+                retained -= more.blocks();
+                self.grants.push(more);
+            }
+            // `retained` is at most the grant, so this cannot be refused.
+            if replay_space.is_none() {
+                let _ = self.reservations.settle(&mut grant, retained);
             }
             // The real replay may copy different paths. Keep its FS bound
             // until publication, even if the scratch edit used fewer nodes.
@@ -6132,6 +6148,9 @@ struct FrozenGeneration<W: Wait + 'static> {
     below_hold: bool,
     // No room for new data was left at the freeze (`Files::set_thrift`).
     thrift: bool,
+    // Memory is short, so that a larger batch of the cleanup could be refused
+    // each time N is prepared: the smallest one runs.
+    narrow: bool,
     unchanged: bool,
     free_blocks: u64,
     // A journalled (BreenFS v2) mount's generation: its grants settle to its
@@ -6191,7 +6210,7 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
                 match apply_inode_touches(files, ino, Stamps::default(), stamps) {
                     // Times alone: the file's own node is the bad one.
                     Err(error) if self.last && latches_on_read(error) => continue,
-                    applied => applied.map_err(|error| ("apply-touches", errno(error)))?,
+                    applied => applied.map_err(|error| ("apply-touches", step_errno(error)))?,
                 };
                 touched.push(ino);
             }
@@ -6233,7 +6252,7 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
                 Ok(inode) => inode.size,
                 // Closed orphans are reclaimed by preparation below.
                 Err(ops::Error::ENOENT) => continue,
-                Err(e) => return Err(errno(e)),
+                Err(e) => return Err(step_errno(e)),
             };
             // Each run's drain changes only the inode's nblocks.
             node.pages.stage_runs_shared(size.max(node.allocated_end), |offset, length, fill| {
@@ -6242,8 +6261,8 @@ impl<W: Wait + 'static> FrozenGeneration<W> {
                 let visible = size.saturating_sub(offset).min(length as u64) as usize;
                 files.drain_filled(device, ino, offset, length, &|out| {
                     out.put_fill(visible, fill);
-                }, self.credits.is_some()).map_err(errno)?;
-                stream.write_placed(files, joined).map_err(errno)
+                }, self.credits.is_some()).map_err(step_errno)?;
+                stream.write_placed(files, joined).map_err(step_errno)
             })?;
         }
         Ok(())
@@ -7706,7 +7725,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let bytes = btree::search(&store, root.root, ops::key(2, format::INODE, 0))
                 .map_err(|error| errno(error.into()))?
                 .ok_or(Errno(EIO))?;
-            let inode = Inode::decode(&bytes).map_err(|_| Errno(EIO))?;
+            let inode = ops::decode_inode(&bytes).map_err(|_| Errno(EIO))?;
             if inode.mode & 0o170000 != 0o040000 || inode.parent != 2 || inode.nlink < 2 {
                 return Err(Errno(EIO));
             }
@@ -7752,7 +7771,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         self.inner.freeze.wait_for_pause()
     }
-    /// The deadline of the caller's waits while it stops this loop mount; other
+    /// The deadline of the caller's waits while it stops this mount; other
     /// callers have no deadline. A wait for the dirty limit or for space can
     /// then be one for the filesystem with the device's file, which can be
     /// frozen. ETIMEDOUT once it has passed.
@@ -8704,9 +8723,11 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             let generation = state.durable.generation;
             let waits_for_view = generation < *views_end.get_or_insert(generation.saturating_add(SCRATCH_WAITS));
-            if limit.is_none() && state.pending.is_some() && waits_for_view {
+            if state.pending.is_some() && waits_for_view {
                 // A frozen generation's releases and grants settle only at its
-                // install. Wait for it before fixing this refusal's bound.
+                // install. Wait for it before fixing this refusal's bound, and
+                // ask for no other until then: the worker would begin that one
+                // before this request can look at trees without a view.
                 self.note_refusal(&state, cost, state.durable.generation.saturating_add(1), Some(denial));
                 let observed = self.inner.signal.epoch();
                 drop(state);
@@ -8874,14 +8895,14 @@ impl<W: Wait + 'static> BreenFs<W> {
         split: Split,
         incoming: u64,
     ) -> Result<MountGuard<'a, MountState<W>>, Errno> {
-        while state.files.pending_trim(ino).is_some_and(|recorded| end > recorded) {
+        while let Some(recorded) = state.files.pending_trim(ino).filter(|&recorded| end > recorded) {
             // A write holds the raw lock (`mutation_admission_lock`), and the
             // batch edits the tree: settle the front end first (#3618 review).
             state = self.front_settled(state)?;
             let (mut next, grant) = self.reserve_with_pressure(
                 cost, state, || self.admit_data(ino, incoming, split, cost), |state| {
                     state.root_change(ino, &self.inner.root_frozen)?;
-                    state.reserve_trim_batch(ino)
+                    state.reserve_trim_batch(ino, recorded)
                 })?;
             if next.files.front_pending() && !self.is_worker() {
                 // A front-end change landed while the reservation waited
@@ -9306,12 +9327,14 @@ impl<W: Wait + 'static> BreenFs<W> {
                     let deferred = error == Errno(EAGAIN)
                         && self.inner.worker_deferred.swap(false, Ordering::AcqRel)
                         || error == Errno(EROFS) && !state.failed && state.stops != stops;
-                    if error == Errno(ENOMEM) || error == Errno(ENOSPC) || deferred {
+                    // A read was refused, or its wait for its turn ended.
+                    let refused = matches!(error, Errno(EINTR | EAGAIN | ETIMEDOUT));
+                    if error == Errno(ENOMEM) || error == Errno(ENOSPC) || deferred || refused {
                         // Keep dirty custody. Defer ENOSPC to the next interval.
                         // Pressure publication wakes this worker and creates new
                         // PENDING metadata even if no data space becomes available;
                         // retrying on that wake would force commits indefinitely.
-                        if error == Errno(ENOSPC) {
+                        if error == Errno(ENOSPC) || (refused && !deferred) {
                             state.mapping_retry_ns = now_ns.saturating_add(COMMIT_INTERVAL_NS);
                         }
                         self.inner.signal.mappings.store(true, Ordering::Release);
@@ -9974,14 +9997,14 @@ impl<W: Wait + 'static> BreenFs<W> {
             // stays open and the requests that made it due are kept for the
             // retry (E1-15). The freeze takes the copy preparation edits
             // before it moves any map (DEV-88(3)), so it refuses the same way.
-            let refused = |state: &mut MountState<W>, error| {
+            let refused = |state: &mut MountState<W>, refusal| {
                 if fsync { self.inner.signal.requested.store(true, Ordering::Release); }
                 if pressure { self.inner.signal.pressure.store(true, Ordering::Release); }
                 // A throttled writer's ask, too (#3384 review).
                 state.dirty_charge.ask(asked);
                 state.reservation_pressure |= reservation_pressure;
-                state.wait_for_memory();
-                Err(error)
+                state.wait_to_retry(refusal);
+                Err(Errno(ENOMEM))
             };
             if !protected && !memory::ready(state.memory_wait) {
                 return refused(state, Errno(ENOMEM));
@@ -10010,7 +10033,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             let _step = crate::profile::Step::enter(crate::profile::CK_FREEZE);
             if let Err(error) = self.apply_deferred_prefix(state, prefix) {
-                if error == Errno(ENOMEM) { return refused(state, error); }
+                if runs_again(error) { return refused(state, error); }
                 self.latch_overlay();
                 state.fail("deferred-namespace", error);
                 return Err(Errno(EIO));
@@ -10027,12 +10050,12 @@ impl<W: Wait + 'static> BreenFs<W> {
                     #[cfg(test)] measurement::phase(1);
                     break frozen;
                 }
-                // freeze refuses memory only before any map moves (review C3):
-                // the generation is still open, as after a refused write group.
-                Err(Errno(ENOMEM)) => {
+                // freeze refuses only before any map moves (review C3): the
+                // generation is still open, as after a refused write group.
+                Err(refusal) if runs_again(refusal) => {
                     state.orphan_floor = floor;
                     state.orphans_asked = orphans;
-                    return refused(state, Errno(ENOMEM));
+                    return refused(state, refusal);
                 }
                 Err(error) => {
                     self.latch_overlay();
@@ -10115,7 +10138,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let prepared = match prepared {
             Ok(prepared) => prepared,
             // DEV-88(3): only the preparation's copy is lost.
-            Err((_, Errno(ENOMEM))) if !protected => return self.park(frozen),
+            Err((_, refusal)) if runs_again(refusal) && !protected => return self.park(frozen, refusal),
             Err((branch, error)) => return self.abandon(frozen, branch, error),
         };
         self.settle_prepared(&mut frozen, prepared.prepared.superblock());
@@ -10182,15 +10205,6 @@ impl<W: Wait + 'static> BreenFs<W> {
         } = preparation;
         // prepare_frozen reserved this room before it took any of the grants.
         let trimmed = trim.is_some();
-        if let Some(grant) = trim { frozen.grants.push(grant); }
-        if let Some(grant) = reclaim { frozen.grants.push(grant); }
-        let reap = match reap {
-            Some(grant) => {
-                frozen.grants.push(grant);
-                true
-            }
-            None => false,
-        };
         {
             // The block cache holds no file data (docs/plans/e3-page-cache.md
             // 14), so N's data blocks have no stale copy to retire there.
@@ -10243,6 +10257,26 @@ impl<W: Wait + 'static> BreenFs<W> {
                 #[cfg(feature = "breenfs_corrupt_inject")]
                 injection,
             )
+        };
+        // No memory for a write, or its wait for its turn ended, before a
+        // superblock names anything of N: nothing on the disk has changed for
+        // a reader, so N is prepared and written again later.
+        let again = result.err().filter(|error| error.runs_again() && !protected && frozen.credits.is_none());
+        if let Some(error) = again {
+            let _ = stream.finish();
+            for grant in [trim, reclaim, reap].into_iter().flatten() { frozen.ledger.release(grant); }
+            self.inner.decoded.finish_adoption(&prepared);
+            drop((next, replay_copy, prepared, publication));
+            // What this attempt staged would refuse the next one its blocks.
+            drop(group);
+            self.inner.cache.buffers().discard_abandoned(self.inner.device.identity());
+            let refusal = if error.block_error == BlockError::OutOfMemory { ENOMEM } else { EAGAIN };
+            return self.park(frozen, Errno(refusal));
+        }
+        let reap = {
+            let reaped = reap.is_some();
+            for grant in [trim, reclaim, reap].into_iter().flatten() { frozen.grants.push(grant); }
+            reaped
         };
         #[cfg(all(target_arch = "aarch64", feature = "profile"))]
         let _install = crate::profile::Step::enter(crate::profile::CK_INSTALL);
@@ -10510,11 +10544,11 @@ impl<W: Wait + 'static> BreenFs<W> {
                     };
                     match restarted {
                         Ok(copy) => copy,
-                        Err(error) if errno(error) == Errno(ENOMEM) => {
-                            state.wait_for_memory();
-                            return Err(Errno(ENOMEM));
-                        }
                         Err(error) => {
+                            if let Some(refusal) = refusal(error) {
+                                state.wait_to_retry(refusal);
+                                return Err(Errno(ENOMEM));
+                            }
                             self.fail_away(guard, None, segments, Some(error));
                             return Ok(None);
                         }
@@ -10586,10 +10620,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                 (result, more)
             };
             if let Err(error) = tail {
-                if errno(error) == Errno(ENOMEM) {
+                if let Some(refusal) = refusal(error) {
                     // The rest stays in the log; the segments are parked.
                     state.replay_segments = segments;
-                    state.wait_for_memory();
+                    state.wait_to_retry(refusal);
                     drop(guard);
                     drop(copy);
                     return Err(Errno(ENOMEM));
@@ -10625,14 +10659,15 @@ impl<W: Wait + 'static> BreenFs<W> {
             records.nth(replayed - 1);
         }
     }
-    /// An off-lock round failed. For memory: drop the copy and park the
-    /// segments, so the next pass restarts from N's installed view and
-    /// applies the record again from its start (DEV-88(3)). Otherwise as `fail_away`.
+    /// An off-lock round failed. For memory, or a refused read: drop the copy
+    /// and park the segments, so the next pass restarts from N's installed view
+    /// and applies the record again from its start (DEV-88(3)). Otherwise as
+    /// `fail_away`.
     fn replay_refused(&self, copy: Box<FilesView<W>>, segments: [ReplayLog; REPLAY_ROUNDS], error: ops::Error) -> Result<(), Errno> {
-        if errno(error) != Errno(ENOMEM) {
+        let Some(refusal) = refusal(error) else {
             self.fail_away(self.inner.state.lock(), Some(copy), segments, Some(error));
             return Ok(());
-        }
+        };
         drop(copy);
         let mut state = self.inner.state.lock();
         if state.failed {
@@ -10640,7 +10675,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             return Ok(());
         }
         state.replay_segments = segments;
-        state.wait_for_memory();
+        state.wait_to_retry(refusal);
         Err(Errno(ENOMEM))
     }
     /// End a worker-held replay that cannot finish. With `error` on a
@@ -10721,7 +10756,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             None => {
                 let store = self.inner.cache.store(self.inner.device.clone(), frozen.commit.durable(), &self.inner.decoded);
                 let attempt = if funded { frozen.seed.restart_journaled(store) } else { frozen.seed.restart_copy(store) };
-                attempt.map_err(|error| ("restart-preparation", errno(error)))?
+                attempt.map_err(|error| ("restart-preparation", step_errno(error)))?
             }
         };
         let result = self.prepare_attempt(frozen, &mut files, slot, stream);
@@ -10760,7 +10795,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             while next < frozen.front.len() {
                 preemption_point();
                 // A run of removals goes as one batch.
-                next += replay_next(files, frozen.front[next..].iter()).map_err(|error| ("front-apply", errno(error)))?;
+                next += replay_next(files, frozen.front[next..].iter()).map_err(|error| ("front-apply", step_errno(error)))?;
             }
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             lap.lap(crate::profile::WORK_CK_REPLAY);
@@ -10821,18 +10856,27 @@ impl<W: Wait + 'static> BreenFs<W> {
             if services && files.prices_deferred_orphans() && frozen.grants.try_reserve(1).is_ok() {
                 reclaim = deferred_orphans_fit(frozen, files, bound);
             }
-            let trim_paths = if services { files.next_trim_paths()? } else { None };
+            let steps = services && files.has_service_work();
             #[cfg(test)]
-            let trim_paths = trim_paths.filter(|_| !measurement::service_step_refused());
-            if let Some(paths) = trim_paths {
-                if frozen.grants.try_reserve(1 + usize::from(frozen.reap) + usize::from(reclaim.is_some())).is_ok() {
-                    let blocks = trim_batch_estimate(&paths).ok_or(ops::Error::ENOSPC)?.blocks()
+            let steps = steps && !measurement::service_step_refused();
+            let mut items = ops::TRIM_BATCH;
+            if steps && frozen.grants.try_reserve(1 + usize::from(frozen.reap) + usize::from(reclaim.is_some())).is_ok() {
+                for batch in ops::SERVICE_BATCHES {
+                    if frozen.narrow && batch != ops::TRIM_BATCH { continue; }
+                    let Some((paths, found)) = files.next_trim_paths(batch)? else { break };
+                    // A smaller batch takes most of them.
+                    if found <= batch / 2 && batch != ops::TRIM_BATCH { continue; }
+                    let blocks = trim_batch_estimate(&paths, found).ok_or(ops::Error::ENOSPC)?.blocks()
                         .map_err(|_| ops::Error::ENOSPC)?;
-                    trim = frozen.reserve_service(blocks, Operation::Truncate,
-                        files.free_capacity(), files.single_root_service_floor());
-                    if trim.is_none() && frozen.single_root {
-                        trim = settled_service(frozen, files, bound)?;
-                    }
+                    // Only the smallest may take the volume below R, where a
+                    // change of its user has to wait or is refused.
+                    let floor = if batch == ops::TRIM_BATCH { files.single_root_service_floor() } else { files.single_root_floor() };
+                    trim = frozen.reserve_service(blocks, Operation::Truncate, files.free_capacity(), floor);
+                    items = batch;
+                    if trim.is_some() { break; }
+                }
+                if trim.is_none() && frozen.single_root {
+                    trim = settled_service(frozen, files, bound)?;
                 }
             }
             let batch = trim.is_some().then_some(&mut trimmed);
@@ -10847,7 +10891,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let txn = if unchanged {
                 files.prepare_fence(bound)?
             } else {
-                files.prepare_commit_trimming(bound, batch)?
+                files.prepare_commit_trimming(bound, batch, items)?
             };
             // Install refreshes the trimmed file's cached inode, whose
             // nblocks the batch changed.
@@ -10874,7 +10918,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             Ok(txn.dead_count())
         })();
-        let rest = reaped.map_err(|error| ("prepare-reap", errno(error))).and_then(|dead_remaining| {
+        let rest = reaped.map_err(|error| ("prepare-reap", step_errno(error))).and_then(|dead_remaining| {
             let prepared = {
                 let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareFiles);
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
@@ -10902,7 +10946,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let next_step = crate::profile::Step::enter(crate::profile::CK_NEXT_VIEW);
             {
                 let _next = self.inner.costs.span(CostOp::Commit, CostPhase::NextFilesView);
-                files.next_generation(store, sb).map_err(|error| ("open-next-generation", errno(error)))?;
+                files.next_generation(store, sb).map_err(|error| ("open-next-generation", step_errno(error)))?;
             }
             // N+1's record replays onto a copy of the next view, so a refused
             // replay restarts from the view as installed (DEV-88(3)). The copy
@@ -10911,7 +10955,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let replay_copy = if replay && frozen.credits.is_none() {
                 Some(files.restart_copy(files.store().sibling())
                     .and_then(|copy| Box::try_new(copy).map_err(|_| ops::Error::ENOMEM))
-                    .map_err(|error| ("open-next-generation", errno(error)))?)
+                    .map_err(|error| ("open-next-generation", step_errno(error)))?)
             } else { None };
             #[cfg(all(target_arch = "aarch64", feature = "profile"))]
             drop(next_step);
@@ -11071,7 +11115,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         });
         if let Err(error) = result {
             state.record_metadata(error);
-            return Err(errno(error));
+            return Err(step_errno(error));
         }
         match &record.action {
             overlay::Action::Unlink | overlay::Action::Rmdir => {
@@ -11095,15 +11139,17 @@ impl<W: Wait + 'static> BreenFs<W> {
         Ok(())
     }
 
-    /// The heap refused frozen N's preparation (DEV-88(3)). Drop the copy and
-    /// keep N, unchanged since its freeze, for a retry once memory frees. N's
+    /// The heap refused frozen N's preparation (DEV-88(3)), or a request of N's
+    /// was refused before the device took it. Drop the copy and keep N,
+    /// unchanged since its freeze, for a retry once memory frees. N's
     /// receipts keep waiting and the mount stays writable.
-    fn park(&self, mut frozen: Box<FrozenGeneration<W>>) -> Result<bool, Errno> {
-        // Before `wait_for_memory` looks at what is free.
+    fn park(&self, mut frozen: Box<FrozenGeneration<W>>, refusal: Errno) -> Result<bool, Errno> {
+        // Before `wait_to_retry` looks at what is free.
         drop(frozen.files.take());
+        frozen.narrow |= refusal == Errno(ENOMEM);
         {
             let mut state = self.mutation_lock(CostOp::Commit);
-            state.wait_for_memory();
+            state.wait_to_retry(refusal);
             state.parked = Some(frozen);
         }
         // Waiters re-check; the worker is left to its retry delay, since a
@@ -11141,9 +11187,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         }).transpose()?;
         let funded = prefix.is_some() || state.deferred.as_ref().is_some_and(|deferred| deferred.credits.is_some());
         let views = if funded {
-            (checkpoint::persistent(|| state.files.files.fork(store)).map_err(errno)?, None)
+            (checkpoint::persistent(|| state.files.files.fork(store)).map_err(step_errno)?, None)
         } else {
-            let (scratch, files) = state.files.files.fork_restartable(store, preparation).map_err(errno)?;
+            let (scratch, files) = state.files.files.fork_restartable(store, preparation).map_err(step_errno)?;
             (scratch, Some(files))
         };
         self.finish_freeze(state, now_ns, prefix, storage, reader_base, views)
@@ -11253,6 +11299,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             ledger: state.reservations.clone(),
             reap,
             last: state.damaged.is_some(),
+            narrow: state.memory_wait.is_some(),
             single_root: state.roots.len() == 1,
             below_hold: state.below_hold(),
             thrift,
@@ -11326,12 +11373,23 @@ impl<W: Wait + 'static> BreenFs<W> {
                 &self.inner.journal_flushes);
             drop(entry);
             drop(runs);
+            let refused = matches!(&written, Err(super::commit::Error::BlockRead(error)) if super::btree::ReadCause::from(*error).refused());
             let mut guard = self.mutation_lock(CostOp::Fsync);
             let state = &mut *guard;
             let completed = state.journal.as_mut().map(|journal| journal.complete(slot, written));
             self.inner.signal.wake_waiters();
             let flushed = match completed {
                 Some(Ok(flushed)) => flushed,
+                // The ring has no whole entry here, so what follows this place
+                // would not be replayed. The mount goes on without the journal
+                // until a checkpoint holds the entry's changes (`usable`).
+                // This fsync takes one.
+                _ if refused && state.files.journal.is_some() => {
+                    if let Some(records) = state.files.journal.as_mut() { records.refused = true; }
+                    if let Some(journal) = state.journal.as_mut() { journal.fallbacks += 1; }
+                    note(reason::ALLOCATION);
+                    return None;
+                }
                 _ => {
                     state.fail("journal-append", Errno(EIO));
                     return Some(Err(Errno(EIO)));
@@ -11758,20 +11816,81 @@ impl<W: Wait + 'static> BreenFs<W> {
         // if SIGKILL arrives, as with the other lock-owning kernel sections.
         #[cfg(not(test))]
         let _custody = crate::task::thread::KillCustody::try_enter().ok_or(Errno(EINTR))?;
-        let stacked = self.inner.device.stacked();
+        // EBUSY while another thread stops this mount.
+        let _stopping = self.inner.stopping.enter(deadline)?;
+        let before = {
+            let mut state = self.inner.state.lock();
+            if state.closed {
+                // A stop that ended, whose caller then refused the unmount.
+                let ended = self.inner.signal.stop.load(Ordering::Acquire) && !self.inner.signal.started.load(Ordering::Acquire)
+                    && !self.inner.scrub_signal.started.load(Ordering::Acquire);
+                if !ended { return Err(Errno(EBUSY)); }
+                Some(if state.failed { Err(Errno(EIO)) } else { Ok(()) })
+            } else {
+                // Mapping writeback can request commits before admission closes.
+                // Those shutdown generations must not perform background reclamation.
+                state.reap_shutdown = true;
+                None
+            }
+        };
         // The machine goes down.
         let last = removal.is_none();
-        // EBUSY while another thread stops this mount.
-        let _stopping = if stacked || last { Some(self.inner.stopping.enter(deadline)?) } else { None };
-        // Mapping writeback can request commits before admission closes below.
-        // Those shutdown generations must not perform background reclamation.
-        self.inner.state.lock().reap_shutdown = true;
+        let stopped = match before {
+            Some(result) => Ok(result),
+            None => self.stop_service(last, deadline),
+        };
+        // Each step that cannot end now comes here, and the mount goes on whole
+        // until it is asked to stop again: with its changes, its worker, and
+        // its mappings. Only a scrub that ran stays canceled.
+        let result = match stopped {
+            Ok(result) => result,
+            Err(error) => {
+                let mut state = self.inner.state.lock();
+                state.closed = false;
+                // As `writes_out_first` left it for a damaged volume.
+                state.reap_shutdown = state.damaged.is_some();
+                drop(state);
+                // The worker found no mapping to serve while this was closed.
+                self.request_eviction();
+                return Err(match error {
+                    Errno(ETIMEDOUT) if self.inner.device.stacked() => Errno(EBUSY),
+                    // `unmount::stop_for_good` asks again after this one.
+                    Errno(EINTR) if last => Errno(EAGAIN),
+                    error => error,
+                });
+            }
+        };
+        // Drop service-owned VNodes before VFS checks external mount custody.
+        // A live binding still owns its VNode; init_service re-pins it if the
+        // caller refuses unmount and resumes this mount.
+        let (kept, failed) = {
+            let mut state = self.inner.state.lock();
+            for entry in state.nodes.values_mut() {
+                entry.mapped = None;
+            }
+            // The kept caches hold this mount's filesystem (4.2).
+            (state.with_caches_mut(core::mem::take), state.failed)
+        };
+        drop(kept);
+        // What a failed commit staged would refuse the blocks of the device's
+        // next mount, as the device and its cache outlive this one.
+        if self.inner.writable && (self.inner.device.stacked() || failed) {
+            self.inner.cache.buffers().discard_abandoned(self.inner.device.identity());
+        }
+        teardown_result(removal, result)
+    }
+    /// The steps of `stop_mount`: write everything out, close admission, and
+    /// end the scrub and the worker. What became of the last changes, once
+    /// nothing of the mount runs; or why that cannot be now, which leaves what
+    /// was set to the caller.
+    fn stop_service(&self, last: bool, deadline: u64) -> Result<Result<(), Errno>, Errno> {
+        let stacked = self.inner.device.stacked();
         // Writeback uses mutation admission, so stage before closing it.
         // Pages without space are lost when the machine goes down, whatever
         // this does. The rest is committed first.
         let mut full = false;
         // The freeze wrote everything out, and nothing changed since.
-        let frozen = removal.is_some() && self.inner.freeze.is_frozen();
+        let frozen = !last && self.inner.freeze.is_frozen();
         let mapped = if frozen {
             Ok(())
         } else if last {
@@ -11790,63 +11909,25 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             self.await_write_out(deadline);
         }
-        let late = stacked && mapped == Err(Errno(ETIMEDOUT));
-        if mapped == Err(Errno(ENOMEM)) || mapped == Err(Errno(ENOSPC)) || late {
-            self.inner.state.lock().reap_shutdown = false;
-            // No storage failure occurred. Preserve admission, service and
-            // dirty pins so the caller can retry teardown without data loss.
-            return if late { Err(Errno(EBUSY)) } else { mapped };
+        // Only what the disk said fails the volume, and the time that its
+        // disk did not keep as the machine goes down. After any other error
+        // the pages are dirty still, for the next try. The time can also pass
+        // while the filesystem that holds a loop device's file is frozen or
+        // short of memory.
+        match mapped {
+            Ok(()) | Err(Errno(EIO)) => {}
+            Err(Errno(ETIMEDOUT)) if last && !stacked => {}
+            Err(error) => return Err(error),
         }
         // Close mutation admission before requesting the final generation.
         // The worker remains live until that generation's receipt completes.
-        let signal = &self.inner.signal;
-        // What a failed commit staged would refuse the blocks of the device's
-        // next mount, as the device and its cache outlive this one.
-        let discard_abandoned = || {
-            if self.inner.writable && (stacked || self.inner.state.lock().failed) {
-                self.inner.cache.buffers().discard_abandoned(self.inner.device.identity());
-            }
-        };
         let (waited_before, waits_before) = {
             let mut state = self.inner.state.lock();
-            if state.closed {
-                if signal.stop.load(Ordering::Acquire) && !signal.started.load(Ordering::Acquire)
-                    && !self.inner.scrub_signal.started.load(Ordering::Acquire) {
-                    let result = if state.failed {
-                        Err(Errno(EIO))
-                    } else {
-                        Ok(())
-                    };
-                    for entry in state.nodes.values_mut() {
-                        entry.mapped = None;
-                    }
-                    // The kept caches hold this mount's filesystem (4.2).
-                    let kept = state.with_caches_mut(core::mem::take);
-                    drop(state);
-                    drop(kept);
-                    discard_abandoned();
-                    return teardown_result(removal, result);
-                }
-                return Err(Errno(EBUSY));
-            }
             state.closed = true;
             state.stops += 1;
             state.memory_waiting()
         };
-        // The time can pass while the filesystem that holds a loop device's file
-        // is frozen or short of memory. No storage has failed, so the mount
-        // keeps its changes and stays open for another try.
-        if let Err(error) = self.stop_scrub(deadline) {
-            if !stacked {
-                return Err(error);
-            }
-            let mut state = self.inner.state.lock();
-            state.closed = false;
-            state.reap_shutdown = false;
-            drop(state);
-            self.request_eviction();
-            return Err(Errno(EBUSY));
-        }
+        self.stop_scrub(deadline)?;
         let result = if frozen { Ok(()) } else { mapped.and_then(|()| self.sync_generation(Some(deadline), true)) };
         if let Err(error) = result {
             let mut state = self.inner.state.lock();
@@ -11858,58 +11939,51 @@ impl<W: Wait + 'static> BreenFs<W> {
             let waited = waited_before || waiting || waits != waits_before;
             // An allocation refusal is not a storage failure (DEV-79(3b),
             // review C7): the sync's retention was refused, or its deadline
-            // passed while N waits for memory. Reopen admission and report
-            // ENOMEM, so the caller can retry teardown, as after a refused
-            // writeback above. The scrub stopped above stays stopped.
+            // passed while N waits for memory. Report ENOMEM, so the caller
+            // can retry teardown, as after a refused writeback above.
             let late = error == Errno(ETIMEDOUT);
-            let refused = !state.failed && (error == Errno(ENOMEM) || (late && (waited || stacked)));
-            if refused {
-                state.closed = false;
-                state.reap_shutdown = false;
-                drop(state);
-                // The worker found no mapping to serve while this was closed.
-                self.request_eviction();
-                return Err(Errno(if late && !waited { EBUSY } else { ENOMEM }));
+            // Nor is it one that an unmount had too little time. It is asked
+            // for again, and the mount goes on until then. Only as the machine
+            // goes down is what the disk did not take in time lost.
+            if !state.failed && error != Errno(EIO) && (!late || waited || !last) {
+                return Err(if late && waited { Errno(ENOMEM) } else { error });
             }
             state.fail("shutdown-sync", error);
         }
-        // A generation parked for memory still holds receipts and grants:
-        // abandon it here, before the worker stops (review C7).
+        // The last generation is settled, perhaps just in time. The worker of a
+        // loop mount gets some more to end its pass.
+        self.stop_worker(if stacked { monotonic_ns().saturating_add(10_000_000_000) } else { deadline })?;
+        // A generation parked for memory still holds receipts and grants
+        // (review C7). No worker is left that prepares it again.
         let parked = self.inner.state.lock().parked.take();
         if let Some(parked) = parked {
             let _ = self.abandon(parked, "parked", Errno(EIO));
         }
-        signal.stop.store(true, Ordering::Release);
-        signal.worker.wake();
+        Ok(if full { result.and(Err(Errno(ENOSPC))) } else { result })
+    }
+    /// End the commit worker. After an error it goes on as before.
+    fn stop_worker(&self, mut deadline: u64) -> Result<(), Errno> {
+        let signal = &self.inner.signal;
+        signal.end_worker();
         #[cfg(test)]
-        signal.started.store(false, Ordering::Release);
-        // The last generation is settled, perhaps just in time. The worker of a
-        // loop mount gets some more to end its pass. The mount stays closed if
-        // that is not enough, and another stop finds the worker gone.
-        let deadline = if stacked { monotonic_ns().saturating_add(10_000_000_000) } else { deadline };
+        if !measurement::worker_stays() { signal.started.store(false, Ordering::Release); }
         while signal.started.load(Ordering::Acquire) {
             let observed = signal.epoch();
-            if monotonic_ns() >= deadline {
-                return Err(Errno(if stacked { EBUSY } else { ETIMEDOUT }));
-            }
-            if signal.started.load(Ordering::Acquire) {
-                signal.wait(observed, Some(deadline))?;
+            let waited = if monotonic_ns() >= deadline {
+                Err(Errno(ETIMEDOUT))
+            } else if signal.started.load(Ordering::Acquire) {
+                signal.wait(observed, Some(deadline))
+            } else {
+                Ok(())
+            };
+            if let Err(error) = waited {
+                if signal.keep_worker() { return Err(error); }
+                // It is past its last pass and ends without the disk.
+                deadline = u64::MAX;
+                preemption_point();
             }
         }
-        // Drop service-owned VNodes before VFS checks external mount custody.
-        // A live binding still owns its VNode; init_service re-pins it if the
-        // caller refuses unmount and resumes this mount.
-        let kept = {
-            let mut state = self.inner.state.lock();
-            for entry in state.nodes.values_mut() {
-                entry.mapped = None;
-            }
-            // The kept caches hold this mount's filesystem (4.2).
-            state.with_caches_mut(core::mem::take)
-        };
-        drop(kept);
-        discard_abandoned();
-        teardown_result(removal, if full { result.and(Err(Errno(ENOSPC))) } else { result })
+        Ok(())
     }
     fn stop_scrub(&self, deadline: u64) -> Result<(), Errno> {
         let signal = &self.inner.scrub_signal;
@@ -12106,9 +12180,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         let _strict = i7::strict();
         self.inner.decoded.begin_pass(core::mem::take(&mut staged.held));
         // One lookup at the tail block, not the file's extent list (review M4).
-        // The pass also reads each node holding the file's keys, which the
-        // shrink's trim batch reads after it under the mount lock (lock_order).
-        let result = state.files.read_paths(ino).and_then(|_| state.files.backs(ino, floor));
+        // The pass also reads each node that the shrink's trim batch reads
+        // after it under the mount lock (lock_order).
+        let result = state.files.read_batch(ino, floor).and_then(|_| state.files.backs(ino, floor));
         let (wanted, held) = self.inner.decoded.end_pass();
         staged.held = held;
         if !wanted.is_empty() {
@@ -12647,7 +12721,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 state.closed = false;
                 return Ok(());
             }
-            self.inner.signal.stop.store(false, Ordering::Release);
+            self.inner.signal.begin_worker();
             // Admission reopens below, once the worker runs: a writer does
             // not commit (docs/plans/e3-page-cache.md 11.4), so a writable
             // mount with no worker would leave it waiting (#3384 review).
@@ -12682,7 +12756,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     }
                     loop {
                         let observed = signal.worker.epoch();
-                        if signal.stop.load(Ordering::Acquire) {
+                        if signal.worker_ends() {
                             break;
                         }
                         let Some(inner) = mount.upgrade() else {
@@ -14956,10 +15030,32 @@ fn teardown_result(removal: Option<&str>, result: Result<(), Errno>) -> Result<(
 
 fn latches_on_read(error: ops::Error) -> bool {
     use super::btree::ReadCause;
-    errno(error) == Errno(EIO) && !matches!(error, ops::Error::Metadata(super::btree::ReadFailure {
-        cause, ..
-    }) if cause.pre_issue() || matches!(cause, ReadCause::Driver(failure) if failure.pre_issue()))
+    errno(error) == Errno(EIO) && !read_cause(error).is_some_and(|cause|
+        cause.pre_issue() || matches!(cause, ReadCause::Driver(failure) if failure.pre_issue()))
 }
+
+fn read_cause(error: ops::Error) -> Option<super::btree::ReadCause> {
+    match error {
+        ops::Error::Metadata(failure) => Some(failure.cause),
+        ops::Error::DataRead(error) => Some(error.into()),
+        _ => None,
+    }
+}
+
+/// Why a step of a publication or of a replay runs again later: ENOMEM for no
+/// memory, and EAGAIN for a read that was refused, or whose wait for its turn
+/// ended, before the device took it. None for what the device or the disk said.
+fn refusal(error: ops::Error) -> Option<Errno> {
+    if errno(error) == Errno(ENOMEM) { return Some(Errno(ENOMEM)); }
+    read_cause(error).is_some_and(|cause| cause.refused()).then_some(Errno(EAGAIN))
+}
+
+/// `errno` for such a step: `runs_again` tells from it what `refusal` said.
+fn step_errno(error: ops::Error) -> Errno {
+    refusal(error).unwrap_or_else(|| errno(error))
+}
+
+fn runs_again(error: Errno) -> bool { matches!(error, Errno(ENOMEM | EAGAIN)) }
 
 /// The calling thread's own state refused the read, not the device.
 fn context_refused(cause: super::btree::ReadCause) -> bool {
@@ -14997,14 +15093,14 @@ fn recovery_errno(error: super::commit::Error) -> Errno {
     }
 }
 
-/// A preparation's commit-step error: ENOMEM for a refused allocation, which
-/// leaves frozen N to retry (DEV-88(3)); EIO for the rest.
+/// A preparation's commit-step error: `refusal`'s for one that leaves frozen N
+/// to retry (DEV-88(3)); EIO for the rest.
 fn commit_errno(error: super::commit::Error) -> Errno {
     match error {
-        super::commit::Error::BlockRead(error) if read_cause_errno(error.into()) == Errno(ENOMEM) => Errno(ENOMEM),
-        super::commit::Error::NodeRead(failure) if read_cause_errno(failure.cause) == Errno(ENOMEM) => Errno(ENOMEM),
-        _ => Errno(EIO),
-    }
+        super::commit::Error::BlockRead(error) => refusal(ops::Error::DataRead(error)),
+        super::commit::Error::NodeRead(failure) => refusal(ops::Error::Metadata(failure)),
+        _ => None,
+    }.unwrap_or(Errno(EIO))
 }
 /// The blocks `edits` item edits on `paths` can need, each with a split
 /// path, its COW siblings and a new root (`reserve_metadata`'s estimate).
@@ -15038,7 +15134,7 @@ fn settled_service<W: Wait + 'static>(
     }
     let mut trial = files.admission_copy(files.store().sibling())?;
     let mut batch = None;
-    trial.prepare_commit_trimming(bound, Some(&mut batch))?;
+    trial.prepare_commit_trimming(bound, Some(&mut batch), ops::TRIM_BATCH)?;
     let (blocks, units) = trial.free_capacity();
     let Ok(after) = trial.single_root_service_floor() else { return Ok(None) };
     if batch.is_none() || !(Stock { blocks, units }).covers(after) {
@@ -15140,7 +15236,7 @@ fn settled_deferred<W: Wait + 'static>(
         files.pricing_copy(files.store().sibling())
     })()?;
     trial.price_deferred_orphans(take);
-    match trial.prepare_commit_trimming(bound, None) {
+    match trial.prepare_commit_trimming(bound, None, ops::TRIM_BATCH) {
         Ok(_) => {}
         Err(ops::Error::ENOSPC) => return Ok(None),
         Err(error) => return Err(error),
@@ -15157,14 +15253,15 @@ fn settled_deferred<W: Wait + 'static>(
     frozen.ledger.release(grant);
     Ok(Some(spent))
 }
-/// The blocks one batch of a trim can need. The batch edits neighboring EXTENT
-/// items, the INODE item, and the TRIM item, so its FS paths are priced as three
-/// edits. In SPACE, the run of each item it takes out loses a reference, which
-/// changes at most two items: the REF, and the DEAD or FREE item when that was
-/// the last one. The two runs more are for the extent that the new end cuts.
-fn trim_batch_estimate(paths: &super::txn::ReservationPaths) -> Option<Estimate> {
+/// The blocks one batch of a trim, of at most `items`, can need. The batch edits
+/// neighboring EXTENT items, the INODE item, and the TRIM item, so its FS paths
+/// are priced as three edits, with the nodes `paths` counted. In SPACE, the run
+/// of each item it takes out loses a reference, which changes at most two items:
+/// the REF, and the DEAD or FREE item when that was the last one. The two runs
+/// more are for the extent that the new end cuts.
+fn trim_batch_estimate(paths: &super::txn::ReservationPaths, items: usize) -> Option<Estimate> {
     let mut estimate = metadata_estimate(paths, 3)?;
-    estimate.space_changes = estimate.space_changes.checked_add(2 * (ops::TRIM_BATCH as u64 + 2))?;
+    estimate.space_changes = estimate.space_changes.checked_add(2 * (items.max(ops::TRIM_BATCH) as u64 + 2))?;
     Some(estimate)
 }
 fn errno(error: ops::Error) -> Errno {

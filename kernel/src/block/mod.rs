@@ -780,6 +780,7 @@ impl From<&'static str> for BlockError {
             read_failure::KILLED_ERROR | "Block MMIO request gate refused a kill-claimed thread" => {
                 BlockError::KillClaimed
             }
+            read_failure::NO_WAITER_ERROR => BlockError::OutOfMemory,
             _ => BlockError::IoError,
         }
     }

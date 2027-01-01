@@ -378,7 +378,8 @@ some root's source was deleted), an operation counts those for each node it may 
 a writable clone's first edits are funded (ruling DEV-50; before it, the R240's first create in a populated clone
 latched its writer read-only with ENOSPC). A tree from SNAPSHOT_EMPTY that no root names as its source is not charged:
 only a snapshot shares FS nodes, so another root alone does not make a tree shared (#3290 review). A failed reservation returns ENOSPC with
-nothing changed. A commit that runs out of space is a bug: the mount turns read-only and the harness fails.
+nothing changed. A commit that runs out of space is a bug: the mount turns read-only and the harness fails. Each place
+that turns a mount read-only is in [breenfs-read-only.md](breenfs-read-only.md).
 Every write reserves, so neither the nodes of a generation's dirty pages nor their stretches are counted from the start for
 each: the generation keeps both and a page changes them where it lands (`breenfs/dirty.rs`, `Stretches`).
 
@@ -422,6 +423,11 @@ settled on a private copy when its worst-case estimate does not fit, and it is a
 after its name is gone. An operation whose blocks all wait for later, such as the unlink of a file that is still open,
 has to keep a larger stock (R, 11 to 33 MiB at the usual tree heights), and returns ENOSPC with nothing changed below
 it: close the file, or delete other files first. <!-- claim-lint:ok: tools/breenfs-host-tests/src/recovery_step.rs single_root_between_the_floors_deletes_a_closed_file. -->
+
+**A file with very many extents** is read, written, cut, and removed with a bounded part of its map in memory. The
+kernel keeps the whole maps of the files in use up to 1 MiB in all, and looks up the items of a file whose map is larger
+in the tree for each run of a read or a write. A cut or a removal that is too large for one commit goes on in batches, one in each
+commit: 1000 extents, or 250, 60, or 16 where the free blocks or the memory do not allow more. <!-- claim-lint:ok: tools/breenfs-host-tests/src/many_extents.rs a_file_of_any_number_of_extents_reads_writes_punches_cuts_and_goes. -->
 
 A volume that mounts read-only for want of space (2.5, Recovery, step 6) can be read, and its log line says why.
 Nothing on it can be deleted, since even a delete needs free nodes to be safe. Copy its files to another volume, make

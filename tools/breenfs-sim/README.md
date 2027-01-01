@@ -53,6 +53,9 @@ room, writes in place, a file cut and grown again, a hole, a write that has no r
 Each recovered volume must take a write in place, a delete, and then a new file. The report
 lists what was refused in `refused_when_full`. `crash --set disk-full` runs these alone.
 
+Four workloads remove, cut, and grow again a file of 1200 extents, which takes several commits.
+`crash --set torn` runs these alone.
+
 `full` also fills a volume to ENOSPC with data and with files, and runs the named fault sites
 (space allocation, sync receipt, cold node read, inode copy, dirty page, commit node), each in a
 child process because a refused infallible allocation aborts.

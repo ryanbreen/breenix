@@ -2980,7 +2980,9 @@ E1-17 follow-up, review of #3387 (DEV-39(2)):
     without a TRIM item, as before this change.
   - The worker runs one batch of the lowest pending trim per generation, in preparation after
     orphan reclaim (`Files::prepare_commit_trimming`), when the ledger grants the batch's
-    blocks (`trim_batch_estimate`, `Operation::Truncate`), as reaping does. A refused grant
+    blocks (`trim_batch_estimate`, `Operation::Truncate`), as reaping does. Since January 2027 that
+    batch has up to 1000 items (`SERVICE_BATCHES`), and a smaller one is tried where the ledger
+    or the memory refuses it. A refused grant
     leaves the trim pending and asks for no publication; a refused allocation parks N like any
     preparation step (DEV-88(3)) and is not reported to the caller, who has returned. Install
     asks for the next publication while a trim remains, and refreshes the trimmed file's

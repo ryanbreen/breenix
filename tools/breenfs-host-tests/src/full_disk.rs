@@ -576,6 +576,53 @@ fn a_refused_write_waits_for_eight_commits_and_not_for_every_one_of_others() {
     }
 }
 
+/// Defect: a refused write that looked while a commit was under way asked for one more. The
+/// worker began that one before the write could look at trees without a view, up to eight
+/// times, and the write got ENOSPC where it had room.
+#[test]
+fn a_refused_write_asks_for_no_commit_while_one_is_under_way() {
+    let v = Volume::new(0x58);
+    let (small, big) = (v.create(b"small").unwrap(), v.create(b"big").unwrap());
+    v.write(&big, 0, &vec![b'b'; 4 * MIB]).unwrap();
+    for _ in 0..3 { v.sync().unwrap(); }
+    drop(big);
+    v.unlink(b"big").unwrap();
+    v.sync().unwrap();
+    v.rest_worker();
+    let held = {
+        let mut state = v.fs.inner.state.lock();
+        assert!(state.durable_pending.unwrap().returning_in_nodes(u64::MAX) >= 1024, "the deleted blocks are not on their way");
+        let (free, room) = (state.durable.free_blocks, state.room_for_data());
+        state.reservations.reserve(free, room, Operation::Allocate).unwrap()
+    };
+    // The commit that the write asks for stays frozen until the write has looked again.
+    v.passes.store(0, Ordering::Release);
+    let waits = Arc::new(AtomicU64::new(0));
+    let (fs, passes, seen) = (v.fs.clone(), v.passes.clone(), waits.clone());
+    context::observer(Some(alloc::boxed::Box::new(move |event| {
+        if !matches!(event, Event::CommitWait { .. }) { return; }
+        match seen.fetch_add(1, Ordering::AcqRel) {
+            0 => {
+                while fs.inner.state.lock().pending.is_none() { std::thread::yield_now(); }
+                fs.inner.signal.wake_waiters();
+            }
+            1 => {
+                let asked = fs.inner.state.lock().reservation_pressure;
+                passes.store(u64::MAX, Ordering::Release);
+                assert!(!asked, "the write asks for a commit while one is under way");
+            }
+            _ => {}
+        }
+    })));
+    let written = v.write(&small, 0, &[b's'; BS]);
+    context::observer(None);
+    assert_eq!(written, Ok(BS));
+    assert!(waits.load(Ordering::Acquire) >= 2);
+    v.fs.inner.state.lock().reservations.release(held);
+    drop(small);
+    v.finish();
+}
+
 /// Defect: df counted every block that a delete gives back, and pieces between live data
 /// that hold no node give a small write nothing.
 #[test]
@@ -622,7 +669,10 @@ fn df_offers_no_pieces_that_hold_no_node() {
                 assert!(offered == 0 || done.is_ok(), "df offers {offered} blocks with {left} left, and a small file gets {done:?}");
                 offers += u32::from(offered != 0);
                 none += u32::from(done.is_err());
-                if offered == 0 { break; }
+                // How many nodes come back beside the pieces depends on the commits that the
+                // worker made, and a write can have those. One that gets none shows that the
+                // pieces are of no use to it.
+                if offered == 0 && (done.is_err() || random || left != 0) { break; }
             }
             v.fs.inner.state.lock().reservations.release(held);
         }

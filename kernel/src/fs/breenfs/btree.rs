@@ -232,6 +232,18 @@ impl ReadCause {
         matches!(self, Self::Ahci(error) if error.pre_issue()) || self == Self::KillClaimed
     }
 
+    /// Whether the request ended for want of memory, or in the wait for its
+    /// turn, before the device took it. It says nothing about the device or
+    /// what is on it, and can work when it is made again.
+    pub(crate) fn refused(self) -> bool {
+        match self {
+            Self::Ahci(error) => error.refused(),
+            Self::Driver(failure) => failure.pre_issue(),
+            Self::KillClaimed | Self::Allocation => true,
+            Self::Device | Self::Verification | Self::Deferred => false,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::KillClaimed => "io-context",
@@ -996,30 +1008,39 @@ pub fn search_in<S: NodeStore, R>(
     Ok(found(tree, item))
 }
 
-/// Read and count nodes on an inode's paths, or a whole tree for the space
-/// bound. A caller that only needs an inode's count takes `object_nodes`,
-/// which reads no leaf.
-/// Private nodes need no further COW copy in the open generation.
-pub(super) fn reservation_nodes<S: NodeStore>(
-    store: &S,
-    root: BlockPtr,
-    object: Option<u64>,
-    generation: u64,
-) -> Result<u64, Error> {
+/// Read and count the nodes of a whole tree, for the space bound.
+pub(super) fn tree_nodes<S: NodeStore>(store: &S, root: BlockPtr) -> Result<u64, Error> {
     #[cfg(test)]
-    measurement::reservation(object.is_none());
+    measurement::reservation(true);
     let node = store.read_node(root)?;
-    let mut count = u64::from(root.generation != generation);
-    for (i, child) in node.children.iter().enumerate() {
+    let mut count = 1;
+    for i in 0..node.children.len() {
         preemption_point();
-        if object.is_some_and(|ino| child.key.object > ino
-            || node.children.get(i + 1).is_some_and(|next| next.key.object < ino))
-        {
-            continue;
-        }
-        count += reservation_nodes(store, node.child(i), object, generation)?;
+        count += tree_nodes(store, node.child(i))?;
     }
     Ok(count)
+}
+
+/// Read each node whose key range can hold a key in `lower..=upper`, and the
+/// node on either side of them at each level, which a merge can need: what
+/// an edit of those keys reads.
+pub(super) fn read_range_nodes<S: NodeStore>(store: &S, root: BlockPtr, lower: Key, upper: Key) -> Result<(), Error> {
+    let node = store.read_node(root)?;
+    let (from, through) = child_range(&node, lower, upper);
+    for i in from.saturating_sub(1)..(through + 1).min(node.children.len()) {
+        preemption_point();
+        read_range_nodes(store, node.child(i), lower, upper)?;
+    }
+    Ok(())
+}
+
+/// The children that can hold a key in `lower..=upper`: child i can when its
+/// first key is at most `upper` and the next child's is at least `lower`, so
+/// from the last one starting below `lower` up to the last one starting at
+/// or below `upper`. The children are sorted, so two binary searches find them.
+fn child_range(node: &Node, lower: Key, upper: Key) -> (usize, usize) {
+    let below = node.children.partition_point(|child| child.key < lower);
+    (below.saturating_sub(1), node.children.partition_point(|child| child.key <= upper))
 }
 
 /// Each node from a generation other than `generation` whose key range can
@@ -1034,6 +1055,20 @@ pub(super) fn object_nodes<S: NodeStore>(
     generation: u64,
     each: &mut dyn FnMut(u64) -> bool,
 ) -> Result<bool, Error> {
+    let lower = Key { object: first, item_type: 0, offset: 0 };
+    let upper = Key { object: last, item_type: u8::MAX, offset: u64::MAX };
+    range_nodes(store, root, lower, upper, generation, each)
+}
+
+/// `object_nodes` for the keys in `lower..=upper`.
+pub(super) fn range_nodes<S: NodeStore>(
+    store: &S,
+    root: BlockPtr,
+    lower: Key,
+    upper: Key,
+    generation: u64,
+    each: &mut dyn FnMut(u64) -> bool,
+) -> Result<bool, Error> {
     if root.generation != generation && !each(root.addr) {
         return Ok(false);
     }
@@ -1041,16 +1076,10 @@ pub(super) fn object_nodes<S: NodeStore>(
         return Ok(true);
     }
     let node = store.read_node(root)?;
-    // Child i can hold an object's items when its first key's object is at
-    // most `last` and the next child's is at least `first`: the children
-    // from the last one starting below `first` up to the last one starting
-    // at or below `last`. The children are sorted, so two binary searches
-    // find them.
-    let below = node.children.partition_point(|child| child.key.object < first);
-    let through = node.children.partition_point(|child| child.key.object <= last);
-    for i in below.saturating_sub(1)..through {
+    let (from, through) = child_range(&node, lower, upper);
+    for i in from..through {
         preemption_point();
-        if !object_nodes(store, node.child(i), (first, last), generation, each)? {
+        if !range_nodes(store, node.child(i), lower, upper, generation, each)? {
             return Ok(false);
         }
     }
