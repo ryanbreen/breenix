@@ -10,6 +10,7 @@ use super::unix_ns;
 use super::wait::wait_until;
 use crate::fs::attrs::Kuid;
 use crate::irq_safe_mutex::IrqSafeMutex;
+use crate::net::diag::UnixRow;
 use crate::syscall::errno::*;
 use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
@@ -70,6 +71,11 @@ struct UnixState {
     binding: bool,
     reset: bool,
     namespace_id: usize,
+    /// The device and the inode of the path that it is bound to, or that it was
+    /// accepted at.
+    place: Option<(u64, u64)>,
+    /// It waits for accept(2), and no program has it yet.
+    waits: bool,
     listening: bool,
     backlog: usize,
     pending: VecDeque<Pending>,
@@ -98,6 +104,8 @@ impl UnixState {
             binding: false,
             reset: false,
             namespace_id: 0,
+            place: None,
+            waits: false,
             listening: false,
             backlog: 1,
             pending: VecDeque::new(),
@@ -285,7 +293,7 @@ impl UnixSock {
         }
         self.bind(sk, &SockAddr::Unix(UnixName::Unnamed))
     }
-    fn autobind(&self, sk: &Arc<Socket>) -> Result<UnixName, i32> {
+    fn autobind(&self, sk: &Arc<Socket>) -> Result<(UnixName, Option<(u64, u64)>), i32> {
         for _ in 0..(1 << 20) {
             let id = NEXT_AUTOBIND.fetch_add(1, Ordering::Relaxed) & 0xfffff;
             let mut name = Vec::new();
@@ -295,7 +303,7 @@ impl UnixSock {
             }
             let name = UnixName::Abstract(name);
             match unix_ns::bind_name(&name, Arc::downgrade(sk)) {
-                Ok(()) => return Ok(name),
+                Ok(place) => return Ok((name, place)),
                 Err(EADDRINUSE) => {}
                 Err(e) => return Err(e),
             }
@@ -493,14 +501,14 @@ impl ProtoOps for UnixSock {
             self.autobind(sk)
         } else {
             copy_name(name)
-                .and_then(|owned| unix_ns::bind_name(name, Arc::downgrade(sk)).map(|()| owned))
+                .and_then(|owned| unix_ns::bind_name(name, Arc::downgrade(sk)).map(|place| (owned, place)))
         };
         let mut s = self.inner.lock();
         s.binding = false;
         match result {
-            Ok(name) => {
+            Ok((name, place)) => {
                 s.bound = true;
-                s.name = name;
+                (s.name, s.place) = (name, place);
                 s.namespace_id = Arc::as_ptr(sk) as usize;
                 Ok(())
             }
@@ -611,7 +619,7 @@ impl ProtoOps for UnixSock {
                 }
                 let proto = Self::of(&listener);
                 let mut state = proto.inner.lock();
-                if !state.listening || state.released {
+                if !state.listening || state.released || listener.common.shut_rd() {
                     return Err(ECONNREFUSED);
                 }
                 if state.pending.len() >= state.backlog {
@@ -628,6 +636,7 @@ impl ProtoOps for UnixSock {
                 let mut accepted = Self::of(&server).inner.lock();
                 accepted.name = copy_name(&server_name)?;
                 accepted.bound = true;
+                (accepted.place, accepted.waits) = (state.place, true);
                 accepted.peer_name = local_name;
                 accepted.peer = Some(Arc::downgrade(sk));
                 accepted.peer_cred = cred.clone();
@@ -666,11 +675,17 @@ impl ProtoOps for UnixSock {
             if !state.listening {
                 return Some(Err(EINVAL));
             }
-            let accepted = state.pending.front()?;
-            let name = match copy_name(&Self::of(&accepted.socket).inner.lock().peer_name) {
+            let Some(accepted) = state.pending.front() else {
+                // After a shutdown nobody comes any more (`shutdown`).
+                return (sk.common.shut_rd() && !nonblock).then_some(Err(EINVAL));
+            };
+            let mut child = Self::of(&accepted.socket).inner.lock();
+            let name = match copy_name(&child.peer_name) {
                 Ok(name) => name,
                 Err(e) => return Some(Err(e)),
             };
+            child.waits = false;
+            drop(child);
             Some(Ok((state.pending.pop_front().unwrap().socket, name)))
         })?;
         accepted.common.set_passes_cred(sk.common.passes_cred());
@@ -892,7 +907,13 @@ impl ProtoOps for UnixSock {
         if how > 2 {
             return Err(EINVAL);
         }
-        if !self.inner.lock().connected {
+        // One that listens refuses connections from then on, and accept gives those that
+        // wait and then no more.
+        let (connected, listening) = {
+            let state = self.inner.lock();
+            (state.connected, state.listening)
+        };
+        if !connected && !listening {
             return Err(ENOTCONN);
         }
         sk.common.set_shut(how);
@@ -941,7 +962,8 @@ impl ProtoOps for UnixSock {
             )
         };
         if listening {
-            return if queued { 1 } else { 0 };
+            let (ended, closed) = (sk.common.shut_rd(), sk.common.shut_rd() && sk.common.shut_wr());
+            return u16::from(queued || ended) | u16::from(ended) << 13 | u16::from(closed) << 4;
         }
         let peer_gone = connected && peer.is_none();
         let eof = self.kind != DGRAM && (read_closed || peer_gone || sk.common.shut_rd());
@@ -1114,5 +1136,80 @@ impl UnixSock {
     pub fn proc_state(&self) -> Result<(UnixName, bool, bool), i32> {
         let s = self.inner.lock();
         Ok((copy_name(&s.name)?, s.listening, s.connected))
+    }
+
+    /// Its inode, unless no program has it yet.
+    fn known_ino(sk: &Socket) -> Option<u64> {
+        (!Self::of(sk).inner.lock().waits).then(|| sk.common.ino())
+    }
+
+    /// What sock_diag(7) tells of it, with the sockets that wait to be accepted if
+    /// `waiting`. No lock is held for more than a few of them.
+    pub fn row(&self, sk: &Socket, waiting: bool) -> Result<UnixRow, i32> {
+        const AT_ONCE: usize = 64;
+        let all = self.kind != DGRAM;
+        let (mut row, peer) = {
+            let s = self.inner.lock();
+            let mut name = Vec::new();
+            let (path, end) = match &s.name {
+                UnixName::Unnamed => (&[][..], &[][..]),
+                UnixName::Path(path) => (&path[..], &[0][..]),
+                UnixName::Abstract(rest) => (&[0][..], &rest[..]),
+            };
+            name.try_reserve_exact(path.len() + end.len()).map_err(|_| ENOMEM)?;
+            name.extend_from_slice(path);
+            name.extend_from_slice(end);
+            let shut = |own, other, bit| if own || other { bit } else { 0 };
+            let row = UnixRow {
+                kind: self.kind as u8,
+                state: if s.listening { 10 } else if s.connected { 1 } else { 7 },
+                ino: (!s.waits).then(|| sk.common.ino()),
+                name,
+                place: s.place,
+                peer: s.peer.as_ref().map(|_| 0),
+                waiting: None,
+                queues: if s.listening {
+                    // One more than were asked for may wait (`listen`).
+                    (s.pending.len(), if s.backlog == MAX_BACKLOG { MAX_BACKLOG } else { s.backlog - 1 })
+                } else {
+                    (s.rx.unread(all), 0)
+                },
+                held: (s.rx.charged_bytes(), 0),
+                buffers: (0, 0),
+                shut: shut(sk.common.shut_rd(), s.peer_write_closed, 1) | shut(sk.common.shut_wr(), s.peer_read_closed, 2),
+                uid: 0,
+            };
+            (row, s.peer.clone())
+        };
+        if let Some(peer) = peer.and_then(|peer| peer.upgrade()) {
+            row.peer = Some(Self::known_ino(&peer).unwrap_or(0));
+            // Others send to a datagram socket too, which does not count by sender.
+            if all {
+                row.held.1 = Self::of(&peer).inner.lock().rx.charged_bytes();
+                row.queues.1 = row.held.1;
+            }
+        }
+        if waiting && row.state == 10 {
+            let mut inodes = Vec::new();
+            loop {
+                inodes.try_reserve(AT_ONCE).map_err(|_| ENOMEM)?;
+                let mut some: [Option<Arc<Socket>>; AT_ONCE] = [const { None }; AT_ONCE];
+                let from = inodes.len();
+                {
+                    let s = self.inner.lock();
+                    let next = s.pending.iter().skip(from);
+                    some.iter_mut().zip(next).for_each(|(place, pending)| *place = Some(pending.socket.clone()));
+                }
+                for child in some.iter().flatten() {
+                    let ino = Self::of(child).peer().and_then(|client| Self::known_ino(&client));
+                    inodes.push(ino.and_then(|ino| u32::try_from(ino).ok()).unwrap_or(0));
+                }
+                if inodes.len() < from + AT_ONCE {
+                    break;
+                }
+            }
+            row.waiting = Some(inodes);
+        }
+        Ok(row)
     }
 }

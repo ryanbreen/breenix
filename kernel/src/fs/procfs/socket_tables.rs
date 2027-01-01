@@ -29,6 +29,49 @@ pub(super) fn udp(v6: bool) -> Result<Vec<u8>, i32> {
     Ok(out.into_bytes())
 }
 
+/// The raw sockets, whose protocol stands where the others have their port.
+pub(super) fn raw(v6: bool) -> Result<Vec<u8>, i32> {
+    use crate::{
+        net::socket_rows::heading,
+        socket::{icmp, icmp6, object::SocketProto},
+    };
+    let reader = crate::process::namespaces::user_ns();
+    let mut out = copy_header(heading(v6))?;
+    let sockets = if v6 { icmp6::raw_sockets()? } else { icmp::raw_sockets()? };
+    for (slot, socket) in sockets.iter().filter_map(|w| w.upgrade()).enumerate() {
+        let row = match &socket.proto {
+            SocketProto::Icmp(sock) => sock.row(&socket).0,
+            SocketProto::Icmp6(sock) => sock.row(&socket).0,
+            _ => continue,
+        };
+        row.append(&mut out, slot, reader.uid(socket.common.uid), socket.common.ino(), v6)?;
+    }
+    Ok(out.into_bytes())
+}
+
+/// The packet sockets. The number of a row stands where Linux shows an address of its
+/// own memory.
+pub(super) fn packet() -> Result<Vec<u8>, i32> {
+    use crate::socket::{object::SocketProto, packet};
+    use core::fmt::Write;
+    const ROW: usize = 112;
+    let reader = crate::process::namespaces::user_ns();
+    let mut out = copy_header("sk               RefCnt Type Proto  Iface R Rmem   User   Inode\n")?;
+    for (slot, socket) in packet::sockets()?.iter().filter_map(|w| w.upgrade()).enumerate() {
+        let SocketProto::Packet(sock) = &socket.proto else { continue };
+        let row = sock.row(&socket)?;
+        let refs = alloc::sync::Arc::strong_count(&socket) - 1;
+        out.try_reserve(ROW).map_err(|_| -12)?;
+        writeln!(
+            out,
+            "{slot:016x} {refs:<6} {:<4} {:04x}   {:<5} {} {:<6} {:<6} {:<6}",
+            row.kind, row.protocol, row.index, u8::from(row.running), row.rx, reader.uid(socket.common.uid), row.ino,
+        )
+        .map_err(|_| -12)?;
+    }
+    Ok(out.into_bytes())
+}
+
 pub(super) fn unix() -> Result<Vec<u8>, i32> {
     use crate::{
         net::socket_rows::{unix_row, UNIX},

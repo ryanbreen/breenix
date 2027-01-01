@@ -1601,6 +1601,26 @@ fn tcp_accept_einval() -> CaseResult {
     want("accept on a socket that is not listening", r, EINVAL)
 }
 
+/// `stop` ends what an accept in another process waits for, which then fails with EINVAL.
+fn accept_stopped(l: &Fd, what: &str, stop: impl FnOnce() -> Result<i64, CaseError>) -> CaseResult {
+    let mut waiter = spawn(|| want("the accept that waited", accept(l.0, null_mut(), null_mut())?, EINVAL))?;
+    sleep_ms(100);
+    zero(what, stop()?)?;
+    waiter.finish(2000, &format!("the process in accept after {what}"))
+}
+
+/// POSIX has no word on another thread's accept; Linux ends it at once.
+fn tcp_accept_stopped() -> CaseResult {
+    for how in [SHUT_RD, SHUT_RDWR] {
+        let l = listener(port(how as u16))?;
+        zero("shutdown(SHUT_WR)", shutdown(l.0, SHUT_WR)?)?;
+        accept_stopped(&l, &format!("shutdown({how})"), || shutdown(l.0, how))?;
+    }
+    let l = listener(port(3))?;
+    let none = SockIn { family: AF_UNSPEC as u16, port: 0, addr: 0, zero: [0; 8] };
+    accept_stopped(&l, "connect to AF_UNSPEC", || connect(l.0, sa(&none), SIN_LEN))
+}
+
 fn tcp_bind_eaddrinuse() -> CaseResult {
     let _l = listener(port(0))?;
     let b = tcp()?;
@@ -1807,6 +1827,61 @@ fn unix_connect_not_listening() -> CaseResult {
     zero("bind", un_bind(&s, &a)?)?;
     let c = usock(SOCK_STREAM)?;
     want("connect to a bound socket that is not listening", un_connect(&c, &a)?, ECONNREFUSED)
+}
+
+fn unix_accept_stopped() -> CaseResult {
+    for how in [SHUT_RD, SHUT_RDWR] {
+        let a = un_abstract(&format!("stopped{how}"));
+        let l = un_listener(&a)?;
+        accept_stopped(&l, &format!("shutdown({how})"), || shutdown(l.0, how))?;
+        let c = usock(SOCK_STREAM)?;
+        want("connect to a listener that is shut", un_connect(&c, &a)?, ECONNREFUSED)?;
+    }
+    Ok(())
+}
+
+/// sock_diag(7): a list is made as it is read. Several that nobody reads, each of more than
+/// its socket's buffer holds, do not keep another from its end.
+fn unix_lists_unread() -> CaseResult {
+    const AF_NETLINK: i32 = 16;
+    const NETLINK_SOCK_DIAG: i32 = 4;
+    const BY_FAMILY: u16 = 20;
+    let mut pairs = Vec::new();
+    for _ in 0..200 { pairs.push(pair(SOCK_STREAM)?); }
+    let mut asked = Vec::new();
+    for _ in 0..8 {
+        let s = Fd(ok("socket(AF_NETLINK)", socket(AF_NETLINK, SOCK_RAW, NETLINK_SOCK_DIAG)?)? as i32);
+        set_int(&s, SOL_SOCKET, SO_RCVBUF, 4096)?;
+        // struct nlmsghdr (a request for all), then struct unix_diag_req: every state.
+        let mut request = Vec::new();
+        for word in [40, 0x301 << 16 | u32::from(BY_FAMILY), 1, 0, AF_UNIX as u32, !0, 0, 0x3f, !0, !0u32] {
+            request.extend(word.to_ne_bytes());
+        }
+        send_all(&s, &request, "the request")?;
+        asked.push(s);
+    }
+    // The last one first: those before it are unread then.
+    for (at, s) in asked.iter().enumerate().rev() {
+        let what = format!("list {at} of 8");
+        let (mut inodes, mut ended) = (std::collections::HashSet::new(), false);
+        while !ended {
+            let (_, got) = recv_some(s, 32768, 0, &what)?;
+            let word = |at: usize| u32::from_ne_bytes([got[at], got[at + 1], got[at + 2], got[at + 3]]);
+            let mut from = 0;
+            while from + 16 <= got.len() {
+                match word(from + 4) as u16 {
+                    BY_FAMILY => { inodes.insert(word(from + 20)); }
+                    3 => ended = true,
+                    kind => return fail(format!("{what}: a message of kind {kind}")),
+                }
+                from += (word(from) as usize).next_multiple_of(4).max(16);
+            }
+        }
+        for fd in pairs.iter().flat_map(|(a, b)| [a, b]) {
+            check(inodes.contains(&(st_ino(&fstat_of(fd.0)?) as u32)), &format!("{what} has {} sockets, without one that is open", inodes.len()))?;
+        }
+    }
+    Ok(())
 }
 
 fn unix_connect_stale() -> CaseResult {
@@ -3416,6 +3491,7 @@ static SUITE: Suite = suite("networking", "Networking & sockets", &[
         case("eisconn", "connect of a connected socket fails with EISCONN", tcp_eisconn),
         case("accept-eagain", "accept on a nonblocking listener with nothing pending fails with EAGAIN", tcp_accept_eagain),
         case("accept-einval", "accept on a socket that is not listening fails with EINVAL", tcp_accept_einval),
+        case("accept-stopped", "A waiting accept fails with EINVAL once another process stops the listening", tcp_accept_stopped),
         case("bind-eaddrinuse", "bind to a listening socket's address fails with EADDRINUSE", tcp_bind_eaddrinuse),
         case("backlog", "Four connections made before any accept are accepted in the order they connected", tcp_backlog),
         case("backlog-zero", "A listener with backlog 0 still accepts a connection", tcp_backlog_zero),
@@ -3444,6 +3520,8 @@ static SUITE: Suite = suite("networking", "Networking & sockets", &[
         case("connect-accept", "connect to a listening path is accepted and carries bytes", unix_connect_accept),
         case("connect-enoent", "connect to a path that does not exist fails with ENOENT", unix_connect_enoent),
         case("connect-not-listening", "connect to a bound socket that is not listening fails with ECONNREFUSED", unix_connect_not_listening),
+        case("accept-stopped", "A waiting accept fails with EINVAL once another process shuts the listener", unix_accept_stopped),
+        case("lists-unread", "Lists of sockets that nobody reads keep no other list from its end", unix_lists_unread),
         case("connect-stale", "connect to the path a closed listener left fails with ECONNREFUSED", unix_connect_stale),
         case("connect-not-socket", "connect to a regular file's path fails with ECONNREFUSED", unix_connect_not_socket),
         case("connect-eprototype", "A stream connect to a datagram socket's path fails with EPROTOTYPE", unix_connect_eprototype),

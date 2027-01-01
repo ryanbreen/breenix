@@ -22,14 +22,14 @@ use crate::net::counters::{self, Mib};
 use crate::net::flow::{self, Flow};
 use crate::net::icmp::Cause;
 use crate::net::inet6::{self, Sender};
-use crate::net::interface::{Link, NetConfig};
+use crate::net::interface::Link;
 use crate::net::ip::{Bound, Ip};
 use crate::net::ipv4::{is_multicast, PROTOCOL_UDP};
 use crate::net::ipv6::{self, Marks};
 use crate::net::tcp_ident::{ephemeral_candidates, PortSet};
 use crate::net::udp::payload_max;
 use crate::syscall::errno::{
-    EACCES, EADDRINUSE, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE,
+    EACCES, EADDRINUSE, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, ECONNABORTED, EDESTADDRREQ, EINVAL, EMSGSIZE,
     ENETUNREACH, ENOBUFS, ENOMEM, ENOTCONN, EOPNOTSUPP, EPIPE,
 };
 
@@ -83,6 +83,8 @@ pub struct UdpState {
     zone: Option<Link>,
     source: Option<Ip>,
     autobound: bool,
+    /// Its port is one that was free, and no program named it.
+    chosen: bool,
     /// Its binding's number (`Binding`), while it has one.
     number: u64,
     /// The SO_REUSEPORT group it is bound in.
@@ -100,6 +102,7 @@ impl UdpState {
             zone: None,
             source: None,
             autobound: false,
+            chosen: false,
             number: 0,
             group: None,
             rx: PacketQueue::new(),
@@ -208,6 +211,7 @@ impl UdpSock {
         }
         let start = crate::random::next_u64();
         let owner = Arc::downgrade(sk);
+        let chosen_here = port == 0;
         let bind = |port: u16| with_registry(|registry| {
             with_locked_masked(self, |state| {
                 if let Some((_, port)) = state.local {
@@ -225,9 +229,14 @@ impl UdpSock {
                 let number = registry.last + 1;
                 registry.add(Binding { bound, port, number, reuse, group, owner: owner.clone() })?;
                 state.local = Some((bound, port));
+                if !automatic {
+                    // `abort` can have left one.
+                    state.source = None;
+                }
                 state.number = number;
                 state.group = group;
                 state.autobound = automatic;
+                state.chosen = chosen_here;
                 Ok(port)
             })
         });
@@ -242,6 +251,42 @@ impl UdpSock {
             }
         }
         chosen
+    }
+    /// Forget the peer, and a port that came with it.
+    fn disconnect(&self) {
+        self.forget_peer(|s| s.autobound);
+    }
+    /// Forget the peer, and the port if it `leaves`. The address that it was bound to is
+    /// then what the next port is bound with. One hold for all of it: another thread
+    /// can bind the socket right after.
+    fn forget_peer(&self, leaves: impl FnOnce(&UdpState) -> bool) {
+        with_registry(|registry| {
+            with_locked_masked(self, |s| {
+                (s.peer, s.source) = (None, None);
+                if !leaves(s) {
+                    return;
+                }
+                if let Some((bound, port)) = s.local.take() {
+                    registry.remove(port, s.number);
+                    s.source = Some(bound.addr).filter(|addr| !addr.is_any());
+                }
+                s.autobound = false;
+                s.cork = None;
+            });
+        });
+    }
+    /// Close the socket for its program, which still has it (SOCK_DESTROY of
+    /// sock_diag(7)). As on Linux it has no peer, the next call fails, and a port that
+    /// the kernel chose is gone, but not the address. One that its program named stays,
+    /// and datagrams still come to it.
+    pub(crate) fn abort(&self, sk: &Socket) {
+        self.forget_peer(|s| s.chosen);
+        sk.common.set_error(ECONNABORTED);
+        sk.common.notify();
+    }
+    /// Whether the kernel chose its port, and how many datagrams found no room.
+    pub(crate) fn traits(&self) -> (bool, u32) {
+        with_locked_masked(self, |s| (s.chosen, s.rx.drops()))
     }
     /// The path to `to` takes packets of `mtu` bytes at most. Returns whether
     /// that is for this socket, which is `sk`.
@@ -593,31 +638,13 @@ impl ProtoOps for UdpSock {
         Ok(())
     }
     fn connect(&self, sk: &Arc<Socket>, addr: &SockAddr, _nonblock: bool) -> Result<(), i32> {
-        let config = crate::net::config();
         match addr {
-            SockAddr::Unspec | SockAddr::UnspecInet { .. } => {
-                let automatic = with_locked_masked(self, |s| s.autobound);
-                if automatic {
-                    with_registry(|registry| {
-                        with_locked_masked(self, |s| {
-                            if let Some((_, port)) = s.local.take() {
-                                registry.remove(port, s.number);
-                            }
-                            s.autobound = false;
-                            s.cork = None;
-                        });
-                    });
-                }
-                crate::socket::udp::with_locked_masked(self, |s| {
-                    s.peer = None;
-                    s.source = None;
-                });
-            }
+            SockAddr::Unspec | SockAddr::UnspecInet { .. } => self.disconnect(),
             _ => {
                 let name = Name::of(sk, addr)?;
                 let bound = with_locked_masked(self, |s| s.local.map(|(bound, _)| bound.addr));
                 let local = bound.unwrap_or(Ip::any(sk.family == AF_INET6));
-                let way = connect_way(&config, sk, &name, local)?;
+                let way = connect_way(sk, &name, local)?;
                 self.ensure_bound(sk)?;
                 crate::socket::udp::with_locked_masked(self, |s| {
                     s.peer = Some((way.dst, name.port));
@@ -635,7 +662,7 @@ impl ProtoOps for UdpSock {
         }
         // Resolve the peer, route and any existing cork in one state hold so
         // concurrent send/connect calls cannot append using a stale destination.
-        let plan = |s: &mut UdpState, config: &NetConfig| {
+        let plan = |s: &mut UdpState| {
             let to = if let Some(cork) = &s.cork {
                 Name::kept(cork.header.way.dst, cork.header.dst_port, cork.header.way.zone())
             } else if let Some(dest) = &msg.dest {
@@ -651,7 +678,7 @@ impl ProtoOps for UdpSock {
             let asked =
                 Asked { flags: msg.flags, info: msg.info.as_ref(), info6: msg.control6.info.as_ref() };
             let wildcard = Ip::any(sk.family == AF_INET6);
-            let way = way_from(config, sk, &to, s.local, s.source, wildcard, &asked)?;
+            let way = way_from(sk, &to, s.local, s.source, wildcard, &asked)?;
             let header = Header {
                 way,
                 src_port: s.local.ok_or(EADDRNOTAVAIL)?.1,
@@ -704,10 +731,7 @@ impl ProtoOps for UdpSock {
             if let Err(error) = self.ensure_bound(sk) {
                 return Some(Err(error));
             }
-            let config = crate::net::config();
-            crate::socket::udp::with_locked_masked(self, |s| {
-                (!s.flushing_cork).then(|| plan(s, &config))
-            })
+            crate::socket::udp::with_locked_masked(self, |s| (!s.flushing_cork).then(|| plan(s)))
         };
         // The wait returns ENOMEM when registering this sender is refused, which
         // a send reports as ENOBUFS like its other refused allocations.
@@ -831,24 +855,26 @@ impl ProtoOps for UdpSock {
 }
 
 /// The way connect(2) gives a socket at `local`.
-fn connect_way(config: &NetConfig, sk: &Socket, name: &Name, local: Ip) -> Result<Way, i32> {
+fn connect_way(sk: &Socket, name: &Name, local: Ip) -> Result<Way, i32> {
     if let Some(v4) = name.addr.as_v4() {
-        if crate::net::is_broadcast_addr_in(config, v4) && !sk.common.broadcast() {
+        if !sk.common.broadcast() && crate::net::is_broadcast_addr(v4) {
             return Err(EACCES);
         }
         // `way` finds one to a group its interface.
-        let leads = || config.way([0; 4], v4, wish(sk, v4, None, 0)).is_some();
+        let leads = || {
+            let wish = wish(sk, v4, None, 0);
+            crate::net::with_config(|config| config.way([0; 4], v4, wish)).is_some()
+        };
         if !name.addr.is_any() && !is_multicast(v4) && !leads() {
             return Err(ENETUNREACH);
         }
     }
-    way(config, sk, name, local, &Asked::default())
+    way(sk, name, local, &Asked::default())
 }
 
 /// The way of a send by a socket bound to `local` that connect(2) gave
 /// `source`.
 fn way_from(
-    config: &NetConfig,
     sk: &Socket,
     to: &Name,
     local: Option<(Bound, u16)>,
@@ -858,11 +884,11 @@ fn way_from(
 ) -> Result<Way, i32> {
     let bound = local.map_or(wildcard, |(bound, _)| bound.addr);
     if !bound.is_any() {
-        return way(config, sk, to, bound, asked);
+        return way(sk, to, bound, asked);
     }
     // A connected IPv6 socket may still send to a host of the other version.
     let source = source.filter(|source| source.is_v4() == to.addr.is_v4());
-    way(config, sk, to, source.unwrap_or(bound), asked)
+    way(sk, to, source.unwrap_or(bound), asked)
 }
 
 /// Give a datagram to IP.
@@ -879,31 +905,73 @@ fn transmit(sk: &Socket, header: &Header, data: &[u8]) -> Result<(), crate::net:
     inet6::output(src, dst, ipv6::UDP, marks, &packet, sender)
 }
 
-/// Every socket bound when the first hold of the registry begins, once: one that
-/// binds again meanwhile gets a later number, and a step that meets such a number goes
-/// on at the next port. Upgrade and drop socket references outside
-/// the registry lock.
+/// Every socket bound when the first hold of the registry begins, once. Upgrade and drop
+/// socket references outside the registry lock.
 pub fn bound_sockets() -> Result<Vec<Weak<Socket>>, i32> {
     let mut sockets = Vec::new();
-    let (mut port, mut last, mut newest) = (0, 0, u64::MAX);
-    loop {
-        sockets.try_reserve(COPIED_AT_ONCE).map_err(|_| ENOMEM)?;
-        let more = with_registry(|registry| {
-            newest = newest.min(registry.last);
-            for _ in 0..COPIED_AT_ONCE {
-                if let Some(binding) = registry.after(port, last).first().filter(|b| b.number <= newest) {
-                    last = binding.number;
-                    sockets.push(binding.owner.clone());
-                } else {
-                    let next = port.checked_add(1).and_then(|next| registry.used.first_from(next));
-                    let Some(next) = next else { return false };
-                    (port, last) = (next, 0);
-                }
+    let (mut place, mut newest) = (Some((0, 0)), u64::MAX);
+    while let Some(from) = place {
+        let (some, next) = bound_after(from, &mut newest)?;
+        sockets.try_reserve(some.len()).map_err(|_| ENOMEM)?;
+        sockets.extend(some.into_iter().map(|(_, socket)| socket));
+        place = next;
+    }
+    Ok(sockets)
+}
+
+/// A place in the list of the bindings: a port, and the number of the last one there.
+pub type BoundAt = (u16, u64);
+
+/// The sockets that one hold of the registry finds after `from`, each with its place, and
+/// where the next one begins. A first hold lowers `newest` to the last number there is:
+/// one that binds again meanwhile gets a later number, and a step that meets such a number
+/// goes on at the next port.
+pub fn bound_after(
+    from: BoundAt,
+    newest: &mut u64,
+) -> Result<(Vec<(BoundAt, Weak<Socket>)>, Option<BoundAt>), i32> {
+    let (mut port, mut last) = from;
+    let mut some = Vec::new();
+    some.try_reserve_exact(COPIED_AT_ONCE).map_err(|_| ENOMEM)?;
+    let more = with_registry(|registry| {
+        *newest = registry.last.min(*newest);
+        for _ in 0..COPIED_AT_ONCE {
+            if let Some(binding) = registry.after(port, last).first().filter(|b| b.number <= *newest) {
+                last = binding.number;
+                some.push(((port, last), binding.owner.clone()));
+            } else {
+                let next = port.checked_add(1).and_then(|next| registry.used.first_from(next));
+                let Some(next) = next else { return false };
+                (port, last) = (next, 0);
             }
-            true
+        }
+        true
+    });
+    Ok((some, more.then_some((port, last))))
+}
+/// The socket of a family with these ends. One without a peer has port 0 there.
+pub fn find(v6: bool, local: (Ip, u16), peer: (Ip, u16)) -> Result<Option<Arc<Socket>>, i32> {
+    let (mut last, mut newest) = (0, u64::MAX);
+    loop {
+        let mut some = Vec::new();
+        some.try_reserve_exact(COPIED_AT_ONCE).map_err(|_| ENOMEM)?;
+        with_registry(|registry| {
+            newest = newest.min(registry.last);
+            for binding in registry.after(local.1, last).iter().take(COPIED_AT_ONCE).filter(|b| b.number <= newest) {
+                last = binding.number;
+                some.push(binding.owner.clone());
+            }
         });
-        if !more {
-            return Ok(sockets);
+        let is_it = |sk: &Arc<Socket>| {
+            let SocketProto::Udp(udp) = &sk.proto else { return false };
+            (sk.family == AF_INET6) == v6 && udp.endpoints().is_some_and(|(own, other, ..)| {
+                own == local && other.map_or(peer.1 == 0, |other| other == peer)
+            })
+        };
+        let all = some.len() < COPIED_AT_ONCE;
+        let found = some.iter().filter_map(Weak::upgrade).find(is_it);
+        if found.is_some() || all {
+            return Ok(found);
         }
     }
 }

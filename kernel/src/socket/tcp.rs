@@ -69,6 +69,8 @@ struct Inner {
     /// The address and port bind() gave, which connect to AF_UNSPEC returns
     /// the socket to.
     bound: Option<(Bound, u16)>,
+    /// That port is one that was free, and no program named it.
+    chosen: bool,
     /// What the options said when the socket was bound, which its place in the
     /// port table was made with. They change only for what comes after.
     claim: Claim,
@@ -107,7 +109,7 @@ impl InterruptedConnect {
 
 impl Inner {
     fn new(state: TcpSockState) -> Self {
-        Inner { state, bound: None, claim: Claim::default(), interrupted: None, changes: 0, keys: None }
+        Inner { state, bound: None, chosen: false, claim: Claim::default(), interrupted: None, changes: 0, keys: None }
     }
 
     /// Give the socket its next state. An interrupted connect ends with the
@@ -221,7 +223,15 @@ impl TcpSock {
         };
         // SO_RCVTIMEO bounds accept as it bounds a receive, with EAGAIN.
         let deadline = sk.common.rcv_deadline();
-        let conn = wait_until(sk, nonblock, deadline, || tcp::tcp_accept_socket(id))?;
+        let conn = wait_until(sk, nonblock, deadline, || {
+            tcp::tcp_accept_socket(id).or_else(|| {
+                // Nothing more comes once the socket has stopped listening, and it can
+                // listen again under another number. An error stays for SO_ERROR, as on
+                // Linux.
+                let listens = matches!(self.state(), TcpSockState::Listening { id: now, .. } if now == id);
+                (!listens).then_some(Err(errno::EINVAL))
+            })
+        })?;
         // Preserve the options used for this handshake even if the listener
         // changed them while the connection waited in the accept queue.
         let (marks, rcvbuf, key) = tcp::tcp_inherited_options(&conn).ok_or(errno::ECONNABORTED)?;
@@ -262,14 +272,15 @@ impl TcpSock {
         }
         addr6::check_bind(sk, name)?;
         let at = binding(sk, name.addr);
-        let port = if port == 0 {
+        let chosen = port == 0;
+        let port = if chosen {
             tcp::tcp_bind_ephemeral(at, claim)?
         } else {
             tcp::tcp_bind_port(at, port, claim)?;
             port
         };
         inner.enter(TcpSockState::Bound { at, port });
-        inner.bound = Some((at, port));
+        (inner.bound, inner.chosen) = (Some((at, port)), chosen);
         inner.claim = claim;
         Ok(())
     }
@@ -484,6 +495,22 @@ impl TcpSock {
         Ok(received)
     }
 
+    /// Whether the kernel chose its port.
+    pub(crate) fn has_chosen_port(&self) -> bool {
+        let inner = self.inner.lock();
+        inner.chosen || inner.bound.is_none()
+    }
+
+    /// Stop listening, for its program, which still has it (SOCK_DESTROY of sock_diag(7)).
+    /// It keeps its port, and accept fails. A connection is `tcp_abort`'s.
+    pub(crate) fn abort_listening(&self, sk: &Socket) {
+        let inner = self.inner.lock();
+        if matches!(inner.state, TcpSockState::Listening { .. }) {
+            sk.common.set_error(errno::ECONNABORTED);
+            self.leave(sk, inner);
+        }
+    }
+
     pub fn state(&self) -> TcpSockState {
         self.inner.lock().state
     }
@@ -560,14 +587,13 @@ impl TcpSock {
         }
     }
 
-    /// connect() to AF_UNSPEC: end the connection with a reset, or the
-    /// listening, and leave a socket that may connect again (connect(2)), at
-    /// the address bind gave it if that is still free.
-    fn disconnect(&self, sk: &Socket) -> Result<(), i32> {
+    /// End the connection with a reset, or the listening, and leave a socket that may
+    /// connect again, at the address bind gave it if that is still free. Who waits in
+    /// another thread looks again.
+    fn leave(&self, sk: &Socket, mut inner: spin::MutexGuard<'_, Inner>) {
         let reuse = sk.common.reuseaddr();
-        let mut inner = self.inner.lock();
         match inner.state {
-            TcpSockState::Unbound | TcpSockState::Bound { .. } => return Ok(()),
+            TcpSockState::Unbound | TcpSockState::Bound { .. } => return,
             TcpSockState::Listening { id, .. } => tcp::tcp_unlisten(id),
             TcpSockState::Connected(conn) => {
                 let _ = tcp::tcp_close_connection(&conn, true, reuse);
@@ -584,8 +610,8 @@ impl TcpSock {
         };
         inner.enter(next);
         drop(inner);
+        sk.common.notify();
         crate::net::drain_loopback_queue();
-        Ok(())
     }
 }
 
@@ -710,7 +736,9 @@ impl ProtoOps for TcpSock {
 
     fn connect(&self, sk: &Arc<Socket>, addr: &SockAddr, nonblock: bool) -> Result<(), i32> {
         if matches!(addr, SockAddr::Unspec | SockAddr::UnspecInet { .. }) {
-            return self.disconnect(sk);
+            // connect(2): the association is dissolved.
+            self.leave(sk, self.inner.lock());
+            return Ok(());
         }
         let to = Name::of(sk, addr)?;
         let peer = (to.addr, to.port);
@@ -840,7 +868,16 @@ impl ProtoOps for TcpSock {
         Ok(received)
     }
 
-    fn shutdown(&self, _sk: &Arc<Socket>, how: u8) -> Result<(), i32> {
+    /// A socket that listens stops when it is shut for receiving, as on Linux.
+    fn shutdown(&self, sk: &Arc<Socket>, how: u8) -> Result<(), i32> {
+        let inner = self.inner.lock();
+        if matches!(inner.state, TcpSockState::Listening { .. }) {
+            if how != SHUT_WR {
+                self.leave(sk, inner);
+            }
+            return Ok(());
+        }
+        drop(inner);
         let Some(conn) = self.connection() else {
             return Err(errno::ENOTCONN);
         };
@@ -971,7 +1008,7 @@ fn peer(sk: &Socket, conn: &ConnectionId, by: Option<Link>) -> SockAddr {
 /// to send from while it has none.
 fn way(sk: &Socket, to: &Name, local: Ip) -> Result<Way, i32> {
     if sk.family == AF_INET6 {
-        return addr6::way(&crate::net::config(), sk, to, local, &Asked::default());
+        return addr6::way(sk, to, local, &Asked::default());
     }
     let mut wish = sk.common.with_opts(|o| o.wish());
     // 0.0.0.0 is on no link.

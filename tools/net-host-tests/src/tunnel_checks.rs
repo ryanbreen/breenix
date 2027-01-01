@@ -214,7 +214,7 @@ fn an_address_with_another_end_brings_the_route_to_it() {
     assert_eq!(routes(table, link), []);
 
     // rtnetlink tells addresses apart by their other end too.
-    let request = |peer| AddressRequest { link, ip: [10, 6, 0, 1], peer: Some(peer), mask: Some([255, 255, 255, 0]), broadcast: None, label: None };
+    let request = |peer| AddressRequest { peer: Some(peer), ..AddressRequest::new(link, [10, 6, 0, 1], Some([255, 255, 255, 0])) };
     for peer in [[10, 7, 0, 2], [10, 7, 1, 2], [10, 6, 0, 1]] {
         table.add_address(&request(peer)).unwrap();
         assert_eq!(table.add_address(&request(peer)), Err(EEXIST));

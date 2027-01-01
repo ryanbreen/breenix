@@ -444,6 +444,10 @@ impl UnixQueue {
     pub fn charged_bytes(&self) -> usize {
         self.bytes
     }
+    /// What FIONREAD counts: the next record, or with `all` whatever there is.
+    pub fn unread(&self, all: bool) -> usize {
+        if all { self.bytes } else { self.front().map_or(0, |message| message.bytes().len()) }
+    }
     pub fn stream_room(&self, limit: usize) -> usize {
         if self.messages.back().is_some_and(|m| m.rights.is_empty()) {
             limit.saturating_sub(self.bytes)
