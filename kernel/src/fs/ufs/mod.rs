@@ -346,10 +346,9 @@ impl IpcFile for Endpoint {
         self.disconnect();
     }
     fn fill_stat(&self, st: &mut crate::syscall::fs::Stat) {
-        st.st_dev = 0xffff0002;
-        st.st_ino = crate::fs::devfs::DeviceType::Ufs.inode();
-        st.st_mode = 0o020600;
-        st.st_nlink = 1;
+        let device = crate::fs::devfs::DeviceType::Ufs;
+        let rdev = crate::fs::devfs::lookup_by_inode(device.inode()).map_or(0, |node| node.rdev());
+        crate::syscall::fs::fill_device_stat(st, device, rdev);
         st.st_blksize = ufs_abi::MAX_MESSAGE as _;
     }
     fn statfs_magic(&self) -> u64 {

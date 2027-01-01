@@ -216,6 +216,7 @@ static SUITE: Suite = suite(
             case("kmsg-user-eacces", "/proc/kmsg is root's alone (EACCES)", kmsg_user),
             case("trace-user-eacces", "/proc/trace is root's alone (EACCES)", trace_user),
             case("vcs-user-eacces", "The console and the screen devices are root's 0600 nodes a user cannot open (EACCES)", vcs_user),
+            case("dev-owner", "chmod, chown, and utimensat of a node of /dev set its mode, owner, and times, by path and by descriptor, as its owner or root, and the mode decides who opens it", dev_owner),
             case("tcp-low-port-eacces", "A user cannot bind a TCP port below 1024 (EACCES); root can", tcp_low_port),
             case("home-nodev-device-eacces", "A device node under /home, mounted nodev, opens no device (EACCES), and only root may make one", home_nodev_device),
             case("window-other-eperm", "A user cannot list, read, map or exchange input with another user's window (EPERM)", window_other),
@@ -475,6 +476,7 @@ mod nr {
     pub const READLINKAT: u64 = 267;
     pub const FCHMODAT: u64 = 268;
     pub const UTIMENSAT: u64 = 280;
+    pub const FCHMOD: u64 = 91;
 }
 #[cfg(target_arch = "aarch64")]
 mod nr {
@@ -518,6 +520,7 @@ mod nr {
     pub const READLINKAT: u64 = 78;
     pub const FCHMODAT: u64 = 53;
     pub const UTIMENSAT: u64 = 88;
+    pub const FCHMOD: u64 = 52;
 }
 /// Suite-mode test controls, the same number on both architectures.
 const TEST_CONTROL: u64 = 415;
@@ -1792,6 +1795,47 @@ fn trace_user() -> CaseResult {
         }
         Ok(())
     })
+}
+
+/// The device that no other case opens by its mode, put back as it was.
+fn dev_owner() -> CaseResult {
+    const FULL: &str = "/dev/full";
+    const TIMES: [i64; 4] = [1_000_000_001, 123_456_789, 1_000_000_002, 987_654_321];
+    let set = |path: &str| -> Result<(), String> {
+        ok("utimensat", utimens(path, Some(TIMES)))?;
+        let st = stat(path)?;
+        let got = [st.st_atime, st.st_atime_nsec, st.st_mtime, st.st_mtime_nsec];
+        want(got == TIMES, format!("the times are {got:?}"))
+    };
+    let changed = || -> CaseResult {
+        ok("chmod", chmod(FULL, 0o600))?;
+        as_user(A, || {
+            refused("open of a 0600 node", try_open(FULL, O_RDWR), EACCES)?;
+            refused("a user's chmod", chmod(FULL, 0o666), EPERM)?;
+            refused("a user's chown", chown(FULL, UA, UA), EPERM)?;
+            refused("a user's utimensat", utimens(FULL, Some(TIMES)), EPERM)?;
+            refused("a user's utimensat to now", utimens(FULL, None), EACCES)
+        })?;
+        ok("chown", chown(FULL, UA, UB))?;
+        let st = stat(FULL)?;
+        check((st.st_mode, st.st_uid, st.st_gid) == (0o020600, UA, UB), &format!("mode {:o}, owner {}:{}", st.st_mode, st.st_uid, st.st_gid))?;
+        as_user(A, || {
+            let fd = ok("the owner's open", open(FULL, O_RDWR, 0))?;
+            ok("fchmod", sc(nr::FCHMOD, &[fd as u64, 0o640]))?;
+            want(mode_of(FULL)? == 0o020640, "fchmod did not change the node")?;
+            close(fd);
+            set(FULL)
+        })?;
+        as_user(B, || {
+            ok("open for reading by the group", try_open(FULL, O_RDONLY))?;
+            refused("open for writing by the group", try_open(FULL, O_RDWR), EACCES)
+        })
+    };
+    let result = changed();
+    ok("chown back", chown(FULL, 0, 0))?;
+    ok("chmod back", chmod(FULL, 0o666))?;
+    ok("utimensat to now", utimens(FULL, None))?;
+    result
 }
 
 fn vcs_user() -> CaseResult {

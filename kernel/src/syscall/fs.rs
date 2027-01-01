@@ -169,6 +169,17 @@ pub(crate) fn fill_device_stat(stat: &mut Stat, device: crate::fs::devfs::Device
     stat.st_gid = attrs.gid;
     stat.st_nlink = 1;
     stat.st_rdev = rdev;
+    if let Some([accessed, modified, changed]) = crate::fs::devfs::changed::times(device) {
+        for (time, sec, nsec) in [
+            (accessed, &mut stat.st_atime, &mut stat.st_atime_nsec),
+            (modified, &mut stat.st_mtime, &mut stat.st_mtime_nsec),
+            (changed, &mut stat.st_ctime, &mut stat.st_ctime_nsec),
+        ] {
+            if let Some(time) = time {
+                (*sec, *nsec) = (time.sec, i64::from(time.nsec));
+            }
+        }
+    }
 }
 
 /// What a node that is on no disk starts from, by its name and by a descriptor
@@ -984,6 +995,15 @@ impl crate::ipc::object::IpcFile for PathFile {
     fn fill_stat(&self, stat: &mut Stat) { stat.st_mode = self.kind; }
     fn virtual_directory(&self) -> Option<&str> {
         (self.kind == S_IFDIR).then_some(self.path.as_str())
+    }
+}
+
+/// `fill_stat` of an open object, and of a name that is held by O_PATH.
+pub(crate) fn named_stat(object: &dyn crate::ipc::object::IpcFile, stat: &mut Stat) {
+    match object.as_any().downcast_ref::<PathFile>().map(PathFile::current_stat) {
+        Some(Ok(now)) => *stat = now,
+        Some(Err(_)) => {}
+        None => object.fill_stat(stat),
     }
 }
 
@@ -3237,14 +3257,14 @@ fn handle_devfs_open(
     // The input event reader admits root, as its root 0600 node does, and the
     // seat's owner (`devfs::seat`); /dev/uinput stays root's, so only root injects.
     if device.device_type == devfs::DeviceType::InputEvents {
-        let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
+        let Some(admission) = devfs::seat::admit_to(device.device_type, &cred, wanted) else { return SyscallResult::Err(13) }; // EACCES
         return open_input(false, Some(admission), flags, namespace_node, reserved, opened);
     }
     // Sound and the host's clipboard are the seat's too. An assignment since the
     // admission ends their use as one after the open does.
     #[cfg(target_arch = "aarch64")]
     if matches!(device.device_type, devfs::DeviceType::Sound | devfs::DeviceType::HostClipboard) {
-        let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
+        let Some(admission) = devfs::seat::admit_to(device.device_type, &cred, wanted) else { return SyscallResult::Err(13) }; // EACCES
         if flags & O_DIRECTORY != 0 { return SyscallResult::Err(super::errno::ENOTDIR as u64); }
         crate::memory::oom::only_once();
         let made = if device.device_type == devfs::DeviceType::Sound {
@@ -3258,7 +3278,7 @@ fn handle_devfs_open(
         };
     }
     if let devfs::DeviceType::HidRaw(number) = device.device_type {
-        let Some(admission) = devfs::seat::admit(&cred) else { return SyscallResult::Err(13) }; // EACCES
+        let Some(admission) = devfs::seat::admit_to(device.device_type, &cred, wanted) else { return SyscallResult::Err(13) }; // EACCES
         if flags & O_DIRECTORY != 0 { return SyscallResult::Err(super::errno::ENOTDIR as u64); }
         return match crate::drivers::hidraw::File::open(number, admission) {
             Ok(object) => install_object(object, flags, namespace_node, reserved, opened),
@@ -5089,6 +5109,9 @@ pub(super) fn set_times(dirfd: i32, path_ptr: u64, times: Option<[UtimeTimespec;
     let in_memory = |object: &crate::ipc::shmem::ShmObject| {
         object.set_times(set_atime, set_mtime, &cred, access).map_or_else(SyscallResult::Err, |()| SyscallResult::Ok(0))
     };
+    let in_dev = |node: &super::metadata::DevNode| {
+        node.set_times(set_atime, set_mtime, &cred, access).map_or_else(SyscallResult::Err, |()| SyscallResult::Ok(0))
+    };
     let by_descriptor = |entry: Result<crate::ipc::fd::FileDescriptor, u64>| {
         use super::metadata::Timed;
         let entry = match entry {
@@ -5097,6 +5120,7 @@ pub(super) fn set_times(dirfd: i32, path_ptr: u64, times: Option<[UtimeTimespec;
         };
         let result = match super::metadata::timed(&entry) {
             Ok(Timed::Memory(object)) => in_memory(object),
+            Ok(Timed::Node(node)) => in_dev(&node),
             Ok(Timed::Inode((fs, node))) => update_inode_timestamps(fs.as_ref(), node.ino, set_atime, set_mtime, &cred, access),
             Err(errno) => return SyscallResult::Err(errno),
         };
@@ -5151,8 +5175,12 @@ pub(super) fn set_times(dirfd: i32, path_ptr: u64, times: Option<[UtimeTimespec;
     if let Some(object) = super::metadata::shared_memory(&resolved) {
         return tell_at(in_memory(&object), &resolved, event);
     }
+    if let Some(node) = super::metadata::DevNode::at(&resolved) {
+        return tell_at(in_dev(&node), &resolved, event);
+    }
     if resolved.mount().is_none() {
-        return SyscallResult::Err(super::errno::ENOENT as u64);
+        let errno = if resolved.is_absent() { super::errno::ENOENT } else { super::errno::EOPNOTSUPP };
+        return SyscallResult::Err(errno as u64);
     }
     match crate::fs::vfs::names::target(&resolved) {
         Ok((fs, node)) => {

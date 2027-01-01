@@ -59,7 +59,7 @@ pub fn check(
         Xattr::Set { name, .. } | Xattr::Remove { name } => (name, true),
     };
     if name.len() > NAME_MAX {
-        return Err(Errno(E2BIG));
+        return Err(Errno(ERANGE));
     }
     if name.is_empty() || name.contains(&0) {
         return Err(Errno(EINVAL));

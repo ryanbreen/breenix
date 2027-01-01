@@ -673,6 +673,10 @@
           "title": "The console and the screen devices are root's 0600 nodes a user cannot open (EACCES)"
         },
         {
+          "id": "dev-owner",
+          "title": "chmod, chown, and utimensat of a node of /dev set its mode, owner, and times, by path and by descriptor, as its owner or root, and the mode decides who opens it"
+        },
+        {
           "id": "tcp-low-port-eacces",
           "title": "A user cannot bind a TCP port below 1024 (EACCES); root can"
         },
