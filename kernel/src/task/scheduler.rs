@@ -73,6 +73,65 @@ static SIGNAL_TIMERS_NEXT: AtomicU64 = AtomicU64::new(u64::MAX);
 /// (`timer_groups::expire`, which clears this).
 static SIGNAL_PASS_REQUESTED: AtomicBool = AtomicBool::new(false);
 
+/// The check that one CPU's timer is set for (`own_deadline`), and for each CPU the
+/// last one that its own was.
+static SIGNAL_TIMERS_ARMED: AtomicU64 = AtomicU64::new(u64::MAX);
+static SIGNAL_TIMERS_ARMED_HERE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(u64::MAX) }; MAX_CPUS];
+
+/// How soon the interval and POSIX timers are looked at again: programs choose how
+/// often their timers expire, and a look takes the whole table.
+const SIGNAL_CHECK_NS: u64 = 50_000;
+const TICK_NS: u64 = crate::time::timer::MS_PER_TICK * 1_000_000;
+
+/// What `cpu`, this one, shall be interrupted for after `after`: the earliest deadline
+/// of the threads that sleep here, and the interval and POSIX timers' check if it is
+/// before `until`. One CPU is, which claims it here.
+fn own_deadline(cpu: usize, now: u64, after: u64, until: u64) -> u64 {
+    let sleep = Some(rq::next_deadline(cpu)).filter(|&at| at > after).unwrap_or(u64::MAX);
+    let signal = SIGNAL_TIMERS_NEXT.load(Ordering::Acquire);
+    // 0 asks for a look at the next tick.
+    if signal <= after || signal >= until {
+        return sleep;
+    }
+    let here = &SIGNAL_TIMERS_ARMED_HERE[cpu];
+    if here.load(Ordering::Relaxed) != signal {
+        if SIGNAL_TIMERS_ARMED.load(Ordering::Relaxed) == signal
+            || SIGNAL_TIMERS_ARMED.swap(signal, Ordering::Relaxed) == signal
+        {
+            return sleep;
+        }
+        here.store(signal, Ordering::Relaxed);
+    }
+    sleep.min(signal.max(now.saturating_add(SIGNAL_CHECK_NS)))
+}
+
+/// Set `cpu`'s timer, this CPU's, for a deadline before its next tick, which finds the
+/// others. Interrupts are masked.
+fn arm_own_deadline(cpu: usize) {
+    let now = crate::signal::monotonic_nanos();
+    let until = now.saturating_add(TICK_NS);
+    let deadline = own_deadline(cpu, now, 0, until);
+    if deadline < until {
+        <crate::arch_impl::current::Timer as crate::arch_impl::TimerOps>::wake_scheduler(deadline);
+    }
+}
+
+/// x86_64: this CPU halts next in its idle loop, with interrupts masked. Its tick comes at
+/// the earliest deadline if that is near, rather than after it.
+#[cfg(target_arch = "x86_64")]
+pub fn arm_idle_wait_x86(cpu: usize) {
+    use crate::arch_impl::x86_64::apic;
+    if cpu >= MAX_CPUS {
+        return;
+    }
+    let now = crate::signal::monotonic_nanos();
+    let until = now.saturating_add(2 * TICK_NS);
+    let deadline = own_deadline(cpu, now, 0, until);
+    if deadline < until || !apic::idle_is_regular() {
+        apic::idle_wait(deadline);
+    }
+}
+
 /// Whether a sleep or signal timer needs a scheduling pass on this CPU,
 /// without locking or walking any queue in interrupt context.
 ///
@@ -81,11 +140,19 @@ static SIGNAL_PASS_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// next tick lets another CPU claim it. Every busy CPU used to reschedule on
 /// the same due timer, so each expiring entry preempted the computing thread
 /// on every busy CPU at once.
+///
+/// A later deadline before the next tick gets an interrupt of its own.
 #[inline]
 pub fn timer_deadline_due() -> bool {
     let now = crate::signal::monotonic_nanos();
-    let retry = now.saturating_add(crate::time::timer::MS_PER_TICK * 1_000_000);
+    let retry = now.saturating_add(TICK_NS);
     let cpu = current_cpu_id_raw();
+    if cpu < MAX_CPUS {
+        let next = own_deadline(cpu, now, now, retry);
+        if next < retry {
+            <crate::arch_impl::current::Timer as crate::arch_impl::TimerOps>::wake_scheduler(next);
+        }
+    }
     if cpu < MAX_CPUS && rq::claim_due(cpu, now, retry) {
         return true;
     }
@@ -6404,8 +6471,8 @@ impl Scheduler {
 
                 // SMP safety: Don't add to ready_queue if thread is current on any CPU
                 // (same rationale as unblock() - prevents double-scheduling)
-                let is_current_on_any_cpu =
-                    (0..MAX_CPUS).any(|cpu| self.cpu_state[cpu].current_thread == Some(thread_id));
+                let current_on = (0..MAX_CPUS).find(|&cpu| self.cpu_state[cpu].current_thread == Some(thread_id));
+                let is_current_on_any_cpu = current_on.is_some();
 
                 #[cfg(target_arch = "aarch64")]
                 let is_in_deferred = self.is_in_deferred_requeue(thread_id);
@@ -6431,6 +6498,10 @@ impl Scheduler {
                     }
                 } else if is_current_on_any_cpu || is_in_deferred {
                     ENQUEUE_DEFERRED.fetch_add(1, Ordering::Relaxed);
+                    // It may wait in a halt as that CPU's current thread.
+                    if let Some(cpu) = current_on {
+                        self.wake_cpu_for_current_thread(cpu);
+                    }
                 } else if already_queued {
                     ENQUEUE_ALREADY_QUEUED_OK.fetch_add(1, Ordering::Relaxed);
                 }
@@ -9302,8 +9373,22 @@ pub fn schedule() -> Option<(u64, u64)> {
     #[cfg(target_arch = "x86_64")]
     {
         whole_scheduler_housekeeping(current_cpu_id_raw());
-        if let Some(local) = without_interrupts(|| rq::local().map(|mut local| rq::schedule(&mut local))) {
-            return local;
+        let passed = without_interrupts(|| {
+            let mut local = rq::local()?;
+            // A signal timer that expired above asked for this pass, and a
+            // switch answers it. Left set, the request would take the CPU
+            // from the thread it woke at that thread's next system call, for
+            // a whole quantum of another one.
+            let asked = crate::per_cpu::resched_wanted();
+            crate::per_cpu::set_resched_wanted(false);
+            let switch = rq::schedule(&mut local);
+            if asked && switch.is_none() {
+                crate::per_cpu::set_resched_wanted(true);
+            }
+            Some(switch)
+        });
+        if let Some(passed) = passed {
+            return passed;
         }
     }
     // Check if interrupts are already disabled (i.e., we're in interrupt context)

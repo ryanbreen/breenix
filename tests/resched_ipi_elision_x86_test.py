@@ -23,8 +23,9 @@ lock it may also ask for an interrupt alone, to a CPU that runs another thread a
 reschedules only for a posted request. The harness's interrupt publishes the CPU
 leaving idle through `publish_idle`; `rq::idle_published` reads the modeled idle
 flag. Every run must end with the woken thread run, or with an interrupt pending
-at its CPU. Nine seeded defects must each be caught, and the x86-64 idle loop and
-the inbox kick must keep the order this model assumes.
+at its CPU, or, for the check of the interval and POSIX timers, with the timer of a
+CPU set for it. Twelve seeded defects must each be caught, and the x86-64 idle loop
+and the inbox kick must keep the order this model assumes.
 
 A second, single-threaded case compiles the idle loop's log drain
 (`serial::drain_log_while` with the predicate the idle loop passes) against
@@ -65,6 +66,12 @@ fn request_queued(target: usize) { request_resched_queued_x86(target); }
 fn send_deferred() { send_deferred_resched_ipis(); }
 fn leave_idle(cpu: usize) { publish_idle(cpu, false); }
 fn kick_owed(_: usize) { unreachable!("ARM64 alone owes a pass"); }
+fn send_reschedule(cpu: usize) { send_reschedule_vector_x86(cpu); }
+fn arm_before_halt(cpu: usize) { arm_idle_wait_x86(cpu); }
+mod apic {
+    pub fn idle_is_regular() -> bool { true }
+    pub fn idle_wait(deadline: u64) { if deadline != u64::MAX { crate::wake_scheduler(deadline); } }
+}
 fn interrupt_alone(target: usize) { send_reschedule_vector_x86(target); }
 
 #[test]
@@ -155,7 +162,8 @@ MUTANTS = [
      "    if elidable && resched_elided_x86(target) {",
      "    if (elidable || true) && resched_elided_x86(target) {",
      "another_wake_survives_the_cpu_leaving_idle"),
-]
+    arm64_test().HALTED_MUTANT,
+] + arm64_test().TIMER_MUTANTS
 
 
 def item(source, head):
@@ -182,7 +190,7 @@ def extract():
             .replace("rq::idle_published(", "is_cpu_idle(")
             .replace("core::sync::atomic::fence(", "model_fence(")
             .replace("rq::CPU_QUEUE_LEN[target].load(Ordering::Relaxed) != 0", "PUBLISHED[target].load(Ordering::Relaxed)"))
-    return text
+    return text + arm64_test().wake_current() + arm64_test().timer_checks("pub fn arm_idle_wait_x86(")
 
 
 def harness():
@@ -196,7 +204,8 @@ def body(source, head):
 
 def idle_loop_order():
     """The idle loop marks itself awake, polls, masks interrupts, marks itself
-    asleep, checks the gate (the posted request among it) and then halts."""
+    asleep, checks the gate (the posted request among it), sets its timer for the
+    earliest deadline and then halts."""
     loop = body(SWITCH.read_text(), "pub fn idle_loop() -> ! {")
     awake = loop.find("idle_mark_awake(")
     poll = loop.find("idle_poll_for_work(")
@@ -205,8 +214,9 @@ def idle_loop_order():
     gate = loop.find("if crate::task::scheduler::is_resched_wanted()", asleep)
     requested = loop.find("resched_requested_here()", gate)
     queued = loop.find("has_queued_work_here()", gate)
+    timer = loop.find("arm_idle_wait_x86(", loop.find("RESCHEDULE_VECTOR", gate))
     halt = loop.find("enable_and_hlt()", gate)
-    return 0 <= awake < poll < mask < asleep < gate < requested < halt and gate < queued < halt
+    return 0 <= awake < poll < mask < asleep < gate < requested < timer < halt and gate < queued < timer
 
 
 def inbox_kick_order():
@@ -317,7 +327,7 @@ def main():
     failed = False
     if not idle_loop_order():
         print("FAIL: the x86-64 idle_loop no longer marks itself awake, polls, masks, marks itself asleep, "
-              "checks the gate with the posted request and halts, in that order")
+              "checks the gate with the posted request, sets its timer and halts, in that order")
         failed = True
     if not inbox_kick_order():
         print("FAIL: kick_irq_wake_x86 no longer posts, then decides elision, then sends")
