@@ -38,13 +38,17 @@ pub struct Inet {
     pub ticks: u64,
     pub retries: u32,
     pub probes: u32,
+    /// What is shut: 1 for receiving, and 2 for sending. It is in no table.
+    pub shut: u8,
+    /// Whether its program has closed it. That is in no table either.
+    pub orphaned: bool,
 }
 
 impl Inet {
     /// A socket at `local` in `state`, with no peer and nothing queued.
     pub fn new(local: Endpoint, state: u8) -> Self {
         let peer = (Ip::ANY_V6, 0);
-        Self { local, peer, state, tx: 0, rx: 0, timer: 0, ticks: 0, retries: 0, probes: 0 }
+        Self { local, peer, state, tx: 0, rx: 0, timer: 0, ticks: 0, retries: 0, probes: 0, shut: 0, orphaned: false }
     }
 
     pub fn udp(local: Endpoint, peer: Option<Endpoint>, tx: usize, rx: usize) -> Self {

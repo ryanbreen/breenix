@@ -126,8 +126,7 @@ pub fn local_mss(local: Ip, remote: Ip, wish: Wish) -> u16 {
     if is_local(local, remote, wish) {
         loopback_mss(net::with_config(|config| config.loopback_mtu), remote)
     } else {
-        let link = net::link_toward(local, remote, wish);
-        link_mss(link, net::with_config(|config| config.mtu_by(link)), remote)
+        way_mss(net::mtu_toward(local, remote, wish), remote)
     }
 }
 
@@ -139,14 +138,9 @@ fn loopback_mss(mtu: u32, remote: Ip) -> u16 {
     LOOPBACK_MSS.min(u16::try_from(room).unwrap_or(u16::MAX))
 }
 
-/// The TCP data one packet to `remote` carries over `link` while its MTU is
-/// `mtu`, which a router can lower for IPv6.
-fn link_mss(link: Link, mtu: u16, remote: Ip) -> u16 {
-    let (mtu, header) = if remote.is_v4() {
-        (mtu, IPV4_HEADER_MIN_SIZE)
-    } else {
-        (mtu.min(inet6::link_mtu(link)), ipv6::HEADER_SIZE)
-    };
+/// The TCP data one packet to `remote` carries when its way takes `mtu` bytes.
+fn way_mss(mtu: u16, remote: Ip) -> u16 {
+    let header = if remote.is_v4() { IPV4_HEADER_MIN_SIZE } else { ipv6::HEADER_SIZE };
     ETHERNET_MSS.min(mtu.saturating_sub((header + TCP_HEADER_MIN_SIZE) as u16).max(1))
 }
 
@@ -154,7 +148,12 @@ fn link_mss(link: Link, mtu: u16, remote: Ip) -> u16 {
 /// None when it does not go there.
 pub fn mss_limit(link: Link, mtu: u16, local: Ip, remote: Ip, wish: Wish) -> Option<u16> {
     let goes = !is_local(local, remote, wish) && net::link_toward(local, remote, wish) == link;
-    goes.then(|| link_mss(link, mtu, remote))
+    goes.then(|| way_mss(mtu.min(net::mtu_toward(local, remote, wish)), remote))
+}
+
+/// The same by what its way takes now, for one to another host.
+pub fn way_mss_limit(local: Ip, remote: Ip, wish: Wish) -> Option<u16> {
+    (!is_local(local, remote, wish)).then(|| way_mss(net::mtu_toward(local, remote, wish), remote))
 }
 
 /// The same for `lo`'s MTU.

@@ -51,6 +51,7 @@ mod net {
             Forwards4,
             Forwards6,
             Redirects,
+            ProxyNdp,
         }
         #[derive(Clone, Copy, Debug, PartialEq)]
         pub enum Place {
@@ -59,7 +60,7 @@ mod net {
             Ethernet,
             Loopback,
         }
-        static SETTINGS: std::sync::Mutex<[[i32; 4]; 3]> = std::sync::Mutex::new([[0; 4], [0; 4], [1; 4]]);
+        static SETTINGS: std::sync::Mutex<[[i32; 4]; 4]> = std::sync::Mutex::new([[0; 4], [0; 4], [1; 4], [0; 4]]);
         pub fn get(setting: Setting, place: Place) -> i32 {
             SETTINGS.lock().unwrap()[setting as usize][place as usize]
         }
@@ -373,6 +374,7 @@ fn only_the_listed_leaves_are_writable_and_no_flat_aliases() {
             "forwarding", "forwarding", "hostname", "ip_forward", "max_ipc_namespaces", "max_mnt_namespaces", "max_pid_namespaces",
             "max_queued_events", "max_user_instances", "max_user_namespaces", "max_user_watches", "max_uts_namespaces",
             "ns_last_pid", "ping_group_range", "pipe-user-pages-hard", "pipe-user-pages-soft", "printk",
+            "proxy_ndp", "proxy_ndp", "proxy_ndp", "proxy_ndp",
             "send_redirects", "send_redirects", "send_redirects", "send_redirects", "stable_secret",
             "swappiness", "tcp_max_tw_buckets", "use_tempaddr", "use_tempaddr", "use_tempaddr"
         ]

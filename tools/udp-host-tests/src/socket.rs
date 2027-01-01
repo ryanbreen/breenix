@@ -34,6 +34,24 @@ pub mod object {
         Icmp(IcmpSock),
         Icmp6(Icmp6Sock),
         Netlink(NetlinkSock),
+        // Of these there are none (`super::absent`).
+        #[allow(dead_code)]
+        Tcp(super::absent::Tcp),
+        #[allow(dead_code)]
+        Unix(super::absent::Unix),
+        #[allow(dead_code)]
+        Packet(super::absent::Packet),
+    }
+    /// What a number comes from, as the kernel's sockets have one each.
+    static NEXT_INO: AtomicU64 = AtomicU64::new(0x5000);
+    pub fn next_ino() -> u64 {
+        NEXT_INO.load(Ordering::Relaxed)
+    }
+    pub fn unix_sockets() -> Result<Vec<std::sync::Weak<Socket>>, i32> {
+        Ok(Vec::new())
+    }
+    pub fn unix_sockets_before(_: usize) -> Result<(Vec<(usize, std::sync::Weak<Socket>)>, usize), i32> {
+        Ok((Vec::new(), 0))
     }
     impl Socket {
         pub fn new(
@@ -56,6 +74,9 @@ pub mod object {
                 SocketProto::Icmp(icmp) => icmp,
                 SocketProto::Icmp6(icmp) => icmp,
                 SocketProto::Netlink(netlink) => netlink,
+                SocketProto::Tcp(sock) => match sock.0 {},
+                SocketProto::Unix(sock) => match sock.0 {},
+                SocketProto::Packet(sock) => match sock.0 {},
             }
         }
     }
@@ -66,6 +87,9 @@ pub mod object {
                 SocketProto::Icmp(icmp) => icmp.detach().release(self),
                 SocketProto::Icmp6(icmp) => icmp.detach().release(self),
                 SocketProto::Netlink(netlink) => netlink.detach().release(self),
+                SocketProto::Tcp(sock) => match sock.0 {},
+                SocketProto::Unix(sock) => match sock.0 {},
+                SocketProto::Packet(sock) => match sock.0 {},
             }
             self.common.groups4.leave_all();
             self.common.groups6.leave_all();
@@ -77,7 +101,8 @@ pub mod object {
         shut: AtomicU8,
         seq: AtomicU64,
         opts: spin::Mutex<SockOpts>,
-        uid: crate::attrs::Kuid,
+        pub uid: crate::attrs::Kuid,
+        ino: u64,
         pub groups4: Groups4,
         pub groups6: Groups6,
     }
@@ -89,9 +114,13 @@ pub mod object {
                 seq: AtomicU64::new(0),
                 opts: spin::Mutex::new(SockOpts::new()),
                 uid: crate::attrs::Kuid::stored(crate::process::privilege::EUID.get()),
+                ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
                 groups4: Groups4::new(),
                 groups6: Groups6::new(),
             }
+        }
+        pub fn ino(&self) -> u64 {
+            self.ino
         }
         pub fn set_error(&self, e: i32) {
             self.error.store(e, Ordering::Release)
@@ -235,6 +264,38 @@ pub mod object {
         pub from: Option<SockAddr>,
         pub rights: Vec<()>,
         pub control: ControlList,
+    }
+}
+/// The sockets of other protocols, which other crates check.
+pub mod absent {
+    use super::object::Socket;
+    use crate::net::diag::{PacketRow, UnixRow};
+    use core::convert::Infallible;
+    pub struct Tcp(pub Infallible);
+    pub struct Unix(pub Infallible);
+    pub struct Packet(pub Infallible);
+    impl Tcp {
+        pub fn has_chosen_port(&self) -> bool {
+            match self.0 {}
+        }
+        pub fn abort_listening(&self, _: &Socket) {
+            match self.0 {}
+        }
+    }
+    impl Unix {
+        pub fn row(&self, _: &Socket, _waiting: bool) -> Result<UnixRow, i32> {
+            match self.0 {}
+        }
+    }
+    impl Packet {
+        pub fn row(&self, _: &Socket) -> Result<PacketRow, i32> {
+            match self.0 {}
+        }
+    }
+}
+pub mod packet {
+    pub fn sockets() -> Result<Vec<std::sync::Weak<super::object::Socket>>, i32> {
+        Ok(Vec::new())
     }
 }
 pub mod wait {

@@ -266,6 +266,9 @@ pub enum ProcEntryType {
     NetTcp6,
     NetUdp,
     NetUdp6,
+    NetRaw,
+    NetRaw6,
+    NetPacket,
     NetUnix,
     NetNetlink,
     /// /proc/net/tcp_stats - TCP transmit counters (retransmission timeouts)
@@ -457,6 +460,9 @@ impl ProcEntryType {
             ProcEntryType::NetTcp6 => "tcp6",
             ProcEntryType::NetUdp => "udp",
             ProcEntryType::NetUdp6 => "udp6",
+            ProcEntryType::NetRaw => "raw",
+            ProcEntryType::NetRaw6 => "raw6",
+            ProcEntryType::NetPacket => "packet",
             ProcEntryType::NetUnix => "unix",
             ProcEntryType::NetNetlink => "netlink",
             ProcEntryType::NetTcpStats => "tcp_stats",
@@ -610,6 +616,9 @@ impl ProcEntryType {
             ProcEntryType::NetTcp6 => "/proc/net/tcp6",
             ProcEntryType::NetUdp => "/proc/net/udp",
             ProcEntryType::NetUdp6 => "/proc/net/udp6",
+            ProcEntryType::NetRaw => "/proc/net/raw",
+            ProcEntryType::NetRaw6 => "/proc/net/raw6",
+            ProcEntryType::NetPacket => "/proc/net/packet",
             ProcEntryType::NetUnix => "/proc/net/unix",
             ProcEntryType::NetNetlink => "/proc/net/netlink",
             ProcEntryType::NetTcpStats => "/proc/net/tcp_stats",
@@ -766,6 +775,9 @@ impl ProcEntryType {
             ProcEntryType::NetIfInet6 => 413,
             ProcEntryType::NetTcp6 => 414,
             ProcEntryType::NetUdp6 => 415,
+            ProcEntryType::NetRaw => 430,
+            ProcEntryType::NetRaw6 => 431,
+            ProcEntryType::NetPacket => 432,
             ProcEntryType::NetIpv6Route => 416,
             ProcEntryType::NetSnmp6 => 417,
             ProcEntryType::NetTcpStats => 403,
@@ -1024,6 +1036,9 @@ pub fn init() {
         NetTcp6,
         NetUdp,
         NetUdp6,
+        NetRaw,
+        NetRaw6,
+        NetPacket,
         NetUnix,
         NetNetlink,
         NetTcpStats,
@@ -1224,6 +1239,9 @@ pub fn list_entries(pids: &PidNs) -> Result<Vec<String>, i32> {
                     | ProcEntryType::NetTcp6
                     | ProcEntryType::NetUdp
                     | ProcEntryType::NetUdp6
+                    | ProcEntryType::NetRaw
+                    | ProcEntryType::NetRaw6
+                    | ProcEntryType::NetPacket
                     | ProcEntryType::NetUnix
                     | ProcEntryType::NetNetlink
                     | ProcEntryType::NetTcpStats
@@ -1399,8 +1417,11 @@ fn is_console_file(entry: &ProcEntryType) -> bool {
 /// List entries in the /proc/net directory
 pub fn list_net_entries() -> Result<Vec<String>, i32> {
     let mut entries = net::list_entries()?;
-    entries.try_reserve_exact(4).map_err(oom)?;
+    entries.try_reserve_exact(7).map_err(oom)?;
     entries.push(copy_text("netlink")?);
+    entries.push(copy_text("packet")?);
+    entries.push(copy_text("raw")?);
+    entries.push(copy_text("raw6")?);
     entries.push(copy_text("udp")?);
     entries.push(copy_text("udp6")?);
     entries.push(copy_text("unix")?);
@@ -1762,6 +1783,9 @@ pub fn read_entry(entry_type: ProcEntryType, pids: &PidNs) -> Result<Vec<u8>, i3
         ProcEntryType::NetTcp6 => crate::net::tcp::proc_net_tcp(true).map(String::into_bytes),
         ProcEntryType::NetUdp => socket_tables::udp(false),
         ProcEntryType::NetUdp6 => socket_tables::udp(true),
+        ProcEntryType::NetRaw => socket_tables::raw(false),
+        ProcEntryType::NetRaw6 => socket_tables::raw(true),
+        ProcEntryType::NetPacket => socket_tables::packet(),
         ProcEntryType::NetUnix => socket_tables::unix(),
         ProcEntryType::NetNetlink => socket_tables::netlink(),
         ProcEntryType::NetTcpStats => crate::net::tcp::proc_net_tcp_stats().map(String::into_bytes),

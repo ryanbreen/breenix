@@ -334,6 +334,44 @@ fn listener_close_resets_pending_connections() {
     drop(l);
     assert!(matches!(receive(&c, 1, 0), Err(104)));
 }
+/// Defect: shutdown(2) of a listening socket was ENOTCONN, and another thread's accept
+/// slept on. As on Linux it ends with EINVAL, those that wait are accepted first, and
+/// nobody else connects.
+#[test]
+fn a_shutdown_ends_the_accept_of_another_thread() {
+    use std::sync::atomic::Ordering::Acquire;
+    for (how, name, polled) in [(0, b"shut-rd", 0x2001), (2, b"shut-rw", 0x2011)] {
+        let name = SockAddr::Unix(UnixName::Abstract(name.to_vec()));
+        let server = sk(1);
+        server.ops().bind(&server, &name).unwrap();
+        assert_eq!(server.ops().shutdown(&server, how), Err(107), "it does not listen yet");
+        server.ops().listen(&server, 5).unwrap();
+        let sleeper = server.clone();
+        let task = std::thread::spawn(move || sleeper.ops().accept(&sleeper, false).map(|_| ()));
+        while !server.common.waiting.load(Acquire) {
+            std::thread::yield_now();
+        }
+        // Nobody who accepts minds that it writes no more.
+        server.ops().shutdown(&server, 1).unwrap();
+        assert_eq!(server.ops().poll(&server), 0);
+        server.ops().shutdown(&server, how).unwrap();
+        assert_eq!(task.join().unwrap(), Err(22));
+        assert_eq!(server.ops().poll(&server), 0x2011);
+        assert_eq!(server.ops().accept(&server, true).err(), Some(11));
+        assert_eq!(sk(1).ops().connect(&sk(1), &name, true), Err(111));
+
+        let server = sk(1);
+        let name = SockAddr::Unix(UnixName::Abstract(vec![how + b'0']));
+        server.ops().bind(&server, &name).unwrap();
+        server.ops().listen(&server, 5).unwrap();
+        let client = sk(1);
+        client.ops().connect(&client, &name, true).unwrap();
+        server.ops().shutdown(&server, how).unwrap();
+        assert!(server.ops().accept(&server, false).is_ok());
+        assert_eq!(server.ops().accept(&server, false).err(), Some(22));
+        assert_eq!(server.ops().poll(&server), polled);
+    }
+}
 #[test]
 fn datagram_nonblocking_sender_gets_space_and_close_notifications() {
     let (a, b) = pair(2);
@@ -1090,4 +1128,39 @@ fn an_end_of_a_pair_that_connects_elsewhere_still_tells_the_other() {
     assert_ne!(a.ops().poll(&a) & 8, 0);
     let after = a.ops().edges(&a);
     assert!(after.0 > before.0 && after.1 > before.1);
+}
+
+/// What sock_diag(7) tells, as Linux has it: an end that waits to be accepted is no
+/// program's yet, and its client has a peer with no number until then.
+#[test]
+fn a_row_tells_the_peer_and_who_waits() {
+    let row = |sk: &std::sync::Arc<Socket>| {
+        let SocketProto::Unix(sock) = &sk.proto else { unreachable!() };
+        sock.row(sk, true).unwrap()
+    };
+    let name = SockAddr::Unix(UnixName::Path(b"/tmp/ns-rows".to_vec()));
+    let server = sk(1);
+    server.ops().bind(&server, &name).unwrap();
+    server.ops().listen(&server, 5).unwrap();
+    let clients: Vec<_> = (0..3).map(|_| sk(1)).collect();
+    for client in &clients {
+        client.ops().connect(client, &name, true).unwrap();
+    }
+    let listens = row(&server);
+    assert_eq!((listens.state, listens.queues, listens.peer), (10, (3, 5), None));
+    assert_eq!((&listens.name[..], listens.place.is_some()), (&b"/tmp/ns-rows\0"[..], true));
+    let inodes: Vec<u32> = clients.iter().map(|client| client.common.ino() as u32).collect();
+    assert_eq!(listens.waiting, Some(inodes));
+    assert_eq!((row(&clients[0]).state, row(&clients[0]).peer), (1, Some(0)));
+
+    let (accepted, _) = server.ops().accept(&server, true).unwrap();
+    send(&clients[0], b"four").unwrap();
+    clients[0].ops().shutdown(&clients[0], 1).unwrap();
+    let (near, far) = (row(&clients[0]), row(&accepted));
+    assert_eq!((near.peer, far.peer), (far.ino, near.ino));
+    assert_eq!((near.queues, far.queues), ((0, 4), (4, 0)));
+    assert_eq!((near.shut, far.shut, far.place), (2, 1, listens.place));
+    assert_eq!(row(&server).queues, (2, 5));
+    drop(accepted);
+    assert_eq!(row(&clients[0]).peer, Some(0));
 }

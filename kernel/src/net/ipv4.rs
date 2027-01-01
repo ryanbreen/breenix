@@ -447,7 +447,7 @@ fn on_its_way(
         if ip.is_fragment() && firewall::joins() {
             return join(ip, by, pass);
         }
-        return Err(forward::forward4(&super::config(), ip, pass, journey));
+        return Err(forward::forward4(ip, pass, journey));
     }
 
     if ip.is_fragment() {

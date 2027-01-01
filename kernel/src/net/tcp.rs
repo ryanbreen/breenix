@@ -162,7 +162,7 @@ use crate::socket::opts::Keepalive;
 use crate::task::first_use::FirstUse;
 use crate::task::kthread::{service, KthreadHandle};
 use crate::syscall::errno::{
-    EADDRINUSE, EADDRNOTAVAIL, EAGAIN, ECONNREFUSED, ECONNRESET, EINVAL, ENOBUFS, ENOMEM, ENOTCONN,
+    EADDRINUSE, EADDRNOTAVAIL, EAGAIN, ECONNABORTED, ECONNREFUSED, ECONNRESET, EINVAL, ENOBUFS, ENOMEM, ENOTCONN,
     EPIPE, ETIMEDOUT,
 };
 
@@ -3633,6 +3633,14 @@ struct ListenSocket {
     owner: Option<Weak<Socket>>,
 }
 
+impl ListenSocket {
+    /// Its row in `rows`.
+    fn row(&self) -> Inet {
+        let (tx, rx) = (self.children.backlog.load(Ordering::Relaxed), self.children.waiting.len());
+        Inet { tx, rx, ..Inet::new((self.id.at.addr, self.id.port), LISTEN) }
+    }
+}
+
 fn tuple_key(id: &ConnectionId) -> flow::Flow {
     flow::flow((id.local_ip, id.local_port), (id.remote_ip, id.remote_port))
 }
@@ -4091,33 +4099,6 @@ fn swept(end: usize, len: usize) -> core::ops::Range<usize> {
     end.saturating_sub(AT_ONCE)..end
 }
 
-/// What `hold` finds in `tables` tables, with the number of the entry each comes from,
-/// in the order of the numbers. `hold` adds what it finds in one part of a table
-/// (`swept`), and returns where that part starts. A removal between two holds moves
-/// only the last entry of a table, and only down: none is missed, though one that
-/// moved, there or to the next table, is found again, and counts once. One whose
-/// number is `next` or higher is left out. With `next` read before the first hold,
-/// that is one made since: it can have the addresses, or the socket, of one that
-/// was found before it ended.
-fn snapshot<T>(
-    next: u64,
-    tables: usize,
-    mut hold: impl FnMut(&mut TcpTables, usize, usize, &mut Vec<(u64, T)>) -> usize,
-) -> Result<Vec<(u64, T)>, i32> {
-    let mut found = Vec::new();
-    for table in 0..tables {
-        let mut end = usize::MAX;
-        while end != 0 {
-            found.try_reserve(AT_ONCE).map_err(|_| ENOMEM)?;
-            end = with_tcp(|tables| hold(tables, table, end, &mut found));
-        }
-    }
-    found.retain(|(number, _)| *number < next);
-    found.sort_unstable_by_key(|(number, _)| *number);
-    found.dedup_by_key(|(number, _)| *number);
-    Ok(found)
-}
-
 /// `/proc/net/tcp_stats`: transmit-side counters since boot, one `name: value` line each.
 /// `retransmit_timeouts` counts timer expiries, those of a peer that went away
 /// included, as Linux's TCPTimeouts does. `syn_retransmits` are the ones of a
@@ -4208,6 +4189,10 @@ pub fn tcp_sender_info(conn_id: &ConnectionId) -> Option<SenderInfo> {
     })
 }
 
+/// A socket as a list has it: its row, itself, and what it tells of itself (`tcp/info.rs`)
+/// if that is wanted, but for one in TIME_WAIT that its socket has left.
+pub type Listed = (Inet, Option<Weak<Socket>>, Option<info::Info>);
+
 /// The AF_INET sockets, or with `v6` the AF_INET6 ones, those that carry IPv4
 /// included, each with its owner: the listeners, then the connections. A
 /// listener has the connections that wait for accept as what it received, and its
@@ -4215,15 +4200,23 @@ pub fn tcp_sender_info(conn_id: &ConnectionId) -> Option<SenderInfo> {
 /// TCP_CONNECTIONS, then upgrade outside it. Dropping the last socket can reenter
 /// the TCP tables.
 pub fn rows(v6: bool) -> Result<impl Iterator<Item = (Inet, Option<Weak<Socket>>)>, i32> {
-    Ok(rows_with(v6, |_| (), |_| ())?.map(|(row, owner, _)| (row, owner)))
-}
-
-/// The same with what each tells of itself (`tcp/info.rs`), but for one in TIME_WAIT that
-/// its socket has left.
-pub fn rows_and_info(
-    v6: bool,
-) -> Result<impl Iterator<Item = (Inet, Option<Weak<Socket>>, Option<info::Info>)>, i32> {
-    rows_with(v6, TcpConnection::info, info::of_listener)
+    let list = List::new(v6, false);
+    let (mut listeners, mut connections) = (Vec::new(), Vec::new());
+    // A connection leaves the second of the tables for the third, never the
+    // other way.
+    for table in 0..3 {
+        let found = if table == 0 { &mut listeners } else { &mut connections };
+        let mut end = usize::MAX;
+        while end != 0 {
+            found.try_reserve(AT_ONCE).map_err(|_| ENOMEM)?;
+            end = with_tcp(|tables| list.sweep(tables, table, end, |_, number, listed| found.push((number, listed))));
+        }
+    }
+    for found in [&mut listeners, &mut connections] {
+        found.sort_unstable_by_key(|(number, _)| *number);
+        found.dedup_by_key(|(number, _)| *number);
+    }
+    Ok(listeners.into_iter().chain(connections).map(|(_, (row, owner, _))| (row, owner)))
 }
 
 /// What /proc/net/sockstat and sockstat6 say of TCP, by the rows of its tables.
@@ -4242,13 +4235,13 @@ pub fn tallies() -> Result<Tallies, i32> {
     const TIME_WAIT: u8 = 6;
     let mut tallies = Tallies::default();
     for v6 in [false, true] {
-        for (row, _, orphaned) in rows_with(v6, |conn| conn.orphaned, |_| false)? {
+        for (row, _) in rows(v6)? {
             if row.state == TIME_WAIT {
                 tallies.waiting += 1;
                 continue;
             }
             tallies.in_use[usize::from(v6)] += 1;
-            tallies.orphans += usize::from(orphaned == Some(true));
+            tallies.orphans += usize::from(row.orphaned);
             if row.state != LISTEN {
                 tallies.queued += row.tx + row.rx;
             }
@@ -4257,53 +4250,147 @@ pub fn tallies() -> Result<Tallies, i32> {
     Ok(tallies)
 }
 
-fn rows_with<T>(
+/// A list of the sockets of a family that is made in parts, in the order of `rows`'s
+/// tables and each of them from its end. Of what does not change meanwhile nothing is
+/// missed, and one that moved can be there twice. Each part ends nearer to the last
+/// table's start, whatever changes, so there is a last one.
+pub struct List {
     v6: bool,
-    of_connection: impl Fn(&TcpConnection) -> T,
-    of_listener: impl Fn(&ListenSocket) -> T,
-) -> Result<impl Iterator<Item = (Inet, Option<Weak<Socket>>, Option<T>)>, i32> {
-    // Both before the first hold: a listener that was found can be disconnected
-    // and connect before the connections are read, and has one row all the same.
-    let next_listener = NEXT_LISTENER_ID.load(Ordering::Acquire);
-    let next_connection = NEXT_CONNECTION.load(Ordering::Acquire);
-    let listeners = snapshot(next_listener, 1, |tables, _, end, rows| {
-        let part = swept(end, tables.listeners.len());
+    info: bool,
+    /// What the next listener and the next connection will have for numbers when it
+    /// begins. One made since is left out: it can have the addresses, or the socket, of
+    /// one that was found before it ended.
+    next_listener: u64,
+    next_connection: u64,
+}
+
+impl List {
+    /// Where it begins: a table, and the end of what is still to be looked at there.
+    pub const START: (usize, usize) = (0, usize::MAX);
+
+    /// With `info`, each tells of itself.
+    pub fn new(v6: bool, info: bool) -> Self {
+        // Both before the first hold: a listener that was found can be disconnected
+        // and connect before the connections are read, and has one row all the same.
+        let next_listener = NEXT_LISTENER_ID.load(Ordering::Acquire);
+        let next_connection = NEXT_CONNECTION.load(Ordering::Acquire);
+        Self { v6, info, next_listener, next_connection }
+    }
+
+    /// The sockets that one hold of the tables finds before `place`, the last one first
+    /// and each with its own place, and where the next part begins.
+    pub fn part(
+        &self,
+        (table, end): (usize, usize),
+    ) -> Result<(Vec<((usize, usize), Listed)>, Option<(usize, usize)>), i32> {
+        let mut found = Vec::new();
+        found.try_reserve_exact(AT_ONCE).map_err(|_| ENOMEM)?;
+        let start = with_tcp(|tables| self.sweep(tables, table, end, |at, _, listed| found.push(((table, at), listed))));
+        found.reverse();
+        let next = if start != 0 { Some((table, start)) } else { Some((table + 1, usize::MAX)).filter(|_| table < 2) };
+        Ok((found, next))
+    }
+
+    /// Tell `found` what one hold finds in a part of a table (`swept`): the place, the
+    /// number, and the socket of each. Returns where the part starts. A removal between
+    /// two holds moves only the last entry of a table, and only down: none is missed,
+    /// though one that moved, there or to the next table, is found again.
+    fn sweep(
+        &self,
+        tables: &TcpTables,
+        table: usize,
+        end: usize,
+        mut found: impl FnMut(usize, u64, Listed),
+    ) -> usize {
+        let now = now_ms();
+        let conns = &tables.conns;
+        let part = match table {
+            0 => swept(end, tables.listeners.len()),
+            1 => swept(end, conns.established.len()),
+            _ => swept(end, conns.waiting.table.len()),
+        };
         for at in part.clone() {
-            let listener = tables.listeners.get(at);
-            if listener.v6_socket == v6 {
-                let at = (listener.id.at.addr, listener.id.port);
-                let children = &listener.children;
-                let row = Inet {
-                    tx: children.backlog.load(Ordering::Relaxed), rx: children.waiting.len(), ..Inet::new(at, LISTEN)
-                };
-                rows.push((listener.id.generation, (row, listener.owner.clone(), Some(of_listener(listener)))));
+            let listed = match table {
+                0 => {
+                    let listener = tables.listeners.get(at);
+                    let wanted = listener.v6_socket == self.v6 && listener.id.generation < self.next_listener;
+                    let info = || self.info.then(|| info::of_listener(listener));
+                    wanted.then(|| (listener.id.generation, (listener.row(), listener.owner.clone(), info())))
+                }
+                1 => {
+                    let conn = conns.established.get(at);
+                    let info = || self.info.then(|| conn.info());
+                    conn.row(self.v6, now)
+                        .filter(|(number, _)| *number < self.next_connection)
+                        .map(|(number, (row, owner))| (number, (row, owner, info())))
+                }
+                _ => {
+                    let waiting = conns.waiting.table.get(at);
+                    let left = waiting.end_ms().saturating_sub(now);
+                    let wanted = left != 0 && waiting.v6_socket == self.v6 && waiting.number < self.next_connection;
+                    wanted.then(|| (waiting.number, (row(&waiting.id(), 6, 3, left), None, None)))
+                }
+            };
+            if let Some((number, listed)) = listed {
+                found(at, number, listed);
             }
         }
         part.start
-    })?;
-    // A connection leaves the first of these tables for the second, never the
-    // other way.
-    let connections = snapshot(next_connection, 2, |tables, table, end, rows| {
-        let now = now_ms();
-        let conns = &tables.conns;
-        if table == 0 {
-            let part = swept(end, conns.established.len());
-            rows.extend(part.clone().filter_map(|at| {
-                let conn = conns.established.get(at);
-                let (number, (row, owner)) = conn.row(v6, now)?;
-                Some((number, (row, owner, Some(of_connection(conn)))))
-            }));
-            return part.start;
+    }
+}
+
+/// The listener or the connection of a socket of this family with these ends, in the
+/// same words as a list's, and the number of this one, which no other has. A listener's
+/// peer has port 0.
+pub fn find(
+    v6: bool,
+    (local_ip, local_port): (Ip, u16),
+    (remote_ip, remote_port): (Ip, u16),
+) -> Option<(u64, Listed)> {
+    with_tcp(|tables| {
+        if remote_port == 0 {
+            let mut listeners = tables.listeners.candidates(&listener_key(local_ip, local_port));
+            let (_, listener) = listeners.find(|(_, one)| {
+                one.v6_socket == v6 && (one.id.at.addr, one.id.port) == (local_ip, local_port)
+            })?;
+            let listed = (listener.row(), listener.owner.clone(), Some(info::of_listener(listener)));
+            return Some((listener.id.generation, listed));
         }
-        let part = swept(end, conns.waiting.table.len());
-        rows.extend(part.clone().filter_map(|at| {
-            let waiting = conns.waiting.table.get(at);
-            let left = waiting.end_ms().checked_sub(now).filter(|&left| left != 0 && waiting.v6_socket == v6)?;
-            Some((waiting.number, (row(&waiting.id(), 6, 3, left), None, None)))
-        }));
-        part.start
-    })?;
-    Ok(listeners.into_iter().chain(connections).map(|(_, row)| row))
+        let (id, now) = (ConnectionId { local_ip, local_port, remote_ip, remote_port }, now_ms());
+        if let Some(conn) = tables.conns.get(&id) {
+            let (number, (row, owner)) = conn.row(v6, now)?;
+            return Some((number, (row, owner, Some(conn.info()))));
+        }
+        let waiting = tables.conns.waiting_position(&id).map(|at| tables.conns.waiting.table.get(at))?;
+        let left = waiting.end_ms().saturating_sub(now);
+        (waiting.v6_socket == v6).then(|| (waiting.number, (row(&id, 6, 3, left), None, None)))
+    })
+}
+
+/// End the connection with the number that `find` gave at once, as SOCK_DESTROY of
+/// sock_diag(7) asks: the peer hears a reset, and its program here ECONNABORTED. False when
+/// it is gone, also when another one has its ends now.
+pub fn tcp_abort(id: &ConnectionId, number: u64) -> bool {
+    let (ended, notice) = with_tcp_connections(|connections| {
+        if let Some(mut conn) = connections.get_mut(id).filter(|conn| conn.incarnation == number) {
+            if !matches!(conn.state, TcpState::SynSent | TcpState::TimeWait | TcpState::Closed) {
+                conn.send_reset();
+            }
+            conn.error = Some(ECONNABORTED);
+            conn.close_now();
+            return (true, take_notice(&mut conn));
+        }
+        let at = connections.waiting_position(id).filter(|&at| connections.waiting.table.get(at).number == number);
+        at.map_or((false, None), |at| {
+            connections.end_wait_at(at);
+            (true, None)
+        })
+    });
+    if let Some(notice) = notice {
+        notice.deliver();
+    }
+    super::drain_loopback_queue();
+    ended
 }
 
 /// A connection's row without data, whose timer runs out in `left` milliseconds.
@@ -4334,8 +4421,10 @@ impl TcpConnection {
             Some(_) => 2,
         };
         let row = row(&self.id, state, timer, deadline.unwrap_or(0).saturating_sub(now));
+        let shut = u8::from(self.recv_shutdown || self.peer_fin) | u8::from(self.send_shutdown) << 1;
         let row = Inet {
-            tx: self.tx_buffer.len(), rx: self.rx_len(), retries: self.retries, probes: self.probes, ..row
+            tx: self.tx_buffer.len(), rx: self.rx_len(), retries: self.retries, probes: self.probes, shut,
+            orphaned: self.orphaned, ..row
         };
         Some((self.incarnation, (row, self.owner.clone())))
     }
@@ -4722,6 +4811,11 @@ pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) -> bool {
 /// Cut what connections send to fit `link`, whose MTU is now `mtu`.
 pub(crate) fn limit_mss(link: Link, mtu: u16) {
     limit_connections(|id, wish| wire::mss_limit(link, mtu, id.local_ip, id.remote_ip, wish));
+}
+
+/// The same for the connections with other hosts, once a route or a rule changed.
+pub(crate) fn limit_to_ways() {
+    limit_connections(|id, wish| wire::way_mss_limit(id.local_ip, id.remote_ip, wish));
 }
 
 /// The same for the connections within this host, once `lo`'s MTU is `mtu`.

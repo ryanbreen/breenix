@@ -18,6 +18,9 @@ const EINVAL: i64 = 22;
 const ENOSPC: i64 = 28;
 const EROFS: i64 = 30;
 
+/// mknod(2)'s FIFO, and open(2)'s O_PATH.
+const S_IFIFO: u32 = 0o010_000;
+const O_PATH: u64 = 0o10_000_000;
 /// mmap(2)'s PROT_EXEC.
 const PROT_EXEC: u64 = 4;
 /// statvfs(3)'s f_flag bits: a read-only mount, and one that runs no program.
@@ -353,6 +356,15 @@ pub(super) fn mountinfo() -> CaseResult {
         second.word(1) != first.word(1) && second.word(2) == first.word(2),
         format!("mount and parent IDs in {} and {}", first.text, second.text),
     )?;
+    // proc_pid_fdinfo(5): what is held by its path alone is on the mount that the path took.
+    ok("mknod", mknod(&scratch.path("below/pipe"), S_IFIFO | 0o600, 0))?;
+    for (path, line) in [(scratch.path("below/pipe"), &first), (bound.path("pipe"), &second)] {
+        let fd = ok("open by its path alone", open(&path, O_PATH | O_CLOEXEC, 0))?;
+        let held = std::fs::read_to_string(format!("/proc/self/fdinfo/{fd}"));
+        close(fd);
+        let held = held.map_err(|e| format!("fdinfo: {e}"))?;
+        want(held.contains(&format!("mnt_id:\t{}\n", line.word(1))), format!("{held} of {path} on {}", line.text))?;
+    }
 
     ok("remount", scratch.remount(MS_BIND | MS_RDONLY | MS_NOEXEC, ""))?;
     let (options, super_options) = info(&shown)?.options()?;

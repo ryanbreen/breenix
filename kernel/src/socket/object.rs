@@ -154,6 +154,26 @@ pub(crate) fn unix_sockets() -> Result<Vec<Weak<Socket>>, i32> {
     Ok(result)
 }
 
+/// The UNIX sockets that one hold of the list finds before `end`, the last one first and
+/// each with its place, and the place where the next hold goes on, or 0 at the end. An
+/// entry moves only towards the start, so none that stays open is missed, though one can
+/// be found twice.
+pub(crate) fn unix_sockets_before(end: usize) -> Result<(Vec<(usize, Weak<Socket>)>, usize), i32> {
+    const AT_ONCE: usize = 64;
+    let mut found = Vec::new();
+    found.try_reserve_exact(AT_ONCE).map_err(|_| ENOMEM)?;
+    let sockets = UNIX_SOCKETS.lock();
+    let end = end.min(sockets.len());
+    let start = end.saturating_sub(AT_ONCE);
+    found.extend((start..end).rev().map(|at| (at, sockets[at].clone())));
+    Ok((found, start))
+}
+
+/// The number that the next socket will have. Those there are have lower ones.
+pub(crate) fn next_ino() -> u64 {
+    NEXT_SOCKET_INO.load(Ordering::Relaxed)
+}
+
 impl Socket {
     /// The socket accept makes from the listener `parent`: as on Linux, it
     /// starts with the listener's options (buffer sizes, timeouts, linger,

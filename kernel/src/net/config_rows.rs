@@ -109,23 +109,24 @@ pub fn routes(out: &mut String, routes: &[Route], names: &Names, there: impl Fn(
     Ok(())
 }
 
+/// Without a device it is one that this host answers for on each.
 pub fn arp_row(
     out: &mut String,
     ip: [u8; 4],
     mac: [u8; 6],
     flags: i32,
-    device: &str,
+    device: Option<&str>,
 ) -> Result<(), i32> {
     let [a, b, c, d] = ip;
     append(out, 96, |out| {
         let start = out.len();
         write!(out, "{a}.{b}.{c}.{d}")?;
         let pad = 17usize.saturating_sub(out.len() - start);
-        write!(out, "{:pad$}0x{:<10x}0x{:<10x}", "", 1, flags)?;
+        write!(out, "{:pad$}0x{:<10x}0x{:<10x}", "", u8::from(device.is_some()), flags)?;
         for (at, byte) in mac.iter().enumerate() {
             write!(out, "{}{byte:02x}", if at == 0 { "" } else { ":" })?;
         }
-        writeln!(out, "     *        {device}")
+        writeln!(out, "     *        {}", device.unwrap_or("*"))
     })
 }
 

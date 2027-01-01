@@ -54,12 +54,14 @@ mod nd_timer;
 pub mod neighbors;
 mod ndisc;
 pub mod netdevice;
+pub mod diag;
 pub mod netlink;
 pub mod notices;
 mod own6;
 pub(crate) mod packet;
 pub mod pmtu;
 pub(crate) mod ports;
+mod proxies;
 mod router6;
 pub mod rtnetlink;
 pub mod sock_diag;
@@ -1774,7 +1776,7 @@ pub(super) fn send_tcp_fragments(
 ) -> Result<(), BatchError> {
     let (way, own, mtu) = with_config(|cfg| {
         let way = cfg.way(src, dst, marks.wish);
-        (way, cfg.is_local(src), way.map_or(0, |way| cfg.mtu_by(way.link)))
+        (way, cfg.is_local(src), way.map_or(0, |way| cfg.mtu_of(&way)))
     });
     let Some(Way { link, toward: Toward::Next(next), .. }) = way else {
         return Err(BatchError::Unavailable);
@@ -1993,6 +1995,17 @@ pub fn link_toward(local: ip::Ip, remote: ip::Ip, wish: Wish) -> interface::Link
             with_config(|cfg| cfg.way(local.v4_part(), v4, wish)).map_or(usual, |way| way.link)
         }
         None => inet6::way(Some(&local.as_v6()), &remote.as_v6(), wish),
+    }
+}
+
+/// The longest packet that goes that way, by the MTUs of its interface and its route.
+pub fn mtu_toward(local: ip::Ip, remote: ip::Ip, wish: Wish) -> u16 {
+    match remote.as_v4() {
+        Some(v4) => with_config(|cfg| {
+            let way = cfg.way(local.v4_part(), v4, wish);
+            way.map_or_else(|| cfg.mtu_by(wish.by.unwrap_or(interface::Link::FIRST)), |way| cfg.mtu_of(&way))
+        }),
+        None => inet6::mtu_toward(Some(&local.as_v6()), &remote.as_v6(), wish),
     }
 }
 
@@ -2340,16 +2353,20 @@ pub(crate) fn lower_path_mtu(dst: impl Into<ip::Ip>, mtu: u16) -> Option<u16> {
 }
 
 /// The path MTU from `src` to `dst` that a socket is told of (IP_MTU, and the EMSGSIZE
-/// report's ee_info): `lo`'s for a local destination, else the smaller of its
-/// interface's and the learned estimate. PROBE and DONT ignore the estimate.
+/// report's ee_info): `lo`'s for a local destination, else the smallest of its
+/// interface's, its route's, and the learned estimate. PROBE and DONT ignore the
+/// estimate, and PROBE the route's.
 pub fn path_mtu(src: [u8; 4], dst: [u8; 4], wish: Wish, mode: u8) -> u32 {
-    let cfg = config();
-    let link = cfg.way(src, dst, wish).map_or(wish.by.unwrap_or(interface::Link::FIRST), |way| way.link);
-    if is_local_addr_in(&cfg, dst) || link == interface::Link::Loopback {
-        return cfg.looped_mtu().into();
-    }
-    let link = u32::from(cfg.mtu_by(link));
-    if matches!(mode, pmtu::WANT | pmtu::DO) {
+    let (here, link) = with_config(|cfg| {
+        let way = cfg.way(src, dst, wish);
+        let link = way.map_or(wish.by.unwrap_or(interface::Link::FIRST), |way| way.link);
+        if cfg.is_local(dst) || link == interface::Link::Loopback {
+            return (true, cfg.looped_mtu().into());
+        }
+        let by_route = way.filter(|_| mode != pmtu::PROBE).map(|way| cfg.mtu_of(&way));
+        (false, u32::from(by_route.unwrap_or_else(|| cfg.mtu_by(link))))
+    });
+    if !here && matches!(mode, pmtu::WANT | pmtu::DO) {
         learned_path_mtu(dst).map_or(link, |mtu| link.min(mtu.into()))
     } else {
         link
@@ -2434,7 +2451,7 @@ fn way_out(src: [u8; 4], dst: [u8; 4], fields: &Fields) -> Result<(Out, u16), Tx
             return Err(TxError::NoAddress);
         }
         let way = cfg.way(src, dst, fields.wish).ok_or(TxError::NoRoute)?;
-        Ok((way, cfg.mtu_by(way.link)))
+        Ok((way, cfg.mtu_of(&way)))
     })?;
     let out = match toward {
         _ if link == interface::Link::Loopback => Out::Loopback,
@@ -2465,12 +2482,14 @@ fn depart(packet: &[u8], out: Out, most: u16, fields: &Fields) -> Result<(), TxE
         Goes::As(new) => new,
         Goes::Nowhere => return Err(TxError::Filtered),
     };
-    let mut out = out;
+    let (mut out, mut most) = (out, most);
     if now[16..20] != packet[16..20] {
         let [src, dst] = [12, 16].map(|at| [now[at], now[at + 1], now[at + 2], now[at + 3]]);
         // What a rule redirects to this host itself is here for each of its interfaces.
         let wish = if is_local_addr(dst) { Wish::default() } else { fields.wish };
-        out = way_out(src, dst, &Fields { ttl: now[8], wish, foreign: true, ..*fields })?.0;
+        let by_route;
+        (out, by_route) = way_out(src, dst, &Fields { ttl: now[8], wish, foreign: true, ..*fields })?;
+        most = most.min(by_route);
     }
     match firewall::leaves(&now, packet, false, out.link(), &mut pass, &mut journey) {
         Goes::On => {}
@@ -2561,7 +2580,10 @@ fn route_output(
         leaving = options.leaving(src, dst, is_local_addr, since_midnight());
         (dst, fields.options) = (options.first_hop(dst), &leaving);
     }
-    let (out, mtu) = way_out(src, dst, &fields)?;
+    let (out, mut mtu) = way_out(src, dst, &fields)?;
+    if mode == pmtu::PROBE {
+        mtu = with_config(|cfg| cfg.mtu_by(out.link()));
+    }
     let whole = |flags| {
         let id = ipv4::Ipv4Packet::next_id();
         ipv4::Ipv4Packet::try_build_as(src, dst, protocol, fields, payload, id, flags)

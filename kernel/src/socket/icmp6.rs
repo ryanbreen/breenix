@@ -12,7 +12,7 @@
 //!
 //! Lock order: `icmp.rs`'s, with a registry of its own.
 
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
 use super::addr::SockAddr;
@@ -30,10 +30,11 @@ use crate::net::inet6::{self, Sender};
 use crate::net::interface::Link;
 use crate::net::ip::Ip;
 use crate::net::ipv6::{self, Addr, Ipv6Packet, ICMPV6, LOOPBACK, UNSPECIFIED};
+use crate::net::socket_rows::Inet;
 use crate::process::privilege::{require, Operation};
 use crate::sync::IrqSpinLock;
 use crate::syscall::errno::{
-    EAFNOSUPPORT, EDESTADDRREQ, EINVAL, EMSGSIZE, ENOBUFS, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPIPE,
+    EAFNOSUPPORT, ECONNABORTED, EDESTADDRREQ, EINVAL, EMSGSIZE, ENOBUFS, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPIPE,
 };
 
 const AF_INET6: u16 = 10;
@@ -73,6 +74,8 @@ struct State {
     unwanted: [u32; 8],
     /// Where the checksum of a raw socket's messages is.
     checksum_at: Option<u16>,
+    /// It was closed for its program (`abort`).
+    closed: bool,
     rx: PacketQueue,
     errors: ErrorQueue,
 }
@@ -87,6 +90,7 @@ impl State {
             ident: None,
             unwanted: [0; 8],
             checksum_at: None,
+            closed: false,
             rx: PacketQueue::new(),
             errors: ErrorQueue::new(),
         }
@@ -119,6 +123,13 @@ impl State {
             message.len() >= usize::from(at) + 2 && ipv6::checksum(&ip.src, &ip.dst, next, message) == 0
         })
     }
+}
+
+/// The raw sockets, or ENOMEM without memory for the list.
+pub fn raw_sockets() -> Result<Vec<Weak<Socket>>, i32> {
+    let mut sockets = Vec::new();
+    ICMP6_SOCKETS.copy_raw(&mut sockets)?;
+    Ok(sockets)
 }
 
 pub struct Icmp6Sock {
@@ -240,6 +251,28 @@ fn parts(addr: &SockAddr) -> Result<(Addr, u16, u32), i32> {
 impl Icmp6Sock {
     fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
         f(&mut self.state.lock())
+    }
+
+    /// What a raw socket's row in /proc/net/raw6 and sock_diag(7) says: its ends,
+    /// with its protocol for a port, and the bytes received. The second part is how
+    /// many packets found no room.
+    pub(crate) fn row(&self, sk: &Socket) -> (Inet, u32) {
+        self.with_state(|s| {
+            let peer = s.peer.map(|(addr, port)| (addr.into(), port));
+            let row = Inet::udp((s.local_ip().into(), sk.protocol), peer, 0, s.rx.bytes());
+            (row, s.rx.drops())
+        })
+    }
+
+    /// Close a raw socket for its program, which still has it, as `icmp.rs` does.
+    pub(crate) fn abort(&self, sk: &Socket) {
+        ICMP6_SOCKETS.expel(sk);
+        self.with_state(|s| {
+            s.peer = None;
+            (s.local, s.source, s.closed) = (UNSPECIFIED, UNSPECIFIED, true);
+        });
+        sk.common.set_error(ECONNABORTED);
+        sk.common.notify();
     }
 
     /// The state for a deferred release, leaving this one empty.
@@ -452,7 +485,7 @@ impl ProtoOps for Icmp6Sock {
     /// The port is a raw socket's protocol, and a datagram socket's identifier.
     fn try_local_name(&self, sk: &Socket) -> Result<SockAddr, i32> {
         Ok(self.with_state(|s| {
-            let port = if self.raw { sk.protocol } else { s.ident.unwrap_or(0) };
+            let port = if self.raw && !s.closed { sk.protocol } else { s.ident.unwrap_or(0) };
             let local = s.local_ip().into();
             named(true, local, port, link_by(local))
         }))

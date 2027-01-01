@@ -42,6 +42,8 @@ mod config_rows;
 mod counters;
 #[path = "interface_checks.rs"]
 mod interface_checks;
+#[path = "route_checks.rs"]
+mod route_checks;
 #[path = "tunnel_checks.rs"]
 mod tunnel_checks;
 #[path = "../../../kernel/src/net/lacp.rs"]
@@ -176,6 +178,14 @@ pub fn send_ethernet(dst_mac: &[u8; 6], ethertype: u16, payload: &[u8]) -> Resul
     let frame = ethernet::EthernetFrame::build(&HOST_MAC, dst_mac, ethertype, payload)
         .map_err(|_| "No buffer space available")?;
     transmit_frame(interface::Link::Ethernet(0), &frame)
+}
+
+/// The one address that this host answers for; udp-host-tests checks which it does.
+pub mod proxies {
+    pub static FOR: spin::Mutex<[u8; 4]> = spin::Mutex::new([0; 4]);
+    pub fn answers4(_: &super::interface::NetConfig, _: super::interface::Link, _: [u8; 4], ip: [u8; 4]) -> bool {
+        ip == *FOR.lock()
+    }
 }
 
 pub mod dhcp {

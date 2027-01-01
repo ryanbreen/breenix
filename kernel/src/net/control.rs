@@ -7,7 +7,8 @@ use core::sync::atomic::Ordering;
 
 use super::interface::{self, Link, List, Name, Table, Tunnel, MAX_TUNNELS};
 use super::netdevice::{self, Change, Device, Devices};
-use super::{forward, arp, bond, config_rows, counters, dhcp, inet6, ipv6, notices, ports, tcp, tunnel};
+use super::proxies::Proxy;
+use super::{forward, arp, bond, config_rows, counters, dhcp, inet6, ipv6, notices, ports, proxies, tcp, tunnel};
 use crate::syscall::errno::{
     EINVAL, ENETDOWN, ENETUNREACH, ENODEV, ENOMEM, ENXIO, EOPNOTSUPP,
 };
@@ -55,6 +56,16 @@ pub fn by_hand<R>(change: impl FnOnce(&mut Table) -> Result<(R, Option<Link>), i
     Ok(result)
 }
 
+/// Take the IPv4 addresses away whose time is over, and give when that of another is, in
+/// monotonic milliseconds.
+pub fn end_addresses() -> Option<u64> {
+    let end = {
+        let _guard = super::net_lock_guard();
+        super::INTERFACES.lock().end_addresses(super::monotonic_ns())
+    };
+    (end != interface::NEVER).then(|| end.div_ceil(1_000_000))
+}
+
 /// Carry out an interface request (netdevice(7)).
 pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Result<(), i32> {
     let devices = devices();
@@ -80,6 +91,7 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
             bond::look(link);
             super::wake_dhcp_worker(link);
             arp::flush(link);
+            proxies::forget(link);
             inet6::forget_set(link);
             inet6::refresh();
         }
@@ -102,6 +114,7 @@ pub fn interface(request: u64, ifreq: &mut [u8; netdevice::IFREQ_SIZE]) -> Resul
         }
         Change::TunnelDown(link) => {
             arp::flush(link);
+            proxies::forget(link);
             inet6::forget_set(link);
             tunnel::changed(link, true);
             inet6::refresh();
@@ -161,6 +174,7 @@ pub fn neighbor(request: u64, arpreq: &mut [u8; netdevice::ARPREQ_SIZE]) -> Resu
         let way = way.filter(|way| matches!(way.toward, interface::Toward::Next(_)));
         way.map_or(Link::FIRST, |way| way.link)
     };
+    let published = Proxy { ip: ask.ip.into(), link: named.then_some(link) };
     match request {
         netdevice::SIOCGARP => {
             if !named {
@@ -169,6 +183,9 @@ pub fn neighbor(request: u64, arpreq: &mut [u8; netdevice::ARPREQ_SIZE]) -> Resu
             let entry = arp::entry(link, &ask.ip).ok_or(ENXIO)?;
             netdevice::arp_answer(arpreq, entry.mac.ok_or(ENXIO)?, entry.flags());
             Ok(())
+        }
+        netdevice::SIOCDARP if ask.flags & netdevice::ATF_PUBL != 0 => {
+            proxies::remove(&published).map_err(|_| ENXIO)
         }
         netdevice::SIOCDARP => {
             if arp::remove(link, &ask.ip) {
@@ -179,9 +196,9 @@ pub fn neighbor(request: u64, arpreq: &mut [u8; netdevice::ARPREQ_SIZE]) -> Resu
             }
         }
         _ => {
-            // This host does not answer for another host's address.
+            // To answer for another host takes no hardware address but this one's.
             if ask.flags & netdevice::ATF_PUBL != 0 {
-                return Err(EOPNOTSUPP);
+                return proxies::add(published);
             }
             if ask.flags & netdevice::ATF_COM == 0 || !ask.ethernet || link == Link::Loopback {
                 return Err(EINVAL);
@@ -337,7 +354,10 @@ pub fn proc_net_route() -> Result<String, i32> {
     // Without a card nothing goes by one.
     let devices = devices();
     let mut out = String::new();
-    config_rows::routes(&mut out, routes.as_slice(), &names, |link| netdevice::present(link, &devices).is_ok())?;
+    // The main table's are the first.
+    let main = routes.as_slice().iter().take_while(|route| route.table == interface::MAIN).count();
+    let there = |link| netdevice::present(link, &devices).is_ok();
+    config_rows::routes(&mut out, &routes.as_slice()[..main], &names, there)?;
     Ok(out)
 }
 
@@ -347,7 +367,14 @@ pub fn proc_net_arp() -> Result<String, i32> {
     let names = names();
     for link in names.links() {
         for entry in arp::entries(link)? {
-            config_rows::arp_row(&mut out, entry.ip, entry.mac.unwrap_or_default(), entry.flags(), names.text(link))?;
+            let flags = entry.flags();
+            config_rows::arp_row(&mut out, entry.ip, entry.mac.unwrap_or_default(), flags, Some(names.text(link)))?;
+        }
+    }
+    for proxy in proxies::list().iter().flatten() {
+        if let Some(ip) = proxy.ip.as_v4() {
+            let flags = netdevice::ATF_PERM | netdevice::ATF_PUBL;
+            config_rows::arp_row(&mut out, ip, [0; 6], flags, proxy.link.map(|link| names.text(link)))?;
         }
     }
     Ok(out)
