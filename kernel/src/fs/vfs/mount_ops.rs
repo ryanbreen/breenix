@@ -655,7 +655,11 @@ mod entry {
             }
             Operation::Remount { mount_only } => {
                 let point = named(target)?;
-                let id = mounted_at(&point, cred)?;
+                let devfs = point.virtual_mount.filter(|_| point.entered.is_none() && point.virtual_path() == Some("/dev/pts"));
+                let id = match devfs.and_then(|on| registry::devpts_in(cred.space, on)) {
+                    Some(devpts) => devpts,
+                    None => mounted_at(&point, cred)?,
+                };
                 if mount_only && !words.is_empty() {
                     return Err(EINVAL as u64);
                 }

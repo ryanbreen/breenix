@@ -917,6 +917,18 @@ pub fn namespace_view(space: usize, walks: bool) -> NamespaceView {
     view
 }
 
+/// The boot's mount of devpts that namespace `space` has in the devfs mounted as `on`. No walk
+/// enters it: that devfs looks the terminals up as well.
+#[cfg(not(test))]
+pub fn devpts_in(space: usize, on: usize) -> Option<usize> {
+    let table = mount_table();
+    let is = |entry: &&MountPoint| {
+        entry.space == space && entry.kind == "devpts" && entry.cover.is_none() && entry.parent.is_some_and(|parent| parent.0 == on)
+    };
+    let id = table.iter().find(is)?.id;
+    Some(id)
+}
+
 pub fn is_mount_root(id: usize, ino: u64) -> bool {
     let table = mount_table();
     table.get(id).is_some_and(|m| m.root == ino) || table.enter((id, ino)).is_some()
