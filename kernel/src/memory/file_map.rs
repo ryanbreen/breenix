@@ -6882,6 +6882,7 @@ impl MapInner {
 
     /// Page `index` counts as dirty from now on.
     fn note_stores(&mut self, object: &VNode, index: u64) {
+        let first = self.pages.get(index).is_some_and(|page| !page.has(PAGE_DIRTY));
         if let Some(page) = self.pages.get(index) {
             // A new version: a writeback receipt for the old one no longer holds.
             page.desc().bump_version();
@@ -6889,6 +6890,11 @@ impl MapInner {
         }
         self.pages.set_dirty(index, true);
         object.map.state.dirty.store(true, Ordering::Release);
+        // `st_blocks` can count the page from now on, and a store sets no time
+        // that would retire the attributes kept for stat(2).
+        if let Some(cache) = first.then(|| object.filesystem.pathname_cache(object.ino)).flatten() {
+            cache.invalidate_attrs(object.ino);
+        }
     }
 
     /// Store `bytes` at `within` of page `index` for the kernel itself, which may

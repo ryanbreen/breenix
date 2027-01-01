@@ -150,6 +150,52 @@ fn reclaim_in_the_replay_window_keeps_the_installed_page() {
     assert!(fs.inner.state.lock().replaying(), "the replay completed before the read");
 }
 
+/// A mount has one commit worker, here too. The worker has taken the writes
+/// that came during N's publication out of N+1's log, and replays them without
+/// the mount lock, when another thread's fsync would stand in for the worker:
+/// it waits for that pass. A second replay starts from N's view and the rest
+/// of the log, so the writes that the first one holds were gone, and a read
+/// after a later fsync found the file shorter
+/// (`a_gib_sequential_write_makes_at_most_8_publications`, now and then).
+#[test]
+fn a_sync_beside_a_pass_waits_for_it() {
+    use super::super::preempt::context::{self, Event};
+    const PAGES: u64 = 64;
+    let (_disk, fs, node) = formatted(0x85, 3_408_005, 16_384);
+    super::measurement::set_replay_mode(&fs, super::measurement::ReplayMode::Deferred);
+    write_at(&fs, &node, 0, &[1; BS]);
+    let (live, file) = (fs.clone(), node.clone());
+    // Every other page, so that each write is a record of its own.
+    during_publication(&fs, move || for page in 1..PAGES {
+        write_at(&live, &file, 2 * page * BS as u64, &[page as u8 + 1; BS]);
+    });
+    assert!(fs.inner.state.lock().replaying(), "no replay is pending after the install");
+    let (beside, synced) = (fs.clone(), Arc::new(HostMutex::new(None)));
+    let outcome = synced.clone();
+    context::observer(Some(Box::new(move |event| {
+        // Between two records, once the first round has emptied the log.
+        let taken = |fs: &Fs| fs.inner.state.try_lock()
+            .is_some_and(|state| state.files.log.as_ref().is_some_and(|log| log.len() == 0));
+        if matches!(event, Event::Point) && outcome.lock().unwrap().is_none() && taken(&beside) {
+            let fs = beside.clone();
+            let sync = std::thread::spawn(move || {
+                // Its first wait ends with EINTR.
+                super::super::commit_signal::interrupt_waits(1);
+                fs.sync_generation(None, false)
+            });
+            *outcome.lock().unwrap() = Some(sync.join().unwrap());
+        }
+    })));
+    let replayed = super::measurement::as_worker(&fs, || super::measurement::replay_away(&fs));
+    context::observer(None);
+    assert_eq!(replayed, Ok(()));
+    fs.fsync(&node, false).unwrap();
+    for page in 1..PAGES {
+        assert!(read_at(&fs, &node, 2 * page * BS as u64, BS) == [page as u8 + 1; BS], "page {} is gone", 2 * page);
+    }
+    assert_eq!(*synced.lock().unwrap(), Some(Err(Errno(EINTR))), "a sync ran a pass beside the worker's");
+}
+
 /// A RAM disk of filesystem blocks that records each write and flush.
 struct Recorder {
     bytes: HostMutex<Vec<u8>>,

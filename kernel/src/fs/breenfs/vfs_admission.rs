@@ -109,7 +109,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 cause_count(cause::RQ_PUBLISH, 1);
                 self.inner.signal.requested.store(true, Ordering::Release);
                 let _publication = self.inner.costs.span(cost, CostPhase::Publication);
-                if measurement::as_worker(self, || self.commit_due(monotonic_ns()))? {
+                if measurement::stand_in(self)? {
                     continue;
                 }
             }

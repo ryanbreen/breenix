@@ -536,18 +536,48 @@ pub mod measurement {
     ) -> Result<bool, crate::fs::errno::Errno> {
         as_worker(fs, || fs.commit_due(0))
     }
-    /// Run `run` as the mount's commit worker, as its kthread runs each pass.
+    /// A thread's turn as the mount's commit worker, until it is dropped.
+    struct Turn<'a>(&'a core::sync::atomic::AtomicUsize, usize);
+    impl<'a> Turn<'a> {
+        /// None while another thread has it: a mount has one worker.
+        fn take<W: crate::block::cache::Wait + 'static>(fs: &'a super::BreenFs<W>) -> Option<Self> {
+            use core::sync::atomic::Ordering::{AcqRel, Acquire};
+            let me = super::thread_token();
+            let previous = match fs.inner.worker.compare_exchange(0, me, AcqRel, Acquire) {
+                Ok(previous) => previous,
+                Err(owner) if owner == me => me,
+                Err(_) => return None,
+            };
+            Some(Self(&fs.inner.worker, previous))
+        }
+        fn run<T>(self, run: impl FnOnce() -> T) -> T {
+            worker_scope(true);
+            let was = super::i7::set_worker(true);
+            let result = run();
+            super::i7::set_worker(was);
+            worker_scope(false);
+            result
+        }
+    }
+    impl Drop for Turn<'_> {
+        fn drop(&mut self) { self.0.store(self.1, core::sync::atomic::Ordering::Release); }
+    }
+    /// Run `run` as the mount's commit worker, as its kthread runs each pass,
+    /// once no other thread is that worker.
     pub fn as_worker<W: crate::block::cache::Wait + 'static, T>(
         fs: &super::BreenFs<W>, run: impl FnOnce() -> T,
     ) -> T {
-        worker_scope(true);
-        let was = super::i7::set_worker(true);
-        let previous = fs.inner.worker.swap(super::thread_token(), core::sync::atomic::Ordering::AcqRel);
-        let result = run();
-        fs.inner.worker.store(previous, core::sync::atomic::Ordering::Release);
-        super::i7::set_worker(was);
-        worker_scope(false);
-        result
+        loop {
+            if let Some(turn) = Turn::take(fs) { return turn.run(run); }
+            std::thread::yield_now();
+        }
+    }
+    /// A pass of the worker on the thread that waits for it, or Ok(false) while
+    /// another thread is the worker.
+    pub(super) fn stand_in<W: crate::block::cache::Wait + 'static>(
+        fs: &super::BreenFs<W>,
+    ) -> Result<bool, crate::fs::errno::Errno> {
+        Turn::take(fs).map_or(Ok(false), |turn| turn.run(|| fs.commit_due(super::monotonic_ns())))
     }
     pub fn service_at<W: crate::block::cache::Wait + 'static>(
         fs: &super::BreenFs<W>, now_ns: u64,
@@ -3990,8 +4020,15 @@ impl<W: Wait> MountState<W> {
     }
     fn attrs(&mut self, ino: u64) -> Result<NodeAttrs, Errno> {
         let mut inode = self.inode(ino)?;
-        if self.page_indexes(ino).next().is_some() {
-            let result = self.files.unmapped(ino, self.page_indexes(ino));
+        // Stores through a mapping count from the first one on, as on Linux,
+        // before a write-back takes their pages.
+        let stored = self.nodes.get(&ino).and_then(|entry| entry.vnode(self.overlay.as_deref()))
+            .filter(|node| node.map.has_dirty());
+        let stores = stored.iter()
+            .flat_map(|node| node.map.dirty_indexes(0, inode.size.div_ceil(BLOCK_SIZE as u64)));
+        let mut pages = Self::merge_page_indexes(self.page_indexes(ino), stores).peekable();
+        if pages.peek().is_some() {
+            let result = self.files.unmapped(ino, pages);
             inode.nblocks += self.observed(result)?;
         }
         attributes(ino, inode)
@@ -8588,7 +8625,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         #[cfg(test)]
         if !self.host_worker_runs() {
             let _publication = self.inner.costs.span(cost, CostPhase::Publication);
-            if measurement::as_worker(self, || self.commit_due(monotonic_ns()))? {
+            if measurement::stand_in(self)? {
                 return Ok(());
             }
         }
@@ -9449,7 +9486,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             #[cfg(test)]
             if !self.inner.host_sync_waits.load(Ordering::Acquire) {
-                let _ = measurement::as_worker(self, || self.commit_due(monotonic_ns()));
+                let _ = measurement::stand_in(self);
             }
             if monotonic_ns() >= deadline || self.mutation_wait(CostOp::Fsync, observed, Some(deadline)).is_err() {
                 return;
@@ -11661,7 +11698,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             // and retries a pass that returned ENOMEM.
             #[cfg(test)]
             if !self.inner.host_sync_waits.load(Ordering::Acquire) {
-                if let Err(error) = measurement::as_worker(self, || self.commit_due(monotonic_ns())) {
+                if let Err(error) = measurement::stand_in(self) {
                     if error != Errno(ENOMEM) { return Err(error); }
                 }
             }
