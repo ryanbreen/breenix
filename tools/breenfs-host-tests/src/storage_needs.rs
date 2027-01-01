@@ -175,6 +175,14 @@ fn map_extents_reports_stored_runs_dirty_pages_and_holes() {
     assert_eq!(runs.len(), 1);
     assert_eq!((runs[0].logical, runs[0].length), (5 * block, block));
     assert!(runs[0].physical.is_some(), "{runs:?}");
+
+    // Dirty pages side by side are one run, which a stored block or a hole ends.
+    for page in [3, 4, 6, 7, 9] {
+        write_at(&fs, &file, page * block, &[b'c'; BLOCK_SIZE]);
+    }
+    let (_, runs) = fs.map_extents(&file, 2 * block, usize::MAX).unwrap();
+    assert_eq!(runs.iter().map(|run| (run.logical / block, run.length / block, run.physical.is_some())).collect::<Vec<_>>(),
+        [(3, 2, false), (5, 1, true), (6, 2, false), (9, 1, false)]);
 }
 
 fn allow(_: NodeAttrs, _: NodeAttrs, _: NodeAttrs, _: Option<NodeAttrs>) -> Result<(), Errno> {

@@ -3486,14 +3486,23 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     /// FS_IOC_FIEMAP (ioctl_fiemap(2)): the runs mapping a byte of
     /// `[start, size)`, in file order, at most `limit` of them. Each EXTENT
-    /// item is one run of (file offset, device byte, length); a dirty page
-    /// in `pages` that no item maps is a run with no device byte yet. `run`
-    /// makes the caller's record of each.
+    /// item is one run of (file offset, device byte, length); dirty pages
+    /// of `pages` side by side that no item maps are one run with no device
+    /// byte yet. `run` makes the caller's record of each.
     pub fn mapping<E: From<Error>, R>(
         &self, ino: u64, size: u64, start: u64, pages: impl Iterator<Item = u64>, limit: usize,
         run: fn(u64, Option<u64>, u64) -> R,
     ) -> Result<Vec<R>, E> {
         let block = BLOCK_SIZE as u64;
+        // The next dirty pages side by side before `end`: their place and length.
+        fn stretch(dirty: &mut core::iter::Peekable<impl Iterator<Item = u64>>, end: u64) -> Option<(u64, u64)> {
+            let off = dirty.next_if(|&off| off < end)?;
+            let mut length = BLOCK_SIZE as u64;
+            while dirty.next_if(|&next| next < end && next == off + length).is_some() {
+                length += BLOCK_SIZE as u64;
+            }
+            Some((off, length))
+        }
         let mut runs = Vec::new();
         if start >= size || limit == 0 {
             return Ok(runs);
@@ -3514,8 +3523,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 if m.end <= start {
                     return Ok(true);
                 }
-                while let Some(off) = dirty.next_if(|&off| off < m.offset) {
-                    if !push(&mut runs, (off, None, block))? {
+                while let Some((off, length)) = stretch(&mut dirty, m.offset) {
+                    if !push(&mut runs, (off, None, length))? {
                         more = false;
                         return Ok(false);
                     }
@@ -3526,8 +3535,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 Ok(more)
             })?;
         if more {
-            for off in dirty.take_while(|&off| off < size) {
-                if !push(&mut runs, (off, None, block))? {
+            while let Some((off, length)) = stretch(&mut dirty, size) {
+                if !push(&mut runs, (off, None, length))? {
                     break;
                 }
             }
