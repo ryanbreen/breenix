@@ -144,6 +144,8 @@ struct Side {
     launched: Vec<Launched>,
     outputs: Vec<Output>,
     most_outputs: usize,
+    /// What the kernel said at the start of init about binds of files.
+    binds: bool,
     logs: HashMap<String, Log>,
     notify: Option<OwnedFd>,
     /// Requests to the table that have no answer yet.
@@ -180,7 +182,7 @@ impl Units {
         let side = Side {
             listener: None, socket: (0, 0), listen_again_ms: 0, connections: Vec::new(), workers: Vec::new(), waiting: Vec::new(),
             look: None, wanted: Vec::new(), launched: Vec::new(), outputs: Vec::new(),
-            most_outputs: if known { (limit[0] / 2).min(OUTPUTS as u64) as usize } else { OUTPUTS / 4 },
+            most_outputs: if known { (limit[0] / 2).min(OUTPUTS as u64) as usize } else { OUTPUTS / 4 }, binds: true,
             logs: HashMap::new(), notify: None, asked: BTreeMap::new(), last_asked: 0,
             zone: Rc::new(Zone::utc()), zone_ms: 0, level: b'3', mounts: RefCell::new(None), silent_share_ms: Cell::new(0), tags: HashMap::new(), removed: 0, silent: false,
         };
@@ -227,6 +229,8 @@ impl Units {
         if self.manager.is_none() && (shutdown.is_some() || !std::mem::replace(&mut self.due, true)) { return true; }
         self.side.listen(init, now);
         if self.manager.is_none() && self.side.look.is_none() {
+            child::make_nothing();
+            self.side.binds = child::has_binds();
             self.side.begin_look(init, now + FIRST_MS);
         }
         let mut looked = self.side.end_look(init, now);
@@ -1094,13 +1098,13 @@ impl Machine for Host<'_> {
         // `inherit` is the same descriptor as the one before it.
         if exec.error.is_none() { ends[1] = None; outputs.truncate(1); }
         if launch.notify { self.side.open_notify().map_err(|why| format!("{NOTIFY}: {why}"))?; }
-        let _ = std::fs::DirBuilder::new().create(child::NOTHING).and_then(|()| std::fs::set_permissions(child::NOTHING, std::fs::Permissions::from_mode(0)));
+        child::make_nothing();
         let boot = &self.init.boot_id;
         let log = self.side.logs.entry(name.clone()).or_insert_with(|| Log::deferred(Path::new("/var/log"), &log_file(&name), boot));
         if launch.first { log.begin(); }
         let (reader, tell) = pipe()?;
         match process::fork().map_err(|why| format!("fork: {why:?}"))? {
-            ForkResult::Child => child::run(&launch, child::Given { tell, logs: ends, notify: NOTIFY }),
+            ForkResult::Child => child::run(&launch, child::Given { tell, logs: ends, notify: NOTIFY, binds: self.side.binds }),
             ForkResult::Parent(pid) => {
                 let pid = pid.raw() as i32;
                 self.side.read_from(self.init, launch.unit, outputs);

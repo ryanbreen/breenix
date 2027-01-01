@@ -329,11 +329,11 @@ fn about_protection(to: &mut Shown, has: &Protection) {
     to.put("ProtectHome", match has.home { Home::No => "no", Home::Yes => "yes", Home::ReadOnly => "read-only", Home::Tmpfs => "tmpfs" });
     for (key, on) in [
         ("NoNewPrivileges", has.no_new_privileges), ("PrivateTmp", has.private_tmp), ("PrivateIPC", has.private_ipc), ("ProtectHostname", has.hostname),
-        ("ProtectClock", has.clock), ("ProtectKernelModules", has.modules), ("RestrictRealtime", has.realtime), ("RestrictSUIDSGID", has.set_user_id),
+        ("ProtectClock", has.clock), ("ProtectKernelModules", has.modules), ("ProtectKernelTunables", has.tunables),
+        ("ProtectKernelLogs", has.kernel_log), ("ProtectControlGroups", has.control_groups), ("RestrictRealtime", has.realtime), ("RestrictSUIDSGID", has.set_user_id),
         ("LockPersonality", has.personality), ("MemoryDenyWriteExecute", has.write_execute), ("RestrictNamespaces", has.namespaces != 0),
         // These do not hold whatever a file says, and `NotInForce=` has those that one asks for.
-        ("PrivateDevices", false), ("PrivateNetwork", false), ("PrivateUsers", false), ("ProtectKernelTunables", false), ("ProtectKernelLogs", false),
-        ("ProtectControlGroups", false), ("DynamicUser", false),
+        ("PrivateDevices", false), ("PrivateNetwork", false), ("PrivateUsers", false), ("DynamicUser", false),
     ] { to.put(key, yes(on)); }
     let folders = |list: &[(String, bool)]| list.iter().map(|(path, missing)| format!("{}{path}", if *missing { "-" } else { "" })).collect::<Vec<_>>().join(" ");
     to.some("ReadOnlyPaths", folders(&has.read_only));

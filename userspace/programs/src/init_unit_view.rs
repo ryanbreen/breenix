@@ -1,4 +1,5 @@
-//! What a service sees of the files: one table with a row for each folder that a setting is about, by its real path.
+//! What a service sees of the files: one table with a row for each folder or file that a setting is about, by its real
+//! path.
 //!
 //! A path is followed through its links once, inside the root that the service will have, so that two names of one
 //! folder are one row. All mounts are made from that table, the outer folders first, so that a folder that is bound
@@ -13,25 +14,25 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 
-use super::child::{mount, MS_BIND, MS_NODEV, MS_NOSUID, MS_RDONLY, MS_REC, MS_REMOUNT, NOTHING};
+use super::child::{mount, EINVAL, ENOTDIR, MS_BIND, MS_NODEV, MS_NOSUID, MS_RDONLY, MS_REC, MS_REMOUNT, NOTHING};
 use super::folder::{parts, LINKS};
 
-/// What is in the place of a folder.
+/// What is in the place of a folder or a file.
 pub enum What {
-    /// The folder itself.
+    /// The folder or file itself.
     Same,
-    /// Another folder, held open since before the first mount, and its path.
+    /// Another one, held open since before the first mount, and its path.
     Bind(std::fs::File, String),
     /// A new file system without files.
     Empty,
-    /// A folder that nobody can look into.
+    /// A folder that nobody can look into, or a file with nothing in it.
     Nothing,
 }
 
 struct Row {
     what: What,
     read_only: bool,
-    /// Without the folder there is no row.
+    /// Without the folder or file there is no row.
     optional: bool,
     key: String,
 }
@@ -39,26 +40,32 @@ struct Row {
 pub struct View {
     root: PathBuf,
     rows: BTreeMap<PathBuf, Row>,
-    nothing: std::fs::File,
+    /// For a folder and for a file.
+    nothing: [std::fs::File; 2],
+    /// The kernel binds files, and has read-only parts of /dev, /proc, and /sys.
+    binds: bool,
 }
 
 type Told<T> = Result<T, String>;
 
 fn open(path: &str) -> std::io::Result<std::fs::File> {
-    let flags = libbreenix::fs::O_PATH | libbreenix::fs::O_DIRECTORY;
-    std::fs::OpenOptions::new().read(true).custom_flags(flags as i32).open(path)
+    std::fs::OpenOptions::new().read(true).custom_flags(libbreenix::fs::O_PATH as i32).open(path)
 }
 
-/// Which folder it is.
-fn id(folder: &std::fs::File) -> Option<(u64, u64)> {
-    folder.metadata().map(|there| (there.dev(), there.ino())).ok()
+/// Which folder or file it is.
+fn id(file: &std::fs::File) -> Option<(u64, u64)> {
+    file.metadata().map(|there| (there.dev(), there.ino())).ok()
 }
 
-/// Bind a folder that was opened as `path`, whatever is mounted there by now.
-fn bind(folder: &std::fs::File, path: &str, to: &str, flags: u64) -> std::io::Result<()> {
-    match mount(&format!("/proc/self/fd/{}", folder.as_raw_fd()), to, "", MS_BIND | flags, "") {
-        // The kernel takes folders of /dev, /proc, and /sys by their paths only.
-        Err(why) if why.raw_os_error() == Some(22) && open(path).is_ok_and(|now| id(&now).is_some() && id(&now) == id(folder)) => mount(path, to, "", MS_BIND | flags, ""),
+fn is_folder(file: &std::fs::File) -> bool {
+    file.metadata().is_ok_and(|there| there.is_dir())
+}
+
+/// Bind what was opened as `path`, whatever is mounted there by now.
+fn bind(file: &std::fs::File, path: &str, to: &str, flags: u64) -> std::io::Result<()> {
+    match mount(&format!("/proc/self/fd/{}", file.as_raw_fd()), to, "", MS_BIND | flags, "") {
+        // The kernel takes what is in /dev, /proc, and /sys by its path only.
+        Err(why) if why.raw_os_error() == Some(EINVAL) && open(path).is_ok_and(|now| id(&now).is_some() && id(&now) == id(file)) => mount(path, to, "", MS_BIND | flags, ""),
         bound => bound,
     }
 }
@@ -91,18 +98,18 @@ fn real(root: &Path, path: &Path) -> std::io::Result<PathBuf> {
 
 impl View {
     /// To be called in the mount namespace of the service, as folders of another one cannot be bound.
-    pub fn new(root: &str) -> Told<Self> {
+    pub fn new(root: &str, binds: bool) -> Told<Self> {
         let root = std::fs::canonicalize(root).map_err(|why| format!("RootDirectory={root}: {why}"))?;
-        let nothing = open(NOTHING).map_err(|why| format!("{NOTHING}: {why}"))?;
-        Ok(Self { root, rows: BTreeMap::new(), nothing })
+        let nothing = |path: &str| open(path).map_err(|why| format!("{path}: {why}"));
+        Ok(Self { root, rows: BTreeMap::new(), nothing: [nothing(NOTHING[0])?, nothing(NOTHING[1])?], binds })
     }
 
-    /// Hold a folder of the system for a row. None if it is missing and may be.
+    /// Hold a folder or a file of the system for a row. None if it is missing and may be.
     pub fn source(&self, key: &str, path: &str, optional: bool) -> Told<Option<What>> {
         match open(path) {
-            Ok(folder) => Ok(Some(What::Bind(folder, path.into()))),
+            Ok(file) if !self.binds && !is_folder(&file) => Err(format!("{key}{path}: this kernel binds only folders")),
+            Ok(file) => Ok(Some(What::Bind(file, path.into()))),
             Err(why) if optional && why.kind() == ErrorKind::NotFound => Ok(None),
-            Err(why) if why.kind() == ErrorKind::NotADirectory => Err(format!("{key}{path}: only a folder can be bound here")),
             Err(why) => Err(format!("{key}{path}: {why}")),
         }
     }
@@ -130,10 +137,11 @@ impl View {
         Ok(())
     }
 
-    /// What a setting without paths says of a folder that is there. What the unit itself says goes before it.
+    /// What a setting without paths says of something that is there. What the unit itself says goes before it.
     pub fn add(&mut self, key: &str, path: &str, what: What, read_only: bool, optional: bool) -> Told<()> {
         let at = self.real(key, path)?;
-        if !std::fs::symlink_metadata(&at).is_ok_and(|there| there.is_dir()) && !matches!(what, What::Bind(..)) { return Ok(()); }
+        // The other rows can be about something in a folder that is still to be bound.
+        if matches!(what, What::Empty) && !std::fs::symlink_metadata(&at).is_ok_and(|there| there.is_dir()) { return Ok(()); }
         match self.rows.get_mut(&at) {
             None => { self.rows.insert(at, Row { what, read_only, optional, key: key.into() }); }
             Some(row) if matches!(row.what, What::Same) && !matches!(what, What::Same) => {
@@ -150,7 +158,12 @@ impl View {
         path.ancestors().find_map(|folder| self.rows.get_key_value(folder)).map(|(folder, row)| (folder.as_path(), row))
     }
 
-    /// Make it so. `cannot` hears of settings about files, which the kernel cannot bind.
+    /// Whether a kernel without these binds refuses `why` for it, so that the program runs without the rule.
+    fn is_beyond(&self, path: &Path, why: &Error) -> bool {
+        !self.binds && why.raw_os_error() == Some(EINVAL) && ["dev", "proc", "sys"].iter().any(|own| path.starts_with(self.root.join(own)))
+    }
+
+    /// Make it so. `cannot` hears of settings that a kernel without these binds cannot give.
     pub fn mount(mut self, cannot: &mut dyn FnMut(&str)) -> Told<()> {
         // Their order has each folder before what is in it.
         for path in self.rows.keys().cloned().collect::<Vec<_>>() {
@@ -159,15 +172,14 @@ impl View {
         let wrong = |why: Error| format!("the mounts: {why}");
         let mut open = Vec::new();
         for (path, flags) in Mounts::read().map_err(wrong)?.reachable() {
-            let Some((folder, row)) = self.around(&path).filter(|(_, row)| row.read_only && flags & MS_RDONLY == 0) else { continue };
+            let Some((_, row)) = self.around(&path).filter(|(_, row)| row.read_only && flags & MS_RDONLY == 0) else { continue };
             match mount("none", &name(&path)?, "", MS_REMOUNT | MS_BIND | MS_RDONLY | flags, "") {
                 Ok(()) => {}
-                // The kernel has no read-only /dev, /proc, or /sys. That is no reason against a rule for all of `/`.
-                Err(why) if why.raw_os_error() == Some(22) && folder != path && ["dev", "proc", "sys"].iter().any(|own| path.starts_with(self.root.join(own))) => {
+                Err(why) if self.is_beyond(&path, &why) => {
                     cannot(&row.key);
                     open.push(path);
                 }
-                Err(why) if why.raw_os_error() == Some(22) => return Err(format!("{} {}: what is mounted there cannot be read-only here", row.key, path.display())),
+                Err(why) if why.raw_os_error() == Some(EINVAL) => return Err(format!("{} {}: what is mounted there cannot be read-only here", row.key, path.display())),
                 Err(why) => return Err(format!("{} {}: {why}", row.key, path.display())),
             }
         }
@@ -199,30 +211,41 @@ impl View {
         let inside = path.strip_prefix(&self.root).unwrap_or(path);
         if real(&self.root, inside).map_err(|why| wrong(&why))? != path { return Err(wrong(&"a link in what is mounted there leads to another folder")); }
         let differs = above.is_some_and(|(_, above)| above.read_only) != row.read_only;
-        match std::fs::symlink_metadata(path) {
-            Ok(there) if there.is_dir() => {}
-            Ok(_) => match row.what {
-                What::Bind(..) | What::Empty => return Err(wrong(&"only a folder can be mounted on")),
-                What::Same if !differs => return Ok(false),
-                _ => { cannot(&row.key); return Ok(false); }
-            },
-            Err(why) => match row.what {
-                What::Bind(..) | What::Empty => std::fs::create_dir_all(path).map_err(|why| wrong(&why))?,
+        let is_dir = match std::fs::symlink_metadata(path) {
+            Ok(there) => there.is_dir(),
+            Err(why) => match &row.what {
+                What::Bind(file, _) if !is_folder(file) => { make_file(path).map_err(|why| wrong(&why))?; false }
+                What::Bind(..) | What::Empty => { std::fs::create_dir_all(path).map_err(|why| wrong(&why))?; true }
                 _ if row.optional => return Ok(false),
                 _ => return Err(wrong(&why)),
             },
-        }
+        };
         let to = name(path)?;
-        match &row.what {
+        let done = match &row.what {
             // Its row holds for the root, which is a mount already.
             What::Same if path == Path::new("/") => Ok(()),
             What::Same if !differs => return Ok(false),
-            What::Same => mount(&to, &to, "", MS_BIND | MS_REC, ""),
-            What::Bind(folder, path) => bind(folder, path, &to, MS_REC),
+            What::Same | What::Nothing if !is_dir && !self.binds => { cannot(&row.key); return Ok(false); }
+            What::Same => mount(&to, &to, "", MS_BIND | if is_dir { MS_REC } else { 0 }, ""),
+            What::Bind(file, _) if is_folder(file) != is_dir => return Err(wrong(&if is_dir { "a file cannot be bound onto a folder" } else { "a folder cannot be bound onto a file" })),
+            What::Bind(file, path) => bind(file, path, &to, if is_dir { MS_REC } else { 0 }),
+            What::Empty if !is_dir => Err(Error::from_raw_os_error(ENOTDIR)),
             What::Empty => mount("tmpfs", &to, "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755"),
-            What::Nothing => bind(&self.nothing, NOTHING, &to, 0),
-        }.map_err(|why| wrong(&why))?;
-        Ok(true)
+            What::Nothing => bind(&self.nothing[usize::from(!is_dir)], NOTHING[usize::from(!is_dir)], &to, 0),
+        };
+        match done {
+            Err(why) if matches!(row.what, What::Same | What::Nothing) && self.is_beyond(path, &why) => { cannot(&row.key); Ok(false) }
+            done => done.map(|()| true).map_err(|why| wrong(&why)),
+        }
+    }
+}
+
+/// An empty file to bind another one onto, with the folders around it.
+fn make_file(path: &Path) -> std::io::Result<()> {
+    if let Some(around) = path.parent() { std::fs::create_dir_all(around)?; }
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Err(why) if why.kind() != ErrorKind::AlreadyExists => Err(why),
+        _ => Ok(()),
     }
 }
 
