@@ -230,7 +230,8 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
     }
     match resolved.target {
         namei::Target::Absent { .. } | namei::Target::User { node: 0, .. } => return SyscallResult::Err(ENOENT as u64),
-        namei::Target::Virtual | namei::Target::User { .. } => return SyscallResult::Err(EOPNOTSUPP as u64),
+        namei::Target::Virtual => return SyscallResult::Err(resolved.may_change_virtual().err().unwrap_or(EOPNOTSUPP as u64)),
+        namei::Target::User { .. } => return SyscallResult::Err(EOPNOTSUPP as u64),
         namei::Target::Inode { mount, .. } => {
             if let Err(error) = vfs::mount::may_write(mount.0) { return SyscallResult::Err(error.into()); }
         }
