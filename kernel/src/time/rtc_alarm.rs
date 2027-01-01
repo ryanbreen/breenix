@@ -32,6 +32,9 @@ pub const RTC_ALM_SET: u64 = 0x4024_7007;
 pub const RTC_ALM_READ: u64 = 0x8024_7008;
 pub const RTC_WKALM_SET: u64 = 0x4028_700f;
 pub const RTC_WKALM_RD: u64 = 0x8028_7010;
+/// linux/rtc.h: `_IOW('p', 0x13, struct rtc_param)` and 0x14, of 24 bytes.
+pub const RTC_PARAM_GET: u64 = 0x4018_7013;
+pub const RTC_PARAM_SET: u64 = 0x4018_7014;
 
 /// ioctl(2) EINVAL: the argument is not valid for the request.
 const EINVAL: i32 = 22;

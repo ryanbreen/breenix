@@ -291,7 +291,8 @@ cat > "$root/var/www/html/index.html" <<'PAGE'
 PAGE
 chmod 0644 "$root/var/www/html/index.html"
 # Without a UMASK a session's is 022, and sudo and su keep a stricter one of their caller, as on Debian.
-printf 'HOME_MODE 0700\nROOT_LOGIN no\nFAIL_DELAY 2\nLOGIN_RETRIES 1\nCHFN_RESTRICT rwh\n' > "$root/etc/login.defs"
+# New passwords are hashed with yescrypt, also as on Debian; each older hash says itself how it was made.
+printf 'ENCRYPT_METHOD YESCRYPT\nHOME_MODE 0700\nROOT_LOGIN no\nFAIL_DELAY 2\nLOGIN_RETRIES 1\nCHFN_RESTRICT rwh\n' > "$root/etc/login.defs"
 # nsswitch.conf(5): what this system's C library does. It knows the machine's own
 # name, also one that hostname(1) or DHCP gave it, as nss-myhostname does.
 cat > "$root/etc/nsswitch.conf" <<'SWITCH'

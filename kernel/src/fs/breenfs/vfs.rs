@@ -6349,7 +6349,7 @@ fn touched_inode(inode: &mut Inode, Stamps { access, modify }: Stamps) -> bool {
     }
     if access != 0 {
         let at = stamp_time(access);
-        if needs_atime_update(inode, at) {
+        if inode.flags & crate::fs::attrs::inode_flags::NOATIME == 0 && needs_atime_update(inode, at) {
             inode.atime = at;
         }
     }
@@ -6393,6 +6393,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         // As in a publication: an access time takes no space of a volume that
         // needs it to release user data.
         if state.below_hold() {
+            return Ok(());
+        }
+        if state.inode(ino)?.flags & crate::fs::attrs::inode_flags::NOATIME != 0 {
             return Ok(());
         }
         let access = Stamps { access: time_stamp(at), modify: 0 };
@@ -13452,6 +13455,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn inode_flags(&self) -> u32 {
         format::INODE_FLAGS_KNOWN
     }
+    /// The low half of the generation in which the inode was made.
+    fn version(&self, node: &VNode) -> Result<u32, Errno> {
+        Ok(node.incarnation as u32)
+    }
     fn write_checks_flags(&self) -> bool { true }
     fn set_inode_flags(&self, ino: u64, expected: u32, flags: u32) -> Result<(), Errno> {
         if flags & !format::INODE_FLAGS_KNOWN != 0 {
@@ -14490,6 +14497,9 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
     fn set_inode_flags(&self, _: u64, _: u32, _: u32) -> Result<(), Errno> {
         Err(Errno(EROFS))
     }
+    fn version(&self, node: &VNode) -> Result<u32, Errno> {
+        Ok(node.incarnation as u32)
+    }
     fn create(&self, _: u64, _: &[u8], _: NewNode<'_>) -> Result<u64, Errno> {
         Err(Errno(EROFS))
     }
@@ -14896,7 +14906,7 @@ fn attributes(ino: u64, i: Inode) -> Result<NodeAttrs, Errno> {
     })
 }
 fn file_extent(logical: u64, physical: Option<u64>, length: u64) -> FileExtent {
-    FileExtent { logical, physical, length }
+    FileExtent { logical, physical, length, flags: 0 }
 }
 fn stamp(t: Time) -> Timestamp {
     Timestamp {

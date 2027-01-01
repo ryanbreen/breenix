@@ -176,7 +176,33 @@ pub struct VNode {
     /// A filled readahead window named this node: its drop takes the
     /// node's windows off the worker's list (`file_map::forget_windows`).
     readahead_windows: AtomicBool,
+    _held: Held,
 }
+
+/// The inodes that the kernel holds open, for one process or for more, and those of
+/// closed files that it keeps for the next open (/proc/sys/fs/inode-nr).
+static HELD: crate::sync::tally::Tally = crate::sync::tally::Tally::new();
+
+/// One of them.
+struct Held;
+
+impl Held {
+    fn new() -> Self {
+        HELD.add(1);
+        Self
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD.add(-1);
+    }
+}
+
+pub fn inodes_held() -> usize {
+    HELD.total()
+}
+
 impl VNode {
     pub fn new(
         mount: usize,
@@ -199,6 +225,7 @@ impl VNode {
             times: Mutex::new(times),
             backend_pin: pin,
             readahead_windows: AtomicBool::new(false),
+            _held: Held::new(),
         })
     }
 
@@ -227,6 +254,7 @@ impl VNode {
             times: Mutex::new(times),
             backend_pin: pin,
             readahead_windows: AtomicBool::new(false),
+            _held: Held::new(),
         })
     }
 
@@ -252,6 +280,7 @@ impl VNode {
             times: Mutex::new(times),
             backend_pin: pin,
             readahead_windows: AtomicBool::new(false),
+            _held: Held::new(),
         }
     }
 
@@ -267,6 +296,7 @@ impl VNode {
             times: Mutex::new(times),
             backend_pin: pin,
             readahead_windows: AtomicBool::new(false),
+            _held: Held::new(),
         }
     }
 
@@ -284,6 +314,7 @@ impl VNode {
             times: Mutex::new(*self.times.lock()),
             backend_pin: self.backend_pin.clone(),
             readahead_windows: AtomicBool::new(false),
+            _held: Held::new(),
         })
         .map_err(|_| Errno(crate::syscall::errno::ENOMEM))
     }
@@ -578,15 +609,14 @@ pub struct Remove {
     pub owner: Kuid,
     pub parent: InodeAttrs,
 }
-/// One run of a file's mapping (`FileSystem::map_extents`): its file
-/// offset, its first byte on the filesystem's device (absent while its
-/// data is not yet allocated, FIEMAP_EXTENT_DELALLOC), and its length.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FileExtent {
-    pub logical: u64,
-    pub physical: Option<u64>,
-    pub length: u64,
+/// The pages of a range of a file, for cachestat(2): in memory, dirty, and on the way to the disk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CachedPages {
+    pub cached: u64,
+    pub dirty: u64,
+    pub writeback: u64,
 }
+pub use fiemap::FileExtent;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenameMode {
     Replace,
@@ -922,6 +952,22 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// after `start`, in file order, at most `limit` of them.
     fn map_extents(&self, _node: &VNode, _start: u64, _limit: usize) -> Result<(u32, Vec<FileExtent>), Errno> {
         Err(Errno(EOPNOTSUPP))
+    }
+    /// cachestat(2): the pages from `first` up to `last` of a regular file in memory.
+    fn cached(&self, node: &VNode, first: u64, last: u64) -> Result<CachedPages, Errno> {
+        Ok(node.map.counts(first, last))
+    }
+    /// Whether FIEMAP_FLAG_XATTR is answered here, by `attribute_extent`.
+    fn maps_attributes(&self) -> bool {
+        false
+    }
+    /// The run with the extended attributes of a file that has some.
+    fn attribute_extent(&self, _node: &VNode) -> Result<Option<FileExtent>, Errno> {
+        Ok(None)
+    }
+    /// FS_IOC_GETVERSION: the number that tells this file from one that had its inode before.
+    fn version(&self, _node: &VNode) -> Result<u32, Errno> {
+        Err(Errno(crate::syscall::errno::ENOTTY))
     }
     /// For swapon(2): whether every byte below the end of the file has its
     /// place, and none is in a hole.

@@ -115,7 +115,7 @@ static SUITE: Suite = suite("window-manager", "Window manager", &[
         case("foreign-window-hidden", "Another account's window is neither composed nor focused on a session's desktop", session::foreign_window_hidden),
         case("login", "On the login screen, choosing an account and typing its password starts that account's session and ends the login screen", session::login),
         case("wrong-password", "A wrong password is refused after the 2-second fail delay with one message and an empty field, is logged to the authentication log and btmp, and starts no session", session::wrong_password),
-        case("first-boot", "The box account's install lock brings the first-boot form; a mismatch and a 7-character password are refused, and a valid one is stored as SHA-512-crypt and starts the session", session::first_boot),
+        case("first-boot", "The box account's install lock brings the first-boot form; a mismatch and a 7-character password are refused, and a valid one is stored as a yescrypt hash and starts the session", session::first_boot),
         case("admin-lock-kept", "A box account an administrator locked shows the locked notice and no first-boot form, and its password field is untouched", session::admin_lock_kept),
         case("secret-not-in-tree", "Typed password text reaches neither the login screen's UI tree, which reports only the field's length, nor bwm's desktop tree", session::secret_not_in_tree),
         case("init-desktop", "init desktop starts bdm, whose login screen's bwm and bgreet run as greeter and hold the compositor, with no terminal before a login", session::init_desktop),

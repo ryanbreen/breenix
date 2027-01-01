@@ -99,6 +99,23 @@ fn report_wait_hardware() {
 }
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
+/// The controller's own ports.
+#[derive(Clone, Copy)]
+pub struct RootHub {
+    pub ports: u8,
+    /// Bits a second of its fastest port
+    pub speed: u64,
+    /// The controller's PCI bus, device, and function
+    pub place: (u8, u8, u8),
+}
+
+static ROOT_HUB: crate::sync::SpinLock<Option<RootHub>> = crate::sync::SpinLock::new(None);
+
+/// The ports of the controller that runs, if one does.
+pub fn root_hub() -> Option<RootHub> {
+    *ROOT_HUB.lock()
+}
+
 /// True after the controller has completed commands and device enumeration.
 pub fn is_initialized() -> bool {
     INITIALIZED.load(Ordering::Acquire)
@@ -780,8 +797,14 @@ fn start(device: pci::Device) -> Result<(), &'static str> {
         #[cfg(all(feature = "testing", target_arch = "x86_64"))]
         address_fault: AddressFault { armed: false, port: 0, witnessed: false },
     };
+    *ROOT_HUB.lock() = Some(RootHub {
+        ports: controller.ports,
+        speed: controller.protocols.iter().flat_map(|protocol| protocol.speeds).max().unwrap_or(0),
+        place: (controller.pci.bus, controller.pci.device, controller.pci.function),
+    });
     let result = controller.run(scratchpads);
     if result.is_err() {
+        *ROOT_HUB.lock() = None;
         // Nobody serves them any more.
         crate::drivers::hidraw::devices().iter().flatten().for_each(|device| device.pull_out());
         usbfs::pull_all_out();

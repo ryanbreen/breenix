@@ -242,7 +242,6 @@ refuses a suite with any other. A fault never gets a word.
 |---|---|
 | `deadline-scheduling` | the policy SCHED_DEADLINE |
 | `ip-tunnels` | IP tunnels, and so the device tunl0 |
-| `noatime-attribute` | the file attribute A |
 | `sysctl-keys` | keys of /proc/sys such as `kernel.core_modes` and `net.ipv4.neigh.*` |
 
 The runner's suite includes `fixtures/wrong-usage-help.out`. Substitute it

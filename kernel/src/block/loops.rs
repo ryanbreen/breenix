@@ -36,7 +36,7 @@ use crate::syscall::errno::{EACCES, EBUSY, EEXIST, EINVAL, EIO, ENODEV, ENOMEM, 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ops::Range;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// The numbers a device can have: a node's number is one byte, as a disk's is.
 const DEVICES: usize = 256;
@@ -93,7 +93,12 @@ pub struct Attachment {
     /// The last close took the file off its device: the worker closes it.
     released: AtomicBool,
     stats: Option<&'static Stats>,
+    /// Another number for each file that any loop device had.
+    sequence: u64,
 }
+
+/// The sequence numbers from here on are the files'. Those below are the disks'.
+static NEXT_SEQUENCE: AtomicU64 = AtomicU64::new(257);
 
 struct State {
     /// The number exists: `/dev/loop<N>` is listed.
@@ -422,6 +427,7 @@ pub fn attach(number: u8, file: impl Backing + 'static, id: FileId, settings: Se
         marked_read_only: AtomicBool::new(false),
         released: AtomicBool::new(false),
         stats: stats::of(extent(number).disk, 0),
+        sequence: NEXT_SEQUENCE.fetch_add(1, Ordering::Relaxed),
     }).map_err(|_| ENOMEM)?;
     let worker = attachment.clone();
     start(move || {
@@ -728,14 +734,14 @@ pub fn numbers() -> Result<Vec<u8>, i32> {
     Ok(found)
 }
 
-/// The size in bytes, the sector size, whether it refuses writes, and the
-/// counters of device `number` while it has a file.
-pub fn listing(number: u8) -> Option<(u64, u64, bool, Option<&'static Stats>)> {
+/// The size in bytes, the sector size, whether it refuses writes, the counters, and the
+/// sequence number of device `number` while it has a file.
+pub fn listing(number: u8) -> Option<(u64, u64, bool, Option<&'static Stats>, u64)> {
     let attachment = slot(number).lock().attached.clone()?;
     let geometry = *attachment.geometry.lock();
     let block = u64::from(geometry.block);
     let read_only = geometry.read_only || attachment.marked_read_only.load(Ordering::Acquire);
-    Some((geometry.sectors * block, block, read_only, attachment.stats))
+    Some((geometry.sectors * block, block, read_only, attachment.stats, attachment.sequence))
 }
 
 /// What `/sys/block/loop<N>/loop` tells of device `number` while it has a

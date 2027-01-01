@@ -1289,10 +1289,11 @@ fn soft_off_types(byte: &dyn Fn(u32) -> Option<u8>, at: u32) -> Option<[u8; 2]> 
 // The delivery stub and installed manager preserve UEFI's SMBIOS pointer in a
 // GUID-named ACPI UEFI data table. Parse SMBIOS 2/3 and Type 38 from DMTF DSP0134
 // sections 5.2 and 7.39 / IPMI 2.0 Appendix C1, without BIOS address guesses.
-fn smbios_kcs(rsdp: Option<u64>, offset: u64) -> Option<(u16, u16)> {
+
+/// Where the SMBIOS structures are, and their size.
+fn smbios_table(r: &PhysReader, rsdp: Option<u64>) -> Option<(u64, u32)> {
     const ID: [u8; 16] = [0x0b,0x76,0xb1,0x32,0x04,0x68,0x9c,0x4f,0xab,0x21,0x67,0xf5,0x8f,0x56,0x42,0xe1];
-    let r = PhysReader::new(offset);
-    let (handoff, length) = find_table_where(&r, rsdp?, b"UEFI", |at, len| {
+    let (handoff, length) = find_table_where(r, rsdp?, b"UEFI", |at, len| {
         len >= 62 && (0..16).all(|i| r.u8_at(at + 36 + i) == Some(ID[i as usize]))
     })?;
     let data = u16::from_le_bytes([r.u8_at(handoff + 52)?, r.u8_at(handoff + 53)?]) as u32;
@@ -1309,7 +1310,32 @@ fn smbios_kcs(rsdp: Option<u64>, offset: u64) -> Option<(u16, u16)> {
         if len < 24 || len > 64 || !r.checksum_ok(entry, u32::from(len))? { return None; }
         (r.u64_at(entry + 16)?, r.u32_at(entry + 12)?)
     };
-    if size < 4 || size > 1024 * 1024 || !r.readable(table, u64::from(size)) { return None; }
+    (size >= 4 && size <= 1024 * 1024 && r.readable(table, u64::from(size))).then_some((table, size))
+}
+
+/// The RSDP of this boot, for a question that comes later. 0 without one.
+static ROOT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+pub fn keep_root(rsdp: Option<u64>) {
+    ROOT.store(rsdp.unwrap_or(0), core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Copy the start of the structures, as much as fits, and say how large they are: 0 without any.
+pub fn smbios(copy: &mut [u8]) -> usize {
+    let rsdp = ROOT.load(core::sync::atomic::Ordering::Relaxed);
+    let rsdp = (rsdp != 0).then_some(rsdp);
+    let r = PhysReader::new(crate::memory::physical_memory_offset().as_u64());
+    let Some((table, size)) = smbios_table(&r, rsdp) else { return 0 };
+    for (at, byte) in (table..table + u64::from(size)).zip(copy) {
+        let Some(read) = r.u8_at(at) else { return 0 };
+        *byte = read;
+    }
+    size as usize
+}
+
+fn smbios_kcs(rsdp: Option<u64>, offset: u64) -> Option<(u16, u16)> {
+    let r = PhysReader::new(offset);
+    let (table, size) = smbios_table(&r, rsdp)?;
     let end = table + u64::from(size);
     let mut at = table;
     for _ in 0..4096 {

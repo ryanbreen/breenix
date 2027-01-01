@@ -68,6 +68,16 @@ pub mod request_type {
     pub const IN: u32 = 0;
     pub const OUT: u32 = 1;
     pub const FLUSH: u32 = 4;
+    /// The device's name for itself, `NAME_BYTES` long.
+    pub const GET_ID: u32 = 8;
+}
+
+/// What GET_ID answers with (section 5.2.6), a serial number in most machines.
+pub const NAME_BYTES: usize = 20;
+
+/// Whether the device writes the data of a request.
+fn reads(kind: u32) -> bool {
+    matches!(kind, request_type::IN | request_type::GET_ID)
 }
 
 /// Status values (section 5.2.6).
@@ -615,7 +625,7 @@ impl<R: RingMemory> BlkQueue<R> {
         len: usize,
     ) -> Result<u16, SubmitError> {
         let flush = kind == request_type::FLUSH;
-        if len % SECTOR_BYTES != 0 {
+        if if kind == request_type::GET_ID { len != NAME_BYTES } else { len % SECTOR_BYTES != 0 } {
             return Err(SubmitError::Length);
         }
         let mut header = [0u8; HEADER_BYTES as usize];
@@ -693,7 +703,7 @@ impl<R: RingMemory> BlkQueue<R> {
         }
 
         let head = self.take_desc();
-        let data_flags = if kind == request_type::IN { DESC_F_WRITE } else { 0 };
+        let data_flags = if reads(kind) { DESC_F_WRITE } else { 0 };
         let mut current = head;
         let mut left = needed;
         let mut emit = |queue: &mut Self, addr: u64, bytes: u32, flags: u16| {
@@ -800,11 +810,11 @@ impl<R: RingMemory> BlkQueue<R> {
             status::UNSUPP => return Err(RequestError::Unsupported),
             other => return Err(RequestError::InvalidStatus(other)),
         }
-        let expected = 1 + if kind == request_type::IN { data_len as u32 } else { 0 };
+        let expected = 1 + if reads(kind) { data_len as u32 } else { 0 };
         if self.limits.exact_used_len && used_len != expected {
             return Err(RequestError::UsedLength(used_len));
         }
-        if kind == request_type::IN {
+        if reads(kind) {
             let out = read_out.filter(|out| out.len() == data_len).ok_or(RequestError::NotIssued)?;
             Self::copy_out(dma, &self.storage[slot], out);
         }
@@ -940,6 +950,8 @@ pub struct Request {
 
 impl Request {
     pub const FLUSH: Self = Self { start: 0, end: 0, kind: request_type::FLUSH };
+    /// For the device's name: it waits as a read does, and for no sector.
+    pub const NAME: Self = Self { start: 0, end: 0, kind: request_type::IN };
 
     fn is_flush(&self) -> bool {
         self.kind == request_type::FLUSH

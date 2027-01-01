@@ -1,6 +1,7 @@
 //! Clock queries outside the precision syscall path.
 use super::{time::Timespec, userptr, ErrorCode, SyscallResult};
 use crate::process::privilege::{require, Operation};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// CLOCK_THREAD_CPUTIME_ID (3) and CLOCK_PROCESS_CPUTIME_ID (2): the user
 /// and system nanoseconds kept at kernel entry and exit, the counters the
@@ -35,8 +36,42 @@ pub fn less_used(clock: u32) -> Result<Timespec, ErrorCode> {
             let (tv_sec, tv_nsec) = crate::time::get_tai_ns();
             Ok(Timespec { tv_sec, tv_nsec })
         }
-        _ => Err(ErrorCode::InvalidArgument),
+        _ => {
+            let (account, user_alone) = process_clock(clock).ok_or(ErrorCode::InvalidArgument)?;
+            crate::task::scheduler::charge_account_cpu(&account);
+            let (user, system) = account.split_ns();
+            let ns = if user_alone { user } else { user.saturating_add(system) };
+            Ok(Timespec { tv_sec: (ns / 1_000_000_000) as i64, tv_nsec: (ns % 1_000_000_000) as i64 })
+        }
     }
+}
+
+/// The clock of a process's processor time (clock_getcpuclockid(3)): its number is the
+/// PID, in the caller's namespace, with all bits turned over, before three bits. The last two say
+/// what is counted: 0 and 2 all of it, and 1 the time in user mode. 3 is a clock of a
+/// device, and the third bit a thread's, and there are none of these here. Anyone may
+/// read it, as they may /proc/PID/stat.
+fn process_clock(clock: u32) -> Option<(alloc::sync::Arc<crate::task::thread::CpuAccount>, bool)> {
+    let clock = clock as i32;
+    if clock >= 0 || clock & 7 > 2 {
+        return None;
+    }
+    let number = u64::from((!(clock >> 3)) as u32);
+    // This system call can be preempted (`super::class`), and its thread move to another CPU.
+    crate::arch_without_interrupts(|| {
+        let guard = crate::process::manager();
+        let manager = guard.as_ref()?;
+        let pid = match number {
+            0 => {
+                let caller = manager.find_process_by_thread(crate::task::scheduler::current_thread_id()?)?.0;
+                crate::process::ProcessId::new(manager.thread_group_of(caller)?)
+            }
+            number => crate::task::thread::current_pid_ns().process(number),
+        };
+        let process = manager.get_process(pid)?;
+        let leads = process.thread_group_id.is_none_or(|group| group == pid.as_u64());
+        leads.then(|| (process.cpu.clone(), clock & 7 == 1))
+    })
 }
 
 pub fn sys_clock_getres(clock: u32, ptr: u64) -> SyscallResult {
@@ -52,6 +87,7 @@ pub fn sys_clock_getres(clock: u32, ptr: u64) -> SyscallResult {
         // The CPU-time counters advance in microseconds.
         2 | 3 => 1_000,
         5 | 6 => crate::time::timer::MS_PER_TICK * 1_000_000,
+        _ if process_clock(clock).is_some() => 1_000,
         _ => return SyscallResult::Err(22),
     };
     if ptr != 0 {
@@ -74,7 +110,8 @@ pub fn sys_gettimeofday(tv: u64, tz: u64) -> SyscallResult {
         }
     }
     if tz != 0 {
-        if let Err(e) = userptr::copy_to_user(tz as *mut [i32; 2], &[0, 0]) {
+        let zone = ZONE.load(Ordering::Relaxed);
+        if let Err(e) = userptr::copy_to_user(tz as *mut [i32; 2], &[zone as i32, (zone >> 32) as i32]) {
             return SyscallResult::Err(e);
         }
     }
@@ -91,20 +128,35 @@ pub fn sys_time(ptr: u64) -> SyscallResult {
     SyscallResult::Ok(secs as u64)
 }
 
-/// settimeofday(2). The kernel keeps no time zone: one that is given is taken, by who may
-/// set the clock, and has no effect.
+/// The time zone that settimeofday(2) was given: the minutes west of Greenwich, and in the
+/// high half tz_dsttime. The kernel does nothing with it but give it back.
+static ZONE: AtomicU64 = AtomicU64::new(0);
+static ZONE_GIVEN: AtomicBool = AtomicBool::new(false);
+
+/// settimeofday(2), with the peculiar case in its notes: the first time zone of a start that
+/// comes without a time, and is not 0 minutes, says that the hardware clock has the local
+/// time, and the system's, which was read from it, moves by as much.
 pub fn sys_settimeofday(tv: u64, tz: u64) -> SyscallResult {
     let set = || {
         let time = if tv == 0 { None } else { Some(userptr::copy_from_user(tv as *const [i64; 2])?) };
-        if tz != 0 {
-            userptr::copy_from_user(tz as *const [i32; 2])?;
-        }
+        let zone = if tz == 0 { None } else { Some(userptr::copy_from_user(tz as *const [i32; 2])?) };
         if time.is_some_and(|[secs, micros]| {
             !(0..=i64::MAX / 1_000_000_000).contains(&secs) || !(0..1_000_000).contains(&micros)
         }) {
             return Err(ErrorCode::InvalidArgument as u64);
         }
         require(Operation::Clock)?;
+        if let Some([west, summer]) = zone {
+            if !(-15 * 60..=15 * 60).contains(&west) {
+                return Err(ErrorCode::InvalidArgument as u64);
+            }
+            ZONE.store(u64::from(west as u32) | u64::from(summer as u32) << 32, Ordering::Relaxed);
+            if !ZONE_GIVEN.swap(true, Ordering::AcqRel) && time.is_none() && west != 0 {
+                let (secs, nanos) = crate::time::get_real_time_ns();
+                crate::time::set_real_time_ns(secs + i64::from(west) * 60, nanos);
+                super::sleep::realtime_changed();
+            }
+        }
         if let Some([secs, micros]) = time {
             crate::time::set_real_time_ns(secs, micros * 1000);
             super::sleep::realtime_changed();

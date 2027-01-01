@@ -3,9 +3,11 @@
 //! directory machinery as `/dev/bus` is.
 use super::sysfs_layout::{self as layout, Facts};
 use super::text::{oom, Text};
+pub use layout::topology::Place;
+use layout::topology::{self, Cache};
 use alloc::{string::String, vec::Vec};
 
-pub use super::sysfs_layout::{Node, RtcFacts, WatchdogFacts, SYSFS_MAGIC};
+pub use super::sysfs_layout::{DmiTable, Node, RtcFacts, WatchdogFacts, SYSFS_MAGIC};
 
 /// stat(2) `st_dev` for sysfs, beside procfs's 0xffff0004 and the other
 /// virtual filesystems' numbers.
@@ -13,6 +15,22 @@ pub const DEVICE: u64 = 0xffff_0008;
 
 /// errno(3) EIO, negated as procfs readers return it: the clock did not read.
 const EIO: i32 = -5;
+
+/// The place of processor `cpu`, once it has run.
+pub(super) fn place(cpu: u32) -> Option<Place> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use crate::arch_impl::x86_64::{cpuinfo::cpuid, smp};
+        Some(topology::x86_place(smp::cpu_apic_id(cpu as usize)?, &cpuid))
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        use crate::arch_impl::aarch64::{cpuinfo, smp};
+        // MPIDR_EL1's MT bit, which every processor of a machine has the same.
+        let threads = cpuinfo::get()?.mpidr & 1 << 24 != 0;
+        smp::is_cpu_online(cpu as usize).then(|| topology::arm_place(cpu, threads))
+    }
+}
 
 struct Live;
 
@@ -32,6 +50,17 @@ impl Facts for Live {
         reported.min(u64::from(self.cpu_max())) as u32
     }
 
+    fn place(&self, cpu: u32) -> Option<Place> {
+        place(cpu)
+    }
+
+    fn cache(&self, index: u8) -> Option<Cache> {
+        #[cfg(target_arch = "x86_64")]
+        return topology::x86_cache(index, &crate::arch_impl::x86_64::cpuinfo::cpuid);
+        #[cfg(target_arch = "aarch64")]
+        return topology::arm_cache(crate::arch_impl::aarch64::cpuinfo::get()?.clidr, index);
+    }
+
     fn cpu_max(&self) -> u32 {
         #[cfg(target_arch = "x86_64")]
         return crate::task::scheduler::MAX_CPUS as u32;
@@ -45,6 +74,10 @@ impl Facts for Live {
 
     fn meminfo(&self) -> Result<String, i32> {
         super::generate_meminfo()
+    }
+
+    fn dmi(&self) -> Option<&DmiTable> {
+        crate::drivers::smbios::table()
     }
 
     fn watchdog(&self) -> WatchdogFacts {
@@ -104,13 +137,21 @@ impl Facts for Live {
                 size: listed.bytes / UNIT,
                 read_only: listed.read_only,
                 sector: listed.sector,
-                read_ahead_kb: disks::READ_AHEAD / 1024,
+                read_ahead_kb: listed.read_ahead / 1024,
                 physical: listed.topology.physical,
                 least: listed.topology.least,
                 best: listed.topology.best,
                 misalignment: listed.topology.misalignment(listed.first * listed.sector),
                 most: listed.most as u64,
-                names: listed.names.as_ref().map(|names| (names.vendor(), names.model())),
+                about: listed.about.as_ref().map(|about| layout::BlockAbout {
+                    bus: about.bus.name(),
+                    turns: about.turns,
+                    vendor: about.vendor(),
+                    model: about.model(),
+                    revision: about.revision(),
+                    serial: about.serial(),
+                }),
+                sequence: listed.sequence,
                 stat: listed.stats.map(|stats| stats.fields()),
                 attached: shown.as_ref().map(|(_, settings)| layout::Attached {
                     file: &file,
@@ -182,6 +223,22 @@ impl Facts for Live {
 
     fn usb_devices(&self, each: &mut dyn FnMut(&layout::UsbDevice<'_>)) -> Result<(), i32> {
         use crate::drivers::{usb_config, usbfs, xhci};
+        if let Some(root) = xhci::root_hub() {
+            let descriptors = layout::root_descriptors(root.speed >= 5_000_000_000);
+            let (bus, device, function) = root.place;
+            each(&layout::UsbDevice {
+                address: layout::ROOT,
+                major: 0,
+                minor: 0,
+                path: "",
+                speed: root.speed,
+                ports: root.ports,
+                descriptors: &descriptors,
+                strings: ["Breenix", "xHCI Host Controller", &super::text::render(format_args!("0000:{bus:02x}:{device:02x}.{function}"))?],
+                configuration: &descriptors[18..],
+                interfaces: &[(core::array::from_fn(|at| descriptors[27 + at]), None)],
+            });
+        }
         for device in (1..=127).filter_map(xhci::usb_device) {
             let path = super::text::render(format_args!("{}", device.path))?;
             let configuration = device.configuration();

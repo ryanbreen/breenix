@@ -924,6 +924,24 @@ impl FileSystem for Tmpfs {
         }
     }
 
+    fn cached(&self, node: &VNode, first: u64, last: u64) -> Result<crate::fs::vfs::CachedPages, Errno> {
+        // The lock is let go between two batches, as in `MapState::counts`.
+        const BATCH: usize = 512;
+        let (mut at, mut cached) = (first, 0);
+        loop {
+            let state = self.state.read();
+            let Body::Regular(pages) = &state.held(node)?.body else { return Err(Errno(EINVAL)) };
+            for _ in 0..BATCH {
+                let Some(page) = pages.next(at, true).filter(|page| *page < last) else {
+                    // The file's own pages are its only ones, so there is no disk to be behind.
+                    return Ok(crate::fs::vfs::CachedPages { cached, ..Default::default() });
+                };
+                at = page + 1;
+                cached += 1;
+            }
+        }
+    }
+
     /// lseek(2) SEEK_DATA and SEEK_HOLE by the frames the file has.
     fn seek_region(&self, node: &VNode, start: u64, data: bool) -> Result<u64, Errno> {
         let state = self.state.read();

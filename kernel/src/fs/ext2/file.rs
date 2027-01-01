@@ -277,6 +277,22 @@ pub fn for_each_data_run<B: BlockDevice + ?Sized>(
     len: u64,
     mut each: impl FnMut(u32, u32),
 ) -> Result<(), BlockError> {
+    for_each_run(device, inode, superblock, offset, len, |_, first, count| {
+        each(first, count);
+        true
+    })
+}
+
+/// `for_each_data_run` with the block of the file that each run begins with, for as long as
+/// `each` says to go on.
+pub(super) fn for_each_run<B: BlockDevice + ?Sized>(
+    device: &B,
+    inode: &Ext2Inode,
+    superblock: &Ext2Superblock,
+    offset: u64,
+    len: u64,
+    mut each: impl FnMut(u32, u32, u32) -> bool,
+) -> Result<(), BlockError> {
     let block_size = superblock.block_size();
     let size = inode.size();
     let end = if len == 0 { size } else { offset.saturating_add(len).min(size) };
@@ -294,7 +310,9 @@ pub fn for_each_data_run<B: BlockDevice + ?Sized>(
             let count = u64::from(count).min(last - logical) as u32;
             if let Some(first) = first {
                 left = left.checked_sub(count).ok_or(BlockError::IoError)?;
-                each(first, count);
+                if !each(logical as u32, first, count) {
+                    return Ok(());
+                }
             }
             logical += u64::from(count);
         }
@@ -310,7 +328,7 @@ pub fn for_each_data_run<B: BlockDevice + ?Sized>(
     let i_block = unsafe { core::ptr::read_unaligned(core::ptr::addr_of!(inode.i_block)) };
     let mut tables: [Option<PointerTable>; 6] = Default::default();
     let [single, double_outer, double_inner, triple_outer, triple_middle, triple_inner] = &mut tables;
-    let mut run: Option<(u32, u32)> = None;
+    let mut run: Option<(u32, u32, u32)> = None;
     while logical < last {
         // The block at `logical`, and the next logical block that can have one.
         let (physical, next) = if logical < direct {
@@ -346,21 +364,22 @@ pub fn for_each_data_run<B: BlockDevice + ?Sized>(
                 },
             }
         };
+        let at = logical as u32;
         logical = next;
         match (run, physical) {
-            (Some((start, count)), Some(block)) if start.checked_add(count) == Some(block) => {
-                run = Some((start, count + 1));
+            (Some((from, start, count)), Some(block)) if start.checked_add(count) == Some(block) => {
+                run = Some((from, start, count + 1));
             }
             (previous, physical) => {
-                if let Some((start, count)) = previous {
-                    each(start, count);
+                if previous.is_some_and(|(from, start, count)| !each(from, start, count)) {
+                    return Ok(());
                 }
-                run = physical.map(|block| (block, 1));
+                run = physical.map(|block| (at, block, 1));
             }
         }
     }
-    if let Some((start, count)) = run {
-        each(start, count);
+    if let Some((from, start, count)) = run {
+        each(from, start, count);
     }
     Ok(())
 }

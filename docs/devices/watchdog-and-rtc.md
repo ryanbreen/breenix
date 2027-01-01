@@ -65,6 +65,11 @@ divider chain is held in reset meanwhile, so the clock counts on half a second a
 a caller sets a second when half of it is over. hwclock(8) does so for a clock with the name `rtc_cmos`. On ARM64 QEMU the PL031's load register is
 written. The persistent ARM64 VMs return EIO until their firmware clocks are caught up.
 
+`RTC_PARAM_GET` answers for `RTC_PARAM_FEATURES`, the bits of what this clock can do, and EINVAL for the
+parameters that it does not have. `RTC_VL_READ` is ENOTTY, since no clock here tells of a low voltage. settimeofday(2)
+keeps the time zone that hwclock(8) gives it with `--systz`, and gettimeofday(2) gives it back. The first
+zone of a start that comes without a time moves the kernel's clock by it, for a hardware clock in local time.
+
 ## A new second (RTC_UIE_ON)
 
 `RTC_UIE_ON` makes `/dev/rtc0` readable at each new second of the clock, for that open of it and what is

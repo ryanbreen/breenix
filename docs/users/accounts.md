@@ -74,17 +74,20 @@ retain their passwords and track membership and administrator renames.
 The portable `mkpasswd` supports the SHA-256 and SHA-512 settings from
 [crypt(5)](https://manpages.debian.org/bookworm/libcrypt-dev/crypt.5.en.html)
 and [Drepper's SHA-crypt specification](https://www.akkadia.org/drepper/SHA-crypt.txt).
-It accepts passwords up to 1024 bytes. The password tools on the live
-system continue to use their existing SHA-512 policy.
+It accepts passwords up to 1024 bytes. `/etc/login.defs` of the image says
+`ENCRYPT_METHOD YESCRYPT`, as on Debian, and the password tools of the live
+system make yescrypt hashes (`$y$`).
 
 The passwd library operation reads the real caller ID from the kernel, requires
 effective root, checks the old password for a non-root caller changing their
 own password, and refuses changes to another account. New passwords contain
 8 to 1024 bytes and use SHA-512-crypt with a random 16-character salt and
-500,000 rounds. This is the default for `passwd`, `chpasswd`, and expired
-password renewal. An explicit `chpasswd --sha-rounds` selects a different
-cost. Verification uses the rounds recorded in each hash, so existing
-passwords keep working. The set-ID commands determine authority from the real UID.
+500,000 rounds; only the suites call it. `passwd`, `chpasswd`, the renewal of
+an expired password, the first-boot form, and Settings use yescrypt at cost 5,
+which `/usr/libexec/yescrypt-hash` computes, and SHA-512-crypt where that
+program is missing. A password for yescrypt has at most 511 bytes.
+Verification goes by the method and the cost recorded in each hash, so
+existing passwords keep working. The set-ID commands determine authority from the real UID.
 They check the database again under the lock after interactive input.
 The standalone programs carry the modes in [the design](design.md).
 The sg executable passes its command to the installed newgrp, which checks membership or a group
@@ -214,7 +217,7 @@ manuals. deluser removes a home only with --remove-home, and only after the
 account files have changed. It refuses --backup and --remove-all-files.
 
 The batch input limit for chpasswd is 1 MiB. It rejects SHA256 requests
-and imports because session authentication requires SHA512. Existing
+and imports because session authentication of the library requires SHA512. Existing
 SHA256 records survive unrelated edits.
 The host fixture in `userland/crates/bu-shadow/tests/account_commands.py`
 takes the directory of standalone binaries and checks publication, lock

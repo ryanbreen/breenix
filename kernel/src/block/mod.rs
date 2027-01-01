@@ -676,8 +676,8 @@ pub trait BlockDevice: Send + Sync {
     /// How the disk likes to be written, as it says. A partition gives its disk's.
     fn topology(&self) -> topology::Topology { topology::Topology::plain(self.block_size() as u32) }
 
-    /// The names the disk gives itself, if its driver is told any.
-    fn names(&self) -> Option<topology::Names> { None }
+    /// What the disk says of itself. Only a whole disk has it.
+    fn about(&self) -> Option<topology::About> { None }
 
     /// Get the block size in bytes
     ///

@@ -377,11 +377,15 @@ On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor'
 | `KDMKTONE` | 0x4B30 | value: the period in the low 16 bits, and milliseconds in the next 16 | Plays that tone for that long and returns at once. A period or a time of 0 stops it | EPERM |
 | `KDGETLED` | 0x4B31 | `char *` | Writes the lights the descriptor's VT shows: `LED_SCR` 0x01, `LED_NUM` 0x02, `LED_CAP` 0x04 (K56) | EFAULT |
 | `KDSETLED` | 0x4B32 | value | Sets the descriptor's VT's lights to the low three bits, or, with any higher bit set, returns them to its lock flags | EPERM |
+| `KDGKBLED` | 0x4B64 | `char *` | Writes the lock flags of the descriptor's VT, `K_SCROLLLOCK` 0x01, `K_NUMLOCK` 0x02, and `K_CAPSLOCK` 0x04, and above them, from bit 4, those that a reset gives it | EFAULT |
+| `KDSKBLED` | 0x4B65 | value | Sets both. The lights show the flags again, as after a key | EINVAL (a bit other than those six), EPERM |
 | `KDKBDREP` | 0x4B52 | `struct kbd_repeat *` | Root sets the keyboard repeat; writes back the setting in force (K57, below) | EFAULT, EPERM |
 | `GIO_CMAP` | 0x4B70 | 48 bytes | Writes the 16 palette colours, red, green, and blue for each, in SGR order (section 5.2, K58) | EFAULT |
 | `PIO_CMAP` | 0x4B71 | 48 bytes | Root loads the palette the VTs are drawn in | EFAULT, EPERM |
 | `GIO_SCRNMAP` | 0x4B40 | `E_TABSZ` (256) bytes | Writes the user-defined screen map (K59, below) | EFAULT |
 | `PIO_SCRNMAP` | 0x4B41 | `E_TABSZ` bytes | Root loads the user-defined screen map | EFAULT, EPERM |
+| `GIO_UNISCRNMAP` | 0x4B69 | `E_TABSZ` u16 values | Writes the same map as Unicode values: 0xF000 and the place in the font for one that `PIO_SCRNMAP` set | EFAULT |
+| `PIO_UNISCRNMAP` | 0x4B6A | `E_TABSZ` u16 values | Root loads it so | EFAULT, EPERM |
 | `VT_RESIZE` | 0x5609 | `struct vt_sizes *` | Root limits the grid (section 1.5, K60) | EFAULT, EINVAL, EPERM, EBUSY |
 | `VT_RESIZEX` | 0x560A | `struct vt_consize *` | As `VT_RESIZE`, with pixel and character sizes (section 1.5) | EFAULT, EINVAL, EPERM, EBUSY |
 
@@ -457,7 +461,7 @@ On a pseudo-terminal or any other device they fail with ENOTTY. "The descriptor'
   while the foreground VT is in `KD_GRAPHICS` or a process holds the display, and 15 then returns 0.
   Subcode 10 (VESA blanking mode) fails with EINVAL: Breenix displays have no
   power-saving states.
-- **Other VT and KD requests** fail with ENOTTY. (`KDGKBMODE` and `KDSKBMODE` are section 9.3's.)
+- **Other VT and KD requests** fail with ENOTTY. (`KDGKBMODE`, `KDSKBMODE`, `KDGKBMETA`, and `KDSKBMETA` are section 9.3's.)
 
 ### 4.2 Display ownership
 
@@ -1055,6 +1059,7 @@ endian. An invalid pointer gives EFAULT and an invalid value gives EINVAL.
 | Get / set | Numbers | Wire object in field order |
 |---|---|---|
 | KDGKBMODE / KDSKBMODE | 0x4B44 / 0x4B45 | Get writes an i32. Set takes the mode by value. |
+| KDGKBMETA / KDSKBMETA | 0x4B62 / 0x4B63 | Get writes an i32: `K_METABIT` 3, where Meta sets the high bit, or `K_ESCPREFIX` 4, where it sends Escape first, as at the start. Set takes it by value. |
 | KDGKBENT / KDSKBENT | 0x4B46 / 0x4B47 | `kbentry` has table u8, keycode u8, action u16. Get takes the first two fields as input. |
 | KDGKBSENT / KDSKBSENT | 0x4B48 / 0x4B49 | `kbsentry` has a zero-based function u8 followed by 512 bytes including a mandatory NUL. Get takes the function as input. |
 | KDGKBDIACR / KDSKBDIACR | 0x4B4A / 0x4B4B | `kbdiacrs` has count u32 followed by 256 triples of u8 (accent, base, result). At most 256 triples are live. Set replaces the whole table. |

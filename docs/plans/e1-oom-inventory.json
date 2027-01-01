@@ -125,6 +125,17 @@
    "reason": "The resize follows a try_reserve_exact of the same length."
   },
   {
+   "file": "kernel/src/drivers/smbios.rs",
+   "owner": "E1-19",
+   "error": "the machine has no names",
+   "rollback": "before the table is kept",
+   "functions": [
+    "whole"
+   ],
+   "status": "converted",
+   "reason": "Boot: try_reserve_exact secures the whole table before the resize."
+  },
+  {
    "file": "kernel/src/drivers/usb_config.rs",
    "owner": "E1-19",
    "error": "the call's errno, or the driver's own error",
@@ -191,6 +202,39 @@
    ],
    "status": "converted",
    "reason": "ask and Pipe::begin push to rings, which are fixed pages. control_ended and Pipe::take resize within the length that the request reserved. end_programs and unhalt put back what they took out. open_pipes and keep reserve first."
+  },
+  {
+   "file": "kernel/src/fs/ext2/places.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "the call only reads the file system",
+   "functions": [
+    "push"
+   ],
+   "status": "converted",
+   "reason": "A try_reserve secures the room before the push."
+  },
+  {
+   "file": "kernel/src/fs/flock_table.rs",
+   "owner": "E1-14",
+   "error": "none: the thread sleeps without a row in /proc/locks",
+   "rollback": "before the row is added",
+   "functions": [
+    "LockTable::sleeps"
+   ],
+   "status": "converted",
+   "reason": "A try_reserve secures the room before the push."
+  },
+  {
+   "file": "kernel/src/fs/lock_rows.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "drop the private copy and report rows without changing the held locks",
+   "functions": [
+    "in_parts"
+   ],
+   "status": "converted",
+   "reason": "Each part is reserved before the lock is taken, and no more than that is copied under it."
   },
   {
    "file": "kernel/src/fs/namei.rs",
@@ -296,6 +340,17 @@
    ],
    "status": "converted",
    "reason": "Each push follows a try_reserve(1)."
+  },
+  {
+   "file": "kernel/src/fs/procfs/sysfs_block.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM on a read; logging does not allocate",
+   "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
+   "functions": [
+    "buses"
+   ],
+   "status": "converted",
+   "reason": "A try_reserve secures the room before the push."
   },
   {
    "file": "kernel/src/fs/procfs/sysfs_usb.rs",
@@ -2829,7 +2884,8 @@
    "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
    "functions": [
     "generate_pnp",
-    "list_entries"
+    "list_entries",
+    "softnet"
    ],
    "status": "converted"
   },

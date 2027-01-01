@@ -38,6 +38,16 @@ pub static NET_RX_RING_DRAIN_TOTAL: TraceCounter = TraceCounter::new(
 pub static NET_RX_FRAME_TOTAL: TraceCounter =
     TraceCounter::new("NET_RX_FRAME_TOTAL", "Network RX Ethernet frames parsed");
 
+/// Packets of this host to itself that were delivered.
+#[no_mangle]
+pub static NET_RX_LOCAL_TOTAL: TraceCounter =
+    TraceCounter::new("NET_RX_LOCAL_TOTAL", "Loopback packets delivered");
+
+/// Packets of this host to itself for which its queue had no room.
+#[no_mangle]
+pub static NET_RX_LOCAL_DROPPED: TraceCounter =
+    TraceCounter::new("NET_RX_LOCAL_DROPPED", "Loopback packets dropped at a full queue");
+
 /// ARP frames delivered to the ARP handler.
 #[no_mangle]
 pub static NET_RX_ARP_TOTAL: TraceCounter =
@@ -103,6 +113,8 @@ pub fn init() {
     register_counter(&NET_RX_MSI_TOTAL);
     register_counter(&NET_RX_RING_DRAIN_TOTAL);
     register_counter(&NET_RX_FRAME_TOTAL);
+    register_counter(&NET_RX_LOCAL_TOTAL);
+    register_counter(&NET_RX_LOCAL_DROPPED);
     register_counter(&NET_RX_ARP_TOTAL);
     register_counter(&NET_RX_ETHERTYPE_OTHER_TOTAL);
     register_counter(&NET_RX_SOFTIRQ_ENTRY_TOTAL);
@@ -128,6 +140,26 @@ pub fn count_ring_drain() {
 #[inline(always)]
 pub fn count_frame() {
     crate::trace_count!(NET_RX_FRAME_TOTAL);
+}
+
+#[inline(always)]
+pub fn count_local(packets: usize) {
+    crate::trace_count_add!(NET_RX_LOCAL_TOTAL, packets as u64);
+}
+
+#[inline(always)]
+pub fn count_local_dropped() {
+    crate::trace_count!(NET_RX_LOCAL_DROPPED);
+}
+
+/// What /proc/net/softnet_stat says of a processor: the packets it took, those dropped
+/// at a full queue, and the runs that ended with more to do.
+pub fn softnet(cpu: usize) -> [u64; 3] {
+    [
+        NET_RX_FRAME_TOTAL.get_cpu(cpu).wrapping_add(NET_RX_LOCAL_TOTAL.get_cpu(cpu)),
+        NET_RX_LOCAL_DROPPED.get_cpu(cpu),
+        super::counters::NET_RX_BUDGET_EXHAUSTED.get_cpu(cpu),
+    ]
 }
 
 #[inline(always)]

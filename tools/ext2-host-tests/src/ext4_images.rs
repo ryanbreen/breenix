@@ -159,6 +159,8 @@ fn what_e2fsprogs_writes_is_read_back_equal() {
             }
             assert!(compare(&fs, EXT2_ROOT_INO, &tree, true) > 3000, "{args:?}");
             look_up(&fs);
+            // The file with holes alone has 700.
+            assert!(places_are_those_of_each_block(&fs, EXT2_ROOT_INO) > 700, "{args:?}");
         }
     }
     std::fs::remove_dir_all(folder).unwrap();
@@ -185,6 +187,9 @@ fn what_was_reserved_reads_as_zeros() {
     let mut expected = vec![0; 2_052_096];
     expected[..3].copy_from_slice(b"new");
     assert!(fs.read_file_range(&inode, 0, usize::MAX).unwrap() == expected);
+    let runs = fs.places(fs.resolve_path("/new").unwrap(), 0, usize::MAX).unwrap();
+    let blocks = |flags| runs.iter().filter(|run| run.flags == flags).map(|run| run.length / 4096).sum::<u64>();
+    assert_eq!((blocks(0), blocks(crate::fiemap::FIEMAP_EXTENT_UNWRITTEN)), (1, 500));
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -222,6 +227,11 @@ fn attributes_are_read_from_each_place_they_can_be_in() {
             assert_eq!(fs.attribute(ino, name.as_bytes()).unwrap().as_ref(), Some(bytes), "{kind} {options:?} {name}");
         }
         assert_eq!(fs.attribute(ino, b"user.other").unwrap(), None);
+        // Behind an inode of 128 bytes there is no room, and all of them are in a block.
+        let place = fs.attribute_place(ino).unwrap().unwrap();
+        let (at, length) = (place.physical.unwrap(), place.length);
+        assert_eq!((at % 1024 == 0, length == 1024, place.flags == 0), [options.contains(&"128"); 3].into(), "{kind} {options:?}");
+        assert!(at / 1024 > 1 && length <= 1024, "{kind} {options:?}: {place:?}");
         let names = fs.attributes(ino, &|name| !name.starts_with(b"trusted.")).unwrap();
         let mut names: Vec<_> = names.strip_suffix(b"\0").unwrap().split(|byte| *byte == 0).collect();
         names.sort();
@@ -397,4 +407,50 @@ fn ten_thousand_damaged_disks_of_ext4_stop_nothing() {
     }
     assert!(mounted > 5000, "only {mounted} of the damaged disks were mounted");
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Every block of every file of `fs` below `ino`, as its runs have it and as one look-up each does.
+fn places_are_those_of_each_block(fs: &Ext2Fs, ino: u32) -> usize {
+    let inode = fs.read_inode(ino).unwrap();
+    let unit = fs.superblock.block_size() as u64;
+    let mut runs = fs.places(ino, 0, usize::MAX).unwrap();
+    if inode.is_dir() {
+        let below: usize = raw_entries(&fs.read_directory(&inode).unwrap())
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.inode != 0 && entry.name != b"." && entry.name != b"..")
+            .map(|entry| places_are_those_of_each_block(fs, entry.inode))
+            .sum();
+        return below + runs.len();
+    }
+    if !inode.is_file() {
+        return 0;
+    }
+    if runs.iter().any(|run| run.flags & crate::fiemap::FIEMAP_EXTENT_DATA_INLINE != 0) {
+        assert_eq!((runs.len(), runs[0].logical, runs[0].length), (1, 0, inode.size()));
+        let at = runs[0].physical.unwrap();
+        let (mut sector, device) = (vec![0; fs.device.block_size()], fs.device.as_ref());
+        device.read_block(at / sector.len() as u64, &mut sector).unwrap();
+        let within = at as usize % sector.len();
+        let few = (inode.size() as usize).min(60);
+        assert_eq!(sector[within..][..few], fs.read_file_range(&inode, 0, few).unwrap());
+        return 1;
+    }
+    let all = runs.len();
+    for index in 0..inode.size().div_ceil(unit) {
+        let expected = get_block_num(fs.device.as_ref(), &inode, &fs.superblock, index as u32).unwrap();
+        let run = runs.iter().find(|run| (run.logical..run.logical + run.length).contains(&(index * unit)));
+        assert_eq!(run.map(|run| (run.physical.unwrap() + index * unit - run.logical) / unit), expected.map(u64::from), "{ino}: {index}");
+    }
+    // From the middle of a run on, and no more runs than are asked for.
+    if let Some(long) = runs.iter().position(|run| run.length > unit) {
+        let mut rest = runs.split_off(long);
+        rest[0] = crate::fiemap::FileExtent {
+            logical: rest[0].logical + unit, physical: rest[0].physical.map(|at| at + unit), length: rest[0].length - unit, flags: rest[0].flags,
+        };
+        rest.truncate(3);
+        // Nothing of a file without extents is looked for behind its last byte.
+        let within = (rest[0].logical + 5).min(inode.size() - 1);
+        assert_eq!(fs.places(ino, within, 3).unwrap(), rest);
+    }
+    all
 }

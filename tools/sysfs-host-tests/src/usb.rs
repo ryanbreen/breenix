@@ -1,13 +1,13 @@
 //! The devices on the USB in sysfs (`sysfs_usb.rs`): a hub at port 2, and a reader for
 //! smart cards behind its port 1.
 use super::{list, lookup, machine, read};
-use crate::sysfs_layout::UsbDevice;
+use crate::sysfs_layout::{root_descriptors, UsbDevice, ROOT as ROOT_NUMBER};
 
 const HUB: [u8; 18] = [18, 1, 0, 2, 9, 0, 0, 64, 9, 4, 0x55, 0, 0, 1, 1, 2, 3, 1];
 const READER: [u8; 18] = [18, 1, 0x10, 1, 0, 0, 0, 8, 0xe6, 8, 0x37, 0x34, 1, 2, 1, 2, 0, 1];
 const SET: [u8; 9] = [9, 2, 86, 0, 2, 1, 0, 0xa0, 50];
 
-pub fn devices() -> [UsbDevice<'static>; 2] {
+pub fn devices() -> [UsbDevice<'static>; 3] {
     let hub = UsbDevice {
         address: 3,
         major: 189,
@@ -34,14 +34,25 @@ pub fn devices() -> [UsbDevice<'static>; 2] {
         ],
         ..hub
     };
-    [hub, reader]
+    static ROOT: [u8; 43] = root_descriptors(true);
+    let root = UsbDevice {
+        address: ROOT_NUMBER,
+        path: "",
+        speed: 5_000_000_000,
+        descriptors: &ROOT,
+        strings: ["Maker", "Controller", "0000:00:02.0"],
+        configuration: ROOT.split_at(18).1,
+        interfaces: &[([9, 4, 0, 0, 1, 9, 0, 0, 0], None)],
+        ..hub
+    };
+    [root, hub, reader]
 }
 
 #[test]
 fn a_device_says_what_programs_look_for() {
     let facts = &machine();
-    assert_eq!(list("/sys/bus", facts), ["usb"]);
-    assert_eq!(list("/sys/bus/usb/devices", facts), ["1-2", "1-2:1.0", "1-2.1", "1-2.1:1.0", "1-2.1:1.1"]);
+    assert_eq!(list("/sys/bus", facts), ["usb", "ata"]);
+    assert_eq!(list("/sys/bus/usb/devices", facts), ["usb1", "1-0:1.0", "1-2", "1-2:1.0", "1-2.1", "1-2.1:1.0", "1-2.1:1.1"]);
     let home = "/sys/devices/usb/1-2.1";
     let file = |name: &str| read(&format!("{home}/{name}"), facts);
     for (name, text) in [
@@ -68,6 +79,13 @@ fn a_device_says_what_programs_look_for() {
     }
     assert!(file("uevent").contains("DEVNAME=bus/usb/001/004\nDEVTYPE=usb_device\nPRODUCT=8e6/3437/201\n"));
     assert_eq!(read("/sys/devices/usb/1-2/maxchild", facts), "8\n");
+    // The controller's ports are a hub that is no device, so it has no node.
+    for (name, text) in [("devnum", "0\n"), ("devpath", "0\n"), ("idVendor", "1d6b\n"), ("idProduct", "0003\n"),
+        ("version", " 3.00\n"), ("bDeviceClass", "09\n"), ("speed", "5000\n"), ("maxchild", "8\n")] {
+        assert_eq!(read(&format!("/sys/devices/usb/usb1/{name}"), facts), text, "{name}");
+    }
+    assert_eq!(lookup("/sys/devices/usb/usb1/dev", facts), None);
+    assert!(!read("/sys/devices/usb/usb1/uevent", facts).contains("DEVNAME"));
     // It names no maker, and has no serial number.
     let names = list(home, facts);
     for name in ["manufacturer", "serial"] {
@@ -103,9 +121,9 @@ fn each_name_of_the_usb_is_there_and_each_link_leads_to_a_directory() {
             }
         }
     }
-    // Two devices and three interfaces, each with its link and `subsystem`, and two
-    // drivers, linked both ways.
-    assert_eq!(links, 5 + 5 + 2 + 2);
+    // Three devices and four interfaces, each with its link and `subsystem`, two drivers,
+    // linked both ways, the controller's, and the disk's on its own bus.
+    assert_eq!(links, 7 + 7 + 2 + 2 + 1 + 1);
     let all = inodes.len();
     inodes.sort_unstable();
     inodes.dedup();
