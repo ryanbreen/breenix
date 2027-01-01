@@ -4,8 +4,9 @@
 x86-64 takes ARM64's elision (tests/resched_sgi_elision_test.py): an elidable
 reschedule request (a thread queued under the target's run-queue lock, or a
 wake inbox entry) to an idle CPU whose idle loop is awake is posted and not
-sent. Its parts are `deliver_resched_ipi_x86`, `resched_elided_x86` and the
-x86-64 `note_cpu_left_idle` in kernel/src/task/scheduler.rs, the shared
+sent. Its parts are `request_resched_queued_x86`, `deliver_resched_ipi_x86`,
+`resched_elided_x86`, `send_deferred_resched_ipis`, and the x86-64
+`note_cpu_left_idle` in kernel/src/task/scheduler.rs, the shared
 `IDLE_AWAKE`, `idle_mark_asleep`, `idle_mark_awake` and `idle_poll_for_work`
 there, and `publish_idle` in kernel/src/task/scheduler/rq.rs, which publishes
 a CPU's idle state at each release of its run-queue lock and makes a CPU
@@ -15,11 +16,13 @@ This test compiles those functions as they are into the ARM64 test's harness:
 a memory model in which each thread's plain stores wait in a store buffer
 until a fence, a sequentially consistent store or a read-modify-write drains
 it, under a deterministic scheduler that explores every interleaving and
-drain order within a preemption bound. The harness's waker calls the x86-64
-delivery and its interrupt publishes the CPU leaving idle through
+drain order with up to two preemptions. The harness's waker calls the x86-64
+request, with no lock held, or while it holds the lock of the queue that it put
+the thread on, whose new length is not published yet, or its own. The harness's
+interrupt publishes the CPU leaving idle through
 `publish_idle`; `rq::idle_published` reads the modeled idle flag. Every run
 must end with the woken thread run, or with an interrupt pending at its CPU.
-Six seeded defects must each be caught, and the x86-64 idle loop and the
+Seven seeded defects must each be caught, and the x86-64 idle loop and the
 inbox kick must keep the order this model assumes.
 
 A second, single-threaded case compiles the idle loop's log drain
@@ -51,21 +54,28 @@ def arm64_test():
     return module
 
 
-# The x86-64 delivery stands where the harness calls ARM64's; the inbox kick
-# (`kick_irq_wake_x86`) is modeled by the same elidable delivery, whose order
+# What the harness calls by a name that fits both architectures. The inbox kick
+# (`kick_irq_wake_x86`) is modeled by the elidable delivery, whose order
 # `inbox_kick_order` checks.
-HARNESS_EDITS = [
-    ("            deliver_resched_sgi(IDLE, true);\n", "            deliver_resched_ipi_x86(IDLE, true);\n", 2),
-    ("            deliver_resched_sgi(IDLE, false);\n", "            deliver_resched_ipi_x86(IDLE, false);\n", 1),
-    ("        set_cpu_idle(IDLE, false);\n", "        publish_idle(IDLE, false);\n", 1),
-    ("            kick_owed(IDLE);\n", "            unreachable!(\"ARM64 alone owes a pass\");\n", 1),
-]
+X86 = r"""
+fn forget_deferred() { DEFERRED_RESCHED[WAKER].store(0, Ordering::Relaxed); }
+fn deliver(target: usize, elidable: bool) { deliver_resched_ipi_x86(target, elidable); }
+fn request_queued(target: usize) { request_resched_queued_x86(target); }
+fn send_deferred() { send_deferred_resched_ipis(); }
+fn leave_idle(cpu: usize) { publish_idle(cpu, false); }
+fn kick_owed(_: usize) { unreachable!("ARM64 alone owes a pass"); }
 
-X86_MOCKS = r"""
+/// The waker holds run-queue locks alone.
+static DEFER_SECTIONS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+mod process { pub fn defers_resched_ipis(_: usize) -> bool { false } }
+mod interrupts { pub const RESCHEDULE_VECTOR: u8 = 0; }
+
 /// The reschedule vector to the idle CPU: pending, and it ends a halt.
-fn send_reschedule_vector_x86(target: usize) {
+fn send_vector_x86(target: usize, _: u8) {
     assert_eq!(target, IDLE);
-    step(|state, _| {
+    step(|state, t| {
+        // `apic::send_ipi` has an MFENCE before the register's write.
+        drain_all(state, t);
         state.sgi_pending = true;
         if state.status[IDLE] == Status::Wfi {
             state.status[IDLE] = Status::Runnable;
@@ -88,7 +98,12 @@ SCHEDULER_ITEMS = [
     "pub(crate) fn idle_mark_asleep(cpu: usize) {",
     "pub(crate) fn idle_mark_awake(cpu: usize) {",
     "pub(crate) fn idle_poll_for_work(cpu: usize, has_work: impl Fn() -> bool) -> bool {",
+    "static DEFERRED_RESCHED:",
+    "fn resched_ipi_deferred(me: usize) -> bool {",
+    "pub fn send_deferred_resched_ipis() {",
+    "pub(super) fn request_resched_queued_x86(cpu: usize) {",
     "fn deliver_resched_ipi_x86(target: usize, elidable: bool) {",
+    "fn send_reschedule_vector_x86(cpu: usize) {",
     "fn resched_elided_x86(target: usize) -> bool {",
     "pub(super) fn note_cpu_left_idle(cpu: usize) {",
     "pub fn is_cpu_idle(cpu_id: usize) -> bool {",
@@ -117,6 +132,10 @@ MUTANTS = [
      "    if was && !idle {",
      "    if false && was && !idle {",
      "an_inbox_wake_survives_the_cpu_leaving_idle"),
+    ("the sender decides while it holds the lock that the thread was queued under",
+     "    if me < MAX_CPUS && resched_ipi_deferred(me) {",
+     "    if false && me < MAX_CPUS && resched_ipi_deferred(me) {",
+     "a_wake_asked_for_under_a_lock_is_never_lost"),
     ("the sender elides a request that is not elidable",
      "    if elidable && resched_elided_x86(target) {",
      "    if (elidable || true) && resched_elided_x86(target) {",
@@ -147,17 +166,12 @@ def extract():
     text = (strip_cfg(text).replace("pub(super) fn", "fn")
             .replace("rq::idle_published(", "is_cpu_idle(")
             .replace("core::sync::atomic::fence(", "model_fence(")
-            .replace("rq::CPU_QUEUE_LEN[target].load(Ordering::Relaxed) != 0", "QUEUED[target].load(Ordering::Relaxed)"))
+            .replace("rq::CPU_QUEUE_LEN[target].load(Ordering::Relaxed) != 0", "PUBLISHED[target].load(Ordering::Relaxed)"))
     return text
 
 
 def harness():
-    text = arm64_test().HARNESS
-    for old, new, count in HARNESS_EDITS:
-        if text.count(old) != count:
-            raise SystemExit(f"harness anchor {old.strip()!r} found {text.count(old)} times, expected {count}")
-        text = text.replace(old, new)
-    return text + X86_MOCKS
+    return arm64_test().HARNESS + X86
 
 
 def body(source, head):

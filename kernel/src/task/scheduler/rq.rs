@@ -209,6 +209,12 @@ pub(super) fn owner(tid: u64) -> Option<usize> {
 /// threads it has to run (its queue, plus the thread it runs unless that is
 /// its idle thread), whether it runs its idle thread, and the tick it last
 /// entered the scheduler at. Placement reads them without locks.
+///
+/// A reader can find the values from before a thread that the lock's holder,
+/// this CPU included, has just queued. Placement then chooses less well, and a
+/// CPU that looks for work finds none, which costs no wake: the CPU with the
+/// thread is asked to run it. Whoever decides not to ask, because the queue is
+/// empty, must have released the lock first (`work_waits_on`).
 pub(super) static CPU_LOAD: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
 pub(super) static CPU_IDLE: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 pub(super) static CPU_LAST_SCHEDULE: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
