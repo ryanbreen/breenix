@@ -46,12 +46,28 @@ Added December 2, 2026 (ruling DEV-178(1), PR #3468).
 Users of the register: libc's malloc thread caches
 ([libc ABI notes](libc-abi.md)).
 
+## What /proc/pressure counts
+
+The files `cpu`, `io`, and `memory` have the form that the
+[documentation of PSI](https://docs.kernel.org/accounting/psi.html) gives. Each time is measured from the event that
+begins it to the one that ends it, for the whole system, and not sampled (`kernel/src/task/scheduler/pressure.rs`).
+
+- **cpu.** `some` is the time in which a run queue held a thread. `full` is 0, as documented.
+- **io.** `some` is the time in which a thread of a program waited for a disk's request that no signal ends: the
+  threads that `procs_blocked` in /proc/stat counts.
+- **memory.** `some` is the time in which a thread of a program looked for pages to free, waited for them, or read a
+  page back from swap. A page of a file that is read again soon after it was dropped counts for io alone.
+- **full**, for io and memory, is the part of `some` in which no processor had another thread to run. A thread of the
+  kernel, such as the one that writes pages to swap, counts as one that runs.
+
 ## What Breenix does not have
 
 Each of these answers as a Linux without that option does.
 
 - **SCHED_DEADLINE.** sched_setattr(2) and sched_get_priority_max(2) refuse the policy with EINVAL.
 - **Project numbers.** Every file is in project 0, and FS_IOC_FSSETXATTR fails with ENOTTY.
+- **Triggers of /proc/pressure.** The files are read-only (mode 444), so a program cannot write a threshold to one
+  and wait for it with poll(2).
 - **Huge pages.** The pool is empty ([sysfs](../fs/sysfs.md#huge-pages-k70)), so nothing shows a count for each NUMA
   node either.
 - **The attribute A (FS_NOATIME_FL).** BreenFS stores the attributes i, a, and d, and refuses others with EOPNOTSUPP.

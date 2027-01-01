@@ -4,7 +4,7 @@ use super::constants::*;
 use crate::memory::slab::{SlabBox, SIGNAL_HANDLERS_SLAB};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 /// Alternate signal stack configuration (matches Linux stack_t)
 ///
@@ -352,6 +352,10 @@ pub struct ThreadUsage {
     pub blocked_out: AtomicBool,
     /// Whether the thread is a load, and was at the load samples just past (`usage::set_active`).
     pub load: AtomicU64,
+    /// What keeps the thread from getting further, by the bits of `scheduler::pressure::Resource`.
+    pub stall: AtomicU8,
+    /// How often, and for how many ticks of the counter, by `scheduler::pressure::Delay`.
+    pub delays: [[AtomicU64; 2]; 3],
 }
 impl ThreadUsage {
     #[inline]

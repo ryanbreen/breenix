@@ -3959,6 +3959,8 @@ fn handle_procfs_getdents64(
         &["cache"]
     } else if dir_path == "/proc/xhci" {
         &crate::fs::procfs::XHCI_DIR_ENTRIES
+    } else if dir_path == "/proc/pressure" {
+        &crate::fs::procfs::PRESSURE_DIR_ENTRIES
     } else if dir_path == "/proc/driver" {
         &crate::fs::procfs::DRIVER_DIR_ENTRIES
     } else if dir_path == "/proc/breenix" {

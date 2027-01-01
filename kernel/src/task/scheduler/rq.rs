@@ -393,14 +393,23 @@ impl Held {
         let current = state.current_thread.map_or(0, |tid| tid + 1);
         CPU_LOAD[cpu].store(len + busy as u32, Ordering::Relaxed);
         CPU_QUEUE_LEN[cpu].store(len, Ordering::Relaxed);
+        let was_idle = CPU_IDLE[cpu].load(Ordering::Relaxed);
         publish_idle(cpu, idle);
         CPU_LAST_SCHEDULE[cpu].store(last, Ordering::Relaxed);
         CURRENT[cpu].store(current, Ordering::Release);
         let bit = 1u64 << cpu;
-        if len != 0 {
-            super::QUEUED_CPUS.fetch_or(bit, Ordering::Release);
+        let (was, is) = if len != 0 {
+            let was = super::QUEUED_CPUS.fetch_or(bit, Ordering::Release);
+            (was, was | bit)
         } else {
-            super::QUEUED_CPUS.fetch_and(!bit, Ordering::Release);
+            let was = super::QUEUED_CPUS.fetch_and(!bit, Ordering::Release);
+            (was, was & !bit)
+        };
+        super::pressure::queued(was, is);
+        if super::pressure::watched() {
+            let runs = self.state().pending_next.or(self.state().current_thread);
+            let stall = runs.and_then(|tid| self.thread(tid)).map_or(0, |thread| thread.signals.usage.stall.load(Ordering::Relaxed));
+            super::pressure::runs(cpu, stall, was_idle != idle || was != is);
         }
         publish_next_check(cpu, self.heap().peek().map_or(u64::MAX, |entry| entry.0 .0));
     }
@@ -697,7 +706,7 @@ fn stack_home(source: &Held, tid: u64) -> Option<usize> {
     crate::arch_impl::aarch64::constants::percpu_stack_slot_of(source.thread_ref(tid)?.context.sp)
 }
 
-fn online() -> usize {
+pub(super) fn online() -> usize {
     super::online_cpus().clamp(1, MAX_CPUS)
 }
 

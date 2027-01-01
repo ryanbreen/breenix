@@ -369,6 +369,7 @@ mod deadline_heap;
 use deadline_heap::DeadlineHeap;
 mod placement;
 mod retired;
+pub(crate) mod pressure;
 mod rq;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod tickless;
@@ -517,7 +518,7 @@ impl Drop for SchedulerGuard {
                 .enumerate()
                 .filter(|(_, queue)| !queue.is_empty())
                 .fold(0u64, |mask, (cpu, _)| mask | 1 << cpu);
-            QUEUED_CPUS.store(queued, Ordering::Release);
+            pressure::queued(QUEUED_CPUS.swap(queued, Ordering::AcqRel), queued);
             rq::refresh(scheduler);
         }
         rq::unlock_all();
@@ -660,7 +661,7 @@ fn publish_queued_cpus(scheduler: &Scheduler) {
         .filter(|(_, queue)| !queue.is_empty())
         .fold(0u64, |mask, (cpu, _)| mask | 1 << cpu);
     if QUEUED_CPUS.load(Ordering::Relaxed) != queued {
-        QUEUED_CPUS.store(queued, Ordering::Release);
+        pressure::queued(QUEUED_CPUS.swap(queued, Ordering::AcqRel), queued);
     }
 }
 

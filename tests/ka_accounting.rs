@@ -187,6 +187,36 @@ fn a_reading_during_a_switch_gives_the_old_mode_none_of_the_new_ones_time() {
     assert_eq!(during, after);
 }
 
+/// The documentation of PSI: three averages in percent, and the whole time in microseconds.
+#[test]
+fn a_pressure_is_the_share_of_the_time() {
+    let mut trend = Trend::new();
+    let second = 1_000_000_000;
+    let (mut now, mut total, mut exact) = (0, 0, [0f64; 3]);
+    let mut last = Pressure::default();
+    // A step of 5 seconds with nothing, some of 1 to 7 seconds with a share, and a day without a look.
+    for (passed, came) in [(5 * second, 0), (second, second), (7 * second, 3 * second), (1_234_567_890, 7_654_321), (2 * second, 2 * second)] {
+        (now, total) = (now + passed, total + came);
+        last = trend.fold(now, total);
+        for (old, seconds) in exact.iter_mut().zip([10., 60., 300.]) {
+            let keep = (-(passed as f64) / 1e9 / seconds).exp();
+            *old = *old * keep + came as f64 / passed as f64 * (1. - keep);
+        }
+        for (got, exact) in last.shares.iter().zip(exact) {
+            assert!((*got as f64 / SHARE as f64 - exact).abs() < 1e-6);
+        }
+    }
+    let soon = trend.fold(now + 1, total + 1);
+    assert_eq!((soon.shares, soon.total), (last.shares, total + 1));
+    let mut text = String::new();
+    last.line(&mut text, "some").unwrap();
+    let [a, b, c] = exact.map(|share| share * 100.);
+    assert_eq!(text, format!("some avg10={a:.2} avg60={b:.2} avg300={c:.2} total={}\n", total / 1000));
+    assert_eq!(trend.fold(now + 86_400 * second, total).shares, [0; 3]);
+    let day = 86_400 * second;
+    assert_eq!(trend.fold(now + 2 * day, total + day).shares, [SHARE; 3]);
+}
+
 #[test]
 fn a_clock_that_was_a_tick_ahead_is_not_counted_twice() {
     let mut report = CpuReport::new();

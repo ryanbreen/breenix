@@ -159,6 +159,74 @@ pub fn load_line(
     }
     writeln!(out, "{running}/{total} {last}")
 }
+/// One line of a file in /proc/pressure: the share of the last 10, 60, and 300 seconds, each in
+/// 1 / `SHARE`, and the whole time in nanoseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pressure {
+    pub shares: [u64; 3],
+    pub total: u64,
+}
+pub const SHARE: u64 = 1 << 32;
+impl Pressure {
+    /// https://docs.kernel.org/accounting/psi.html
+    pub fn line(&self, out: &mut impl Write, name: &str) -> fmt::Result {
+        write!(out, "{name}")?;
+        for (share, seconds) in self.shares.iter().zip(PRESSURE_SECONDS) {
+            let hundredths = (share * 10_000 + SHARE / 2) / SHARE;
+            write!(out, " avg{seconds}={}.{:02}", hundredths / 100, hundredths % 100)?;
+        }
+        writeln!(out, " total={}", self.total / 1000)
+    }
+}
+const PRESSURE_SECONDS: [u64; 3] = [10, 60, 300];
+
+/// How the shares of a `Pressure` develop.
+pub struct Trend {
+    at: u64,
+    last: Pressure,
+}
+impl Trend {
+    pub const fn new() -> Self {
+        Self { at: 0, last: Pressure { shares: [0; 3], total: 0 } }
+    }
+    /// The whole time is `total` at monotonic nanosecond `now`. Each share is an average in which
+    /// what is older counts for less, by e for each 10, 60, or 300 seconds. What came since the last
+    /// step counts as if spread evenly over it, so a step is a second or longer.
+    pub fn fold(&mut self, now: u64, total: u64) -> Pressure {
+        let passed = now.saturating_sub(self.at);
+        if passed < 1_000_000_000 {
+            return Pressure { total, ..self.last };
+        }
+        let came = total.saturating_sub(self.last.total).min(passed);
+        let share = u128::from(came) * u128::from(SHARE) / u128::from(passed);
+        for (old, seconds) in self.last.shares.iter_mut().zip(PRESSURE_SECONDS) {
+            let keep = u128::from(faded(passed, seconds * 1_000_000_000));
+            let one = u128::from(SHARE);
+            *old = ((u128::from(*old) * keep + share * (one - keep) + one / 2) / one) as u64;
+        }
+        (self.at, self.last.total) = (now, total);
+        self.last
+    }
+}
+/// exp(-`passed` / `span`), in 1 / `SHARE`.
+fn faded(passed: u64, span: u64) -> u64 {
+    const ONE: u128 = 1 << 60;
+    let x = u128::from(passed) * ONE / u128::from(span);
+    if x >= 32 * ONE {
+        return 0;
+    }
+    // Five terms of the series are exact enough for 1/1024 of it, and ten squares give it back.
+    let y = x >> 10;
+    let times = |a: u128, b: u128| a * b / ONE;
+    let mut e = ONE;
+    for n in (1..=4).rev() {
+        e = ONE - times(y, e) / n;
+    }
+    for _ in 0..10 {
+        e = times(e, e);
+    }
+    (e >> 28) as u64
+}
 // proc_stat(5), USER_HZ = 100 as in times(2).
 const TICK_NS: u64 = 10_000_000;
 /// The columns of a processor in /proc/stat that are measured, in ticks:

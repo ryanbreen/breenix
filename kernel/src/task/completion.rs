@@ -55,6 +55,7 @@
 //! MY_COMP.complete(TOKEN);
 //! ```
 
+use super::scheduler::pressure::{Delay, Stall};
 use super::thread::ThreadState;
 use core::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
 
@@ -341,6 +342,9 @@ impl Completion {
         } else {
             None
         };
+
+        // A disk's request, and all that procfs calls blocked (proc_stat(5)).
+        let _stall = (wait_mode == WaitMode::Uninterruptible).then(|| Stall::new(Delay::Disk));
 
         // Release the baseline so the scheduler can switch us out: the
         // syscall brake, a `park::Braked` level, or none for a kernel thread

@@ -13,6 +13,7 @@ pub(crate) use super::frame_meta::{LeafMappingClass, ReturnOutcome};
 use super::kmem_core::{AllocError, Ctx};
 use super::page_cache_cpu::{self, CacheSlots, PageCache};
 use super::zone::{self, Want, Zone, ZoneLocks, DMA32, NORMAL, ZONES};
+use crate::task::scheduler::pressure::{Delay, Stall};
 #[cfg(target_arch = "x86_64")]
 use bootloader_api::info::{MemoryRegionKind, MemoryRegions};
 use core::panic::Location;
@@ -438,10 +439,12 @@ impl page_cache_cpu::WaitingReclaim for ZoneReclaim {
     }
 
     fn walk_pages(&self, ask: usize) -> usize {
+        let _stall = Stall::new(Delay::Reclaim);
         super::file_map::reclaim_for_allocation(ask, self.limit)
     }
 
     fn walk_blocks(&self, ask: usize) -> usize {
+        let _stall = Stall::new(Delay::Reclaim);
         crate::block::cache_kernel::reclaim_for_allocation(ask, self.limit)
     }
 

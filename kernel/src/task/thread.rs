@@ -2512,6 +2512,7 @@ impl Thread {
     /// Mark thread as terminated
     pub fn set_terminated(&mut self) {
         self.set_load(false);
+        super::scheduler::pressure::ended(&self.signals.usage);
         self.set_copy_terminated();
     }
 
@@ -2706,7 +2707,7 @@ pub(crate) fn arm_current_thread_ptr() -> *const Thread {
     Aarch64PerCpu::current_thread_ptr().cast()
 }
 
-fn current_cpu_thread() -> Option<&'static Thread> {
+pub(crate) fn current_cpu_thread() -> Option<&'static Thread> {
     #[cfg(target_arch = "x86_64")]
     let thread = crate::per_cpu::current_thread();
     #[cfg(target_arch = "aarch64")]
