@@ -54,6 +54,7 @@ mod nd_timer;
 pub mod neighbors;
 mod ndisc;
 pub mod netdevice;
+pub mod diag;
 pub mod netlink;
 pub mod notices;
 mod own6;

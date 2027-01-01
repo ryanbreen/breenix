@@ -102,3 +102,24 @@ fn the_counters_tell_an_unanswered_handshake_from_the_rest() {
     tcp::tcp_close_connection(&flow, true, false).unwrap();
     harness::take_sent(44_005);
 }
+
+/// SOCK_DESTROY of sock_diag(7): the connection with these ends is found, its peer hears
+/// a reset, and its program ECONNABORTED. What had arrived can still be read.
+#[test]
+fn a_destroyed_connection_resets_its_peer() {
+    let _serial = harness::lock(29_000_000);
+    let mut flow = Flow::connect(44_020);
+    flow.send(10);
+    flow.write(20);
+    flow.sent();
+    let (local, peer) = ((flow.id.local_ip, flow.id.local_port), (flow.id.remote_ip, flow.id.remote_port));
+    let (row, _, info) = tcp::find(false, local, peer).unwrap();
+    assert_eq!((row.state, row.rx, row.tx, info.is_some()), (1, 10, 20, true));
+    assert!(tcp::find(true, local, peer).is_none(), "a socket of IPv4");
+    assert!(tcp::tcp_abort(&flow.id));
+    let sent = flow.sent();
+    assert_eq!((sent.len(), sent[0].flags & 4, sent[0].seq), (1, 4, flow.at(0).wrapping_add(20)), "{sent:?}");
+    assert_eq!(tcp::tcp_take_error(&flow.id), Some(103));
+    assert_eq!(flow.read(100), 10);
+    assert_eq!(pass(&flow, 2_000), []);
+}

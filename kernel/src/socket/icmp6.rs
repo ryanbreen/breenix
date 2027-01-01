@@ -12,7 +12,7 @@
 //!
 //! Lock order: `icmp.rs`'s, with a registry of its own.
 
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
 use super::addr::SockAddr;
@@ -30,10 +30,11 @@ use crate::net::inet6::{self, Sender};
 use crate::net::interface::Link;
 use crate::net::ip::Ip;
 use crate::net::ipv6::{self, Addr, Ipv6Packet, ICMPV6, LOOPBACK, UNSPECIFIED};
+use crate::net::socket_rows::Inet;
 use crate::process::privilege::{require, Operation};
 use crate::sync::IrqSpinLock;
 use crate::syscall::errno::{
-    EAFNOSUPPORT, EDESTADDRREQ, EINVAL, EMSGSIZE, ENOBUFS, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPIPE,
+    EAFNOSUPPORT, ECONNABORTED, EDESTADDRREQ, EINVAL, EMSGSIZE, ENOBUFS, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPIPE,
 };
 
 const AF_INET6: u16 = 10;
@@ -119,6 +120,13 @@ impl State {
             message.len() >= usize::from(at) + 2 && ipv6::checksum(&ip.src, &ip.dst, next, message) == 0
         })
     }
+}
+
+/// The raw sockets, or ENOMEM without memory for the list.
+pub fn raw_sockets() -> Result<Vec<Weak<Socket>>, i32> {
+    let mut sockets = Vec::new();
+    ICMP6_SOCKETS.copy_raw(&mut sockets)?;
+    Ok(sockets)
 }
 
 pub struct Icmp6Sock {
@@ -240,6 +248,27 @@ fn parts(addr: &SockAddr) -> Result<(Addr, u16, u32), i32> {
 impl Icmp6Sock {
     fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
         f(&mut self.state.lock())
+    }
+
+    /// What a raw socket's row in /proc/net/raw6 and sock_diag(7) says: its ends,
+    /// with its protocol for a port, and the bytes received. The second part is how
+    /// many packets found no room.
+    pub(crate) fn row(&self, sk: &Socket) -> (Inet, u32) {
+        self.with_state(|s| {
+            let peer = s.peer.map(|(addr, port)| (addr.into(), port));
+            let row = Inet::udp((s.local_ip().into(), sk.protocol), peer, 0, s.rx.bytes());
+            (row, s.rx.drops())
+        })
+    }
+
+    /// Forget the peer, and have the next call fail (SOCK_DESTROY of sock_diag(7)).
+    pub(crate) fn abort(&self, sk: &Socket) {
+        self.with_state(|s| {
+            s.peer = None;
+            s.source = UNSPECIFIED;
+        });
+        sk.common.set_error(ECONNABORTED);
+        sk.common.notify();
     }
 
     /// The state for a deferred release, leaving this one empty.

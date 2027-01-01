@@ -143,6 +143,10 @@ pub mod object {
                 changed: Condvar::new(),
             }
         }
+        /// A number of its own, as the kernel gives one.
+        pub fn ino(&self) -> u64 {
+            self as *const Self as u64 >> 3 & 0xffff_ffff
+        }
         pub fn shut_rd(&self) -> bool {
             self.shut.load(Ordering::Acquire) & 1 != 0
         }

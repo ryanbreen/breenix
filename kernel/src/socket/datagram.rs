@@ -334,13 +334,15 @@ pub struct PacketQueue {
     /// How many of them are notices.
     paths: usize,
     bytes: usize,
+    /// How many packets found no room.
+    drops: u32,
 }
 
 impl PacketQueue {
     const OVERHEAD: usize = core::mem::size_of::<Packet>();
 
     pub const fn new() -> Self {
-        Self { items: VecDeque::new(), paths: 0, bytes: 0 }
+        Self { items: VecDeque::new(), paths: 0, bytes: 0, drops: 0 }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -349,6 +351,10 @@ impl PacketQueue {
 
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    pub fn drops(&self) -> u32 {
+        self.drops
     }
 
     pub fn clear(&mut self) {
@@ -394,6 +400,14 @@ impl PacketQueue {
         src: (Ip, u16),
         parts: &[&[u8]],
     ) -> Result<(), Refused> {
+        let result = self.admit(limit, arrival, src, parts);
+        if result.is_err() {
+            self.drops = self.drops.wrapping_add(1);
+        }
+        result
+    }
+
+    fn admit(&mut self, limit: usize, arrival: &Arrival, src: (Ip, u16), parts: &[&[u8]]) -> Result<(), Refused> {
         if self.bytes > limit {
             return Err(Refused::Full);
         }

@@ -15,6 +15,24 @@ pub mod addr;
 mod link_layer;
 pub mod net {
     pub(crate) use super::link_layer;
+    /// What sock_diag(7) tells of a socket; its message is checked with the others'.
+    pub mod diag {
+        #[derive(Debug, Default)]
+        pub struct UnixRow {
+            pub kind: u8,
+            pub state: u8,
+            pub ino: Option<u64>,
+            pub name: Vec<u8>,
+            pub place: Option<(u64, u64)>,
+            pub peer: Option<u64>,
+            pub waiting: Option<Vec<u32>>,
+            pub queues: (usize, usize),
+            pub held: (usize, usize),
+            pub buffers: (u32, u32),
+            pub shut: u8,
+            pub uid: u32,
+        }
+    }
 }
 mod namespace_support;
 #[path = "../../../kernel/src/socket/unix_msg.rs"]

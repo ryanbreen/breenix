@@ -69,6 +69,8 @@ struct Inner {
     /// The address and port bind() gave, which connect to AF_UNSPEC returns
     /// the socket to.
     bound: Option<(Bound, u16)>,
+    /// That port is one that was free, and no program named it.
+    chosen: bool,
     /// What the options said when the socket was bound, which its place in the
     /// port table was made with. They change only for what comes after.
     claim: Claim,
@@ -107,7 +109,7 @@ impl InterruptedConnect {
 
 impl Inner {
     fn new(state: TcpSockState) -> Self {
-        Inner { state, bound: None, claim: Claim::default(), interrupted: None, changes: 0, keys: None }
+        Inner { state, bound: None, chosen: false, claim: Claim::default(), interrupted: None, changes: 0, keys: None }
     }
 
     /// Give the socket its next state. An interrupted connect ends with the
@@ -262,14 +264,15 @@ impl TcpSock {
         }
         addr6::check_bind(sk, name)?;
         let at = binding(sk, name.addr);
-        let port = if port == 0 {
+        let chosen = port == 0;
+        let port = if chosen {
             tcp::tcp_bind_ephemeral(at, claim)?
         } else {
             tcp::tcp_bind_port(at, port, claim)?;
             port
         };
         inner.enter(TcpSockState::Bound { at, port });
-        inner.bound = Some((at, port));
+        (inner.bound, inner.chosen) = (Some((at, port)), chosen);
         inner.claim = claim;
         Ok(())
     }
@@ -482,6 +485,21 @@ impl TcpSock {
         }
         crate::net::drain_loopback_queue();
         Ok(received)
+    }
+
+    /// Whether the kernel chose its port.
+    pub(crate) fn has_chosen_port(&self) -> bool {
+        let inner = self.inner.lock();
+        inner.chosen || inner.bound.is_none()
+    }
+
+    /// Stop listening, for its program, which still has it (SOCK_DESTROY of sock_diag(7)).
+    /// It keeps its port, and the next call fails. A connection is `tcp_abort`'s.
+    pub(crate) fn abort_listening(&self, sk: &Socket) {
+        if matches!(self.state(), TcpSockState::Listening { .. }) && self.disconnect(sk).is_ok() {
+            sk.common.set_error(errno::ECONNABORTED);
+            sk.common.notify();
+        }
     }
 
     pub fn state(&self) -> TcpSockState {

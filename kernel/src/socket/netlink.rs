@@ -18,7 +18,7 @@
 use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use super::addr::SockAddr;
 use super::datagram::poll_bits;
@@ -71,7 +71,32 @@ struct State {
     bytes: usize,
     /// A list of the firewall's that follows `rx`.
     dump: Option<firewall::Dump>,
+    /// What lets `rx` hold more than the socket's buffer, until it is empty.
+    extra: Option<Extra>,
 }
+
+/// Room for a list of sockets, which has as many as there are, and which a buffer of a
+/// usual size would lose whole. A few lists at a time have it.
+struct Extra;
+
+impl Extra {
+    const LIMIT: usize = 8 << 20;
+    const AT_ONCE: usize = 4;
+
+    fn take() -> Option<Self> {
+        let more = |taken| (taken < Self::AT_ONCE).then_some(taken + 1);
+        EXTRA_TAKEN.fetch_update(Ordering::AcqRel, Ordering::Acquire, more).ok().map(|_| Self)
+    }
+}
+
+impl Drop for Extra {
+    fn drop(&mut self) {
+        EXTRA_TAKEN.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// How many `Extra` there are.
+static EXTRA_TAKEN: AtomicUsize = AtomicUsize::new(0);
 
 /// The open netlink sockets.
 static SOCKETS: IrqSpinLock<Vec<Weak<Socket>>> = IrqSpinLock::new(Vec::new());
@@ -79,7 +104,7 @@ static SOCKETS: IrqSpinLock<Vec<Weak<Socket>>> = IrqSpinLock::new(Vec::new());
 impl State {
     const fn new() -> Self {
         let options = Options { cap_ack: false, ext_ack: false };
-        Self { port: 0, options, quiet: false, groups: 0, rx: VecDeque::new(), bytes: 0, dump: None }
+        Self { port: 0, options, quiet: false, groups: 0, rx: VecDeque::new(), bytes: 0, dump: None, extra: None }
     }
 
     /// The socket's address, given one now if it has none.
@@ -340,7 +365,9 @@ impl ProtoOps for NetlinkSock {
             self.queued(sk, queued);
             return Ok(msg.data.len());
         }
-        let limit = sk.common.rcvbuf();
+        let room = sk.common.rcvbuf();
+        let extra = if sk.protocol == NETLINK_SOCK_DIAG { Extra::take() } else { None };
+        let limit = if extra.is_some() { room.max(Extra::LIMIT) } else { room };
         let answer = match sk.protocol {
             NETLINK_SOCK_DIAG => sock_diag::answer,
             NETLINK_GENERIC => genetlink::answer,
@@ -348,7 +375,12 @@ impl ProtoOps for NetlinkSock {
         };
         let queued = answer(msg.data, port, options, limit).and_then(|answers| {
             let bytes = answers.iter().map(Vec::len).sum();
-            self.queue(answers.into_iter(), bytes, 0, limit)
+            self.queue(answers.into_iter(), bytes, 0, limit)?;
+            if let Some(extra) = extra.filter(|_| bytes > room) {
+                // One that it has already is dropped outside the lock.
+                let _former = self.with_state(|s| if s.rx.is_empty() { Some(extra) } else { s.extra.replace(extra) });
+            }
+            Ok(())
         });
         self.queued(sk, queued);
         Ok(msg.data.len())
@@ -385,6 +417,9 @@ impl ProtoOps for NetlinkSock {
                 if msg.flags & MSG_PEEK == 0 {
                     s.rx.pop_front();
                     s.bytes -= len;
+                    if s.rx.is_empty() {
+                        s.extra = None;
+                    }
                 }
                 Some(Ok(if msg.flags & MSG_TRUNC != 0 { len } else { n }))
             })

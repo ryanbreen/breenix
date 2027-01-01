@@ -6,7 +6,7 @@ use crate::fs::{
     attrs::InodeAttrs,
     namei::{FinalPart, Target},
     permissions::Credentials,
-    vfs::{mount, names, NodeKind, VNode},
+    vfs::{device_number, mount, names, NodeKind, VNode},
 };
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::syscall::errno::*;
@@ -182,7 +182,8 @@ fn create_path(bytes: &[u8]) -> Result<Key, i32> {
     crate::syscall::fs::tell_created(&resolved, false);
     Ok(Key::Path(node))
 }
-pub fn bind_name(name: &UnixName, socket: Weak<Socket>) -> Result<(), i32> {
+/// Enter a name. Returns the device and the inode of a path, as stat(2) has them.
+pub fn bind_name(name: &UnixName, socket: Weak<Socket>) -> Result<Option<(u64, u64)>, i32> {
     // Allocate the registry entry before creating the on-disk node. Publishing
     // the entry in its bucket does not allocate.
     let mut binding = Box::try_new(Binding {
@@ -197,6 +198,10 @@ pub fn bind_name(name: &UnixName, socket: Weak<Socket>) -> Result<(), i32> {
         UnixName::Path(bytes) => create_path(bytes)?,
         UnixName::Unnamed => return Err(EINVAL),
     };
+    let place = match &binding.key {
+        Key::Path(node) => Some((device_number(node.mount, node.ino), node.ino)),
+        Key::Abstract { .. } => None,
+    };
     let bucket = binding.key.bucket();
     let mut head = UNIX_SOCKET_REGISTRY.buckets[bucket].lock();
     let mut cursor = head.as_deref();
@@ -208,7 +213,7 @@ pub fn bind_name(name: &UnixName, socket: Weak<Socket>) -> Result<(), i32> {
     }
     binding.next = head.take();
     *head = Some(binding);
-    Ok(())
+    Ok(place)
 }
 pub fn lookup(name: &UnixName) -> Result<Arc<Socket>, i32> {
     let key = match name {

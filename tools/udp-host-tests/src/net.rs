@@ -320,6 +320,8 @@ pub mod netlink;
 #[allow(dead_code)] // The text of the tables, whose rows netlink has too.
 #[path = "../../../kernel/src/net/socket_rows.rs"]
 pub mod socket_rows;
+#[path = "../../../kernel/src/net/diag.rs"]
+pub mod diag;
 #[path = "../../../kernel/src/net/own6.rs"]
 pub mod own6;
 #[path = "../../../kernel/src/net/router6.rs"]

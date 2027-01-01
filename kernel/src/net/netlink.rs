@@ -1,5 +1,5 @@
 //! netlink(7)'s messages, and what rtnetlink(7) has in them: links, addresses,
-//! routes, and neighbors, and sock_diag(7)'s list of sockets. The numbers and layouts are the published ABI, as the
+//! routes, and neighbors. The numbers and layouts are the published ABI, as the
 //! libc crate and the kernel's netlink specifications list them.
 //!
 //! This file reads and writes them and changes nothing; `rtnetlink.rs` carries
@@ -14,7 +14,6 @@ use super::ip::Ip;
 use super::ipv6;
 use super::link_layer::{ARPHRD_ETHER, ARPHRD_LOOPBACK, ARPHRD_NONE};
 use super::router6::BY_ROUTER;
-use super::socket_rows::Inet;
 use crate::syscall::errno::{EINVAL, ENOBUFS, EOPNOTSUPP};
 
 pub const AF_INET: u8 = 2;
@@ -49,10 +48,6 @@ pub const EXCLUSIVE: u16 = 0x200;
 pub const CREATE: u16 = 0x400;
 const CAPPED: u16 = 0x100;
 const ACK_TLVS: u16 = 0x200;
-
-/// The kind of sock_diag(7)'s requests and of their answers, on a socket of its
-/// own protocol: rtnetlink(7) has another meaning for the number.
-pub const SOCK_DIAG_BY_FAMILY: u16 = 20;
 
 /// `struct nlmsghdr`.
 const HEADER: usize = 16;
@@ -448,88 +443,6 @@ impl Answer {
     pub fn finish(mut self) -> Result<Vec<Vec<u8>>, i32> {
         self.close();
         if self.failed { Err(ENOBUFS) } else { Ok(self.ready) }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Sockets
-
-/// `struct inet_diag_req_v2`: a family, a protocol, the extensions wanted, the
-/// states wanted (a bit for each), and one socket's addresses.
-const DIAG_REQUEST: usize = 56;
-
-/// What a TCP socket tells of itself, and its congestion control (sock_diag(7)).
-const INET_DIAG_INFO: u16 = 2;
-const INET_DIAG_CONG: u16 = 4;
-/// Its name (`tcp/congestion.rs`).
-const CONGESTION: &[u8] = b"cubic";
-
-/// What sock_diag(7) is asked to list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DiagRequest {
-    pub family: u8,
-    pub protocol: u8,
-    /// The attributes wanted: number `n` for bit `n - 1`.
-    pub extensions: u8,
-    pub states: u32,
-}
-
-impl DiagRequest {
-    /// EOPNOTSUPP for one with a filter, which is an attribute after it.
-    pub fn parse(request: &Request) -> Result<Self, Refusal> {
-        let body = request.body();
-        // The family is there in each kind of request, and the rest in an IP
-        // one's.
-        let &[family, protocol, extensions, ..] = body else {
-            return Err(malformed("The message is cut short"));
-        };
-        if !matches!(family, AF_INET | AF_INET6) {
-            return Ok(Self { family, protocol: 0, extensions: 0, states: 0 });
-        }
-        let (fixed, attributes) = Attributes::after(body, DIAG_REQUEST)?;
-        attributes.only(&[], "The sockets are listed without a filter here")?;
-        Ok(Self { family, protocol, extensions, states: word(fixed, 4) })
-    }
-}
-
-impl Answer {
-    /// One TCP socket, `row`, as `struct inet_diag_msg`, which a user and an
-    /// inode own, with what `wanted` asks for of `info`.
-    pub fn socket(&mut self, request: &Request, wanted: &DiagRequest, row: &Inet, uid: u32, ino: u64, info: Option<&[u8]>) {
-        let family = wanted.family;
-        let retries = if row.timer == 4 { row.probes } else { row.retries };
-        let address = |(ip, _): (Ip, u16)| if family == AF_INET {
-            let mut bytes = [0; 16];
-            bytes[..4].copy_from_slice(&ip.v4_part());
-            bytes
-        } else {
-            ip.as_v6()
-        };
-        self.message(request, SOCK_DIAG_BY_FAMILY, 0, |m| {
-            m.put(&[family, row.state, row.timer, retries.min(255) as u8]);
-            m.put(&row.local.1.to_be_bytes());
-            m.put(&row.peer.1.to_be_bytes());
-            m.put(&address(row.local));
-            m.put(&address(row.peer));
-            // No interface, and the inode as the number that names the socket.
-            m.put(&[0; 4]);
-            m.put(&ino.to_ne_bytes());
-            // The table's clock has 100 ticks a second.
-            // sock_diag(7) has 32 bits for the inode, and 0 is none.
-            let inode = u32::try_from(ino).unwrap_or(0);
-            for number in [row.ticks.saturating_mul(10) as u32, row.rx as u32, row.tx as u32, uid, inode] {
-                m.put(&number.to_ne_bytes());
-            }
-            let asked = |kind: u16| wanted.extensions >> (kind - 1) & 1 != 0;
-            if let Some(info) = info {
-                if asked(INET_DIAG_INFO) {
-                    m.attribute(INET_DIAG_INFO, info);
-                }
-                if asked(INET_DIAG_CONG) {
-                    m.text(INET_DIAG_CONG, CONGESTION);
-                }
-            }
-        });
     }
 }
 

@@ -162,7 +162,7 @@ use crate::socket::opts::Keepalive;
 use crate::task::first_use::FirstUse;
 use crate::task::kthread::{service, KthreadHandle};
 use crate::syscall::errno::{
-    EADDRINUSE, EADDRNOTAVAIL, EAGAIN, ECONNREFUSED, ECONNRESET, EINVAL, ENOBUFS, ENOMEM, ENOTCONN,
+    EADDRINUSE, EADDRNOTAVAIL, EAGAIN, ECONNABORTED, ECONNREFUSED, ECONNRESET, EINVAL, ENOBUFS, ENOMEM, ENOTCONN,
     EPIPE, ETIMEDOUT,
 };
 
@@ -3633,6 +3633,14 @@ struct ListenSocket {
     owner: Option<Weak<Socket>>,
 }
 
+impl ListenSocket {
+    /// Its row in `rows`.
+    fn row(&self) -> Inet {
+        let (tx, rx) = (self.children.backlog.load(Ordering::Relaxed), self.children.waiting.len());
+        Inet { tx, rx, ..Inet::new((self.id.at.addr, self.id.port), LISTEN) }
+    }
+}
+
 fn tuple_key(id: &ConnectionId) -> flow::Flow {
     flow::flow((id.local_ip, id.local_port), (id.remote_ip, id.remote_port))
 }
@@ -4240,12 +4248,7 @@ fn rows_with<T>(
         for at in part.clone() {
             let listener = tables.listeners.get(at);
             if listener.v6_socket == v6 {
-                let at = (listener.id.at.addr, listener.id.port);
-                let children = &listener.children;
-                let row = Inet {
-                    tx: children.backlog.load(Ordering::Relaxed), rx: children.waiting.len(), ..Inet::new(at, LISTEN)
-                };
-                rows.push((listener.id.generation, (row, listener.owner.clone(), Some(of_listener(listener)))));
+                rows.push((listener.id.generation, (listener.row(), listener.owner.clone(), Some(of_listener(listener)))));
             }
         }
         part.start
@@ -4273,6 +4276,49 @@ fn rows_with<T>(
         part.start
     })?;
     Ok(listeners.into_iter().chain(connections).map(|(_, row)| row))
+}
+
+/// The listener or the connection of a socket of this family with these ends, in the
+/// same words as `rows_and_info`. A listener's peer has port 0.
+pub fn find(
+    v6: bool,
+    (local_ip, local_port): (Ip, u16),
+    (remote_ip, remote_port): (Ip, u16),
+) -> Option<(Inet, Option<Weak<Socket>>, Option<info::Info>)> {
+    with_tcp(|tables| {
+        if remote_port == 0 {
+            let mut listeners = tables.listeners.candidates(&listener_key(local_ip, local_port));
+            let (_, listener) = listeners.find(|(_, one)| {
+                one.v6_socket == v6 && (one.id.at.addr, one.id.port) == (local_ip, local_port)
+            })?;
+            return Some((listener.row(), listener.owner.clone(), Some(info::of_listener(listener))));
+        }
+        let (id, now) = (ConnectionId { local_ip, local_port, remote_ip, remote_port }, now_ms());
+        if let Some(conn) = tables.conns.get(&id) {
+            let (_, (row, owner)) = conn.row(v6, now)?;
+            return Some((row, owner, Some(conn.info())));
+        }
+        let waiting = tables.conns.waiting_position(&id).map(|at| tables.conns.waiting.table.get(at))?;
+        (waiting.v6_socket == v6).then(|| (row(&id, 6, 3, waiting.end_ms().saturating_sub(now)), None, None))
+    })
+}
+
+/// End the connection with these ends at once, as SOCK_DESTROY of sock_diag(7) asks: the
+/// peer hears a reset, and its program here ECONNABORTED. False when there is none.
+pub fn tcp_abort(id: &ConnectionId) -> bool {
+    let ended = with_connection_notify(id, |conn| {
+        if !matches!(conn.state, TcpState::SynSent | TcpState::TimeWait | TcpState::Closed) {
+            conn.send_reset();
+        }
+        conn.error = Some(ECONNABORTED);
+        conn.close_now();
+    });
+    let ended = ended.is_some() || with_tcp_connections(|connections| {
+        let at = connections.waiting_position(id);
+        at.map(|at| connections.end_wait_at(at)).is_some()
+    });
+    super::drain_loopback_queue();
+    ended
 }
 
 /// A connection's row without data, whose timer runs out in `left` milliseconds.
@@ -4303,8 +4349,9 @@ impl TcpConnection {
             Some(_) => 2,
         };
         let row = row(&self.id, state, timer, deadline.unwrap_or(0).saturating_sub(now));
+        let shut = u8::from(self.recv_shutdown || self.peer_fin) | u8::from(self.send_shutdown) << 1;
         let row = Inet {
-            tx: self.tx_buffer.len(), rx: self.rx_len(), retries: self.retries, probes: self.probes, ..row
+            tx: self.tx_buffer.len(), rx: self.rx_len(), retries: self.retries, probes: self.probes, shut, ..row
         };
         Some((self.incarnation, (row, self.owner.clone())))
     }
