@@ -9069,12 +9069,14 @@
    "file": "kernel/src/fs/ext2/edit_xattr.rs",
    "owner": "E1-15",
    "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "rollback": "before any disk change",
    "functions": [
     "Edit::others",
     "Ext2Fs::change_attribute",
     "Ext2Fs::write_attributes"
-   ]
+   ],
+   "status": "converted",
+   "reason": "The list of attributes reserves each entry before its push, and the buffer and the list of writes reserve all that they can hold."
   }
  ]
 }
