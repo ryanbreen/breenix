@@ -274,7 +274,7 @@ STUB_FAILED_LINE = 'metal-stub: FAILED'
 MANAGER_STARTED = 'breenix-manager: started: '
 MANAGER_ANSWER = re.compile(r'breenix-manager: lab answered: (.*)')
 MANAGER_PERSISTENT_COUNTDOWN = re.compile(r'breenix-manager: menu: Starting (?:Breenix|the previous kernel|the ext2 rescue) in [0-9]+ s;')
-MANAGER_PERSISTENT_START = re.compile(r'breenix-manager: (?:installed configuration unavailable;|booting (?:current|previous|rescue) )')
+MANAGER_PERSISTENT_START = re.compile(r'breenix-manager: (?:installed configuration unavailable;|booting (?:current|previous|rescue) |live flash: trial )')
 MANAGER_PROBE_DONE = 'breenix-manager: probe complete'
 MANAGER_PANIC = 'breenix-manager: panic: '
 NO_BOOTABLE = 'no bootable device'
@@ -2814,9 +2814,8 @@ class Driver:
         deadline after that, a check boot its mode deadline."""
         active = metal_live_flash.pending_pair(m, self.id) if session(self.args) else None
         if active:
-            # The deploy host owns the trial deadline and asks this lease to
-            # reset it. Keep the driver around until that decision, bounded by
-            # the attempt's age. The lease ceiling below still applies.
+            # The deploy host says what came of it. Keep the driver around until
+            # then, bounded by the attempt's age. The lease ceiling below still applies.
             if self.lease_ceiling is None or m.now() < self.lease_ceiling:
                 return
         if self.requested_reset_at is not None and m.now() - self.requested_reset_at > 600:
@@ -3039,8 +3038,6 @@ class Driver:
             self.checkpoint()
             self.check_power_cut_deadline()
             self.pump_serial()
-            if persistent(self.args) and session(self.args):
-                self.paired_reset()
             self.pump_http()
             self.pump_bmc()
             if m.now() - last_console_check >= 1:
@@ -3055,32 +3052,6 @@ class Driver:
                 self.phase_name = 'download'
             self.check_deadlines()
             time.sleep(0.25)
-
-    def paired_reset(self):
-        path = self.dir / 'paired-reset.json'
-        request = m.read_json(path)
-        if not request:
-            return
-        path.unlink()
-        token = request.get('token', '')
-        if (not metal_live_flash.TOKEN.fullmatch(token)
-                or not metal_live_flash.pending_pair(m, self.id, token)
-                or not 0 <= m.now() - request.get('requestedAt', 0) <= 120):
-            return
-        self.event('paired-reset-requested', token=token)
-        if not self.power_off(hung=True):
-            raise Finish(m.EXIT_INCOMPLETE, 'paired rollback could not power off the persistent lease')
-        self.kernel_started = None
-        self.manager_started = None
-        self.shutdown_action = None
-        self.fatal_at = None
-        self.power_seen_on = False
-        self.clean_mounts.clear()
-        self.seen.difference_update(('bootloader', 'manager-slot', 'live-flash-trial', 'live-flash-reset'))
-        with self.bmc_lock:
-            self.bmc_events = []
-        self.power_on()
-        self.requested_reset_at = m.now()
 
     def check_power_cut_deadline(self):
         if self.power_cut is not None and (seconds := self.power_cut['afterSeconds']) is not None:
@@ -3641,9 +3612,6 @@ def main():
                        help='a test payload served with this type instead of its form\'s own')
         p.add_argument('--serve-as', choices=('boot.iso', 'boot.efi'),
                        help='answer the fixed URI with a redirect to this name beside it, and serve the file there')
-    p = sub.add_parser('paired-reset')
-    p.add_argument('id')
-    p.add_argument('token')
     p = sub.add_parser('stop')
     p.add_argument('id')
     p = sub.add_parser('inputs-ready')
@@ -3772,13 +3740,6 @@ def main():
         if not args.id or not re.fullmatch(r'\d{8}T\d{6}Z-metal', args.id):
             parser.error('run needs --id in the form YYYYMMDDTHHMMSSZ-metal')
         return Driver(args).run()
-    if args.command == 'paired-reset':
-        try:
-            metal_live_flash.request_reset(m, args.id, args.token)
-            return 0
-        except (OSError, ValueError) as error:
-            print(str(error), file=sys.stderr)
-            return 1
     if args.command == 'stop':
         directory = m.boot_dir(args.id)
         if not directory.is_dir() or (directory / 'ended').exists():

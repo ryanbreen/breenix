@@ -1,9 +1,9 @@
 //! metal-boot-manager: the Breenix boot manager on the R240's EFI system partition (docs/metal/README.md, "Boot
 //! manager and persistent install").
 //!
-//! It starts first in the firmware's boot order, asks the lab (the boot host) whether a test boot is pending, and
-//! either starts the network test path through the firmware's HTTP boot option or boots a kernel slot of the
-//! persistent install. Its menu is drawn on the screen and written to COM1: Breenix (the current slot), Breenix
+//! It starts first in the firmware's boot order and starts the kernel that was flashed last. Before that it asks the
+//! lab (the boot host) whether it wants something else: a test boot over the network, or another slot of the
+//! persistent install. No answer stands in the way. Its menu is drawn on the screen and written to COM1: Breenix (the current slot), Breenix
 //! (previous kernel), Test loop (network) and Firmware setup, with arrow keys, Enter and a countdown to the default.
 //! Started over the network instead (probe mode), it draws the menu, asks the lab, reports what the firmware offers
 //! and halts without writing anything.
@@ -14,6 +14,7 @@
 
 mod clock;
 mod lab;
+mod link;
 mod live;
 mod options;
 mod screen;
@@ -24,12 +25,15 @@ use core::ptr::null_mut;
 
 use metal_efi::com1::{self, Vendor};
 use metal_efi::files::{self, Root};
+use metal_efi::answer::Start;
+use metal_efi::http::Access;
 use metal_efi::say;
 use metal_efi::slot_transaction::Records;
 use metal_efi::uefi::*;
 
 use clock::Clock;
 use lab::{Answer, Entry, SlotAction};
+use link::Link;
 use screen::{Line, Screen};
 use slots::{Config, Note, TestPath};
 
@@ -91,6 +95,12 @@ struct Manager<'a> {
     http_option: Option<u16>,
     test_path: TestPath,
     setup_offered: bool,
+    clock: Clock,
+    /// The port as a member of a switch's group, for as long as the manager uses the port.
+    link: Option<Link>,
+    grouped: bool,
+    /// What DHCP gave the port.
+    access: Option<Access>,
 }
 
 fn line(arguments: core::fmt::Arguments) -> Line {
@@ -115,7 +125,10 @@ impl<'a> Manager<'a> {
     fn available(&self, item: Item) -> bool {
         match item {
             Item::Slot(entry) => self.note(entry).present,
-            Item::TestLoop => self.port_len > 0 && (self.test_path == TestPath::LoadFile || self.http_option.is_some()),
+            Item::TestLoop => {
+                self.port_len > 0
+                    && (self.grouped || self.test_path == TestPath::LoadFile || self.http_option.is_some())
+            }
             Item::FirmwareSetup => true,
         }
     }
@@ -222,6 +235,33 @@ impl<'a> Manager<'a> {
         result
     }
 
+    /// Speak LACP on the network port, and wait until it is in a group or a plain port.
+    unsafe fn join(&mut self) {
+        let started = self.clock.ms();
+        let port = match lab::port_handle(self.boot, &self.port[..self.port_len], &MANAGED_NETWORK_SERVICE_BINDING) {
+            Ok(port) => port,
+            Err(status) => {
+                say!("lacp: the network port takes no frames of ours ({:#x})", status);
+                return;
+            }
+        };
+        match Link::open(self.boot, port, &self.clock) {
+            Ok(link) => {
+                self.grouped = link.settle(self.boot, &self.clock);
+                self.link = Some(link);
+                let what = if self.grouped { "in a group" } else { "a plain port" };
+                say!("lacp: {} after {} ms", what, self.clock.ms() - started);
+            }
+            Err(status) => say!("lacp: the network port takes no frames of ours ({:#x})", status),
+        }
+    }
+
+    unsafe fn leave(&mut self) {
+        if let Some(link) = self.link.take() {
+            link.close(self.boot);
+        }
+    }
+
     fn select(&mut self, item: Item) {
         self.selected = self.items().iter().position(|&each| each == item).unwrap_or(0);
     }
@@ -234,6 +274,9 @@ impl<'a> Manager<'a> {
         }
         // A boot manager arms the five-minute watchdog before it starts a boot option (section 3.1.2).
         (self.boot.set_watchdog_timer)(300, 0, 0, core::ptr::null());
+        if item != Item::TestLoop {
+            self.leave();
+        }
         let status = match item {
             Item::Slot(entry) => {
                 // Read back the screen for console captures that began late.
@@ -248,8 +291,15 @@ impl<'a> Manager<'a> {
             }
             Item::TestLoop => {
                 say!("starting the test loop");
-                let port = self.port;
-                lab::start_test_loop(self.boot, self.runtime, self.image, &port[..self.port_len], self.http_option, self.test_path)
+                if self.link.is_none() {
+                    self.join();
+                }
+                let port = &self.port[..self.port_len];
+                if self.grouped {
+                    lab::fetch(self.boot, self.image, port, self.access, &self.clock)
+                } else {
+                    lab::start_test_loop(self.boot, self.runtime, self.image, port, self.http_option, self.test_path)
+                }
             }
             Item::FirmwareSetup => options::firmware_setup(self.boot, self.runtime),
         };
@@ -257,9 +307,24 @@ impl<'a> Manager<'a> {
         status
     }
 
+    /// Start the kernel that was flashed last: the staged one, if it was not started yet, or CURRENT after the
+    /// countdown.
+    unsafe fn newest(&mut self, countdown: u32) -> ! {
+        if self.current.present {
+            self.leave();
+            if let Some((root, records)) = self.esp.as_ref().zip(self.records.as_mut()) {
+                live::start(self.boot, self.runtime, self.image, root, records);
+            }
+        }
+        self.select(Item::Slot(Entry::Current));
+        self.show(false);
+        self.menu(countdown)
+    }
+
     /// The menu after the lab's answer: keys move the selection, Enter starts it, and a failed start comes back here
-    /// with its reason and no countdown.
-    unsafe fn menu(&mut self, mut countdown: u32) -> ! {
+    /// with its reason. What the countdown started and could not start gives way to CURRENT.
+    unsafe fn menu(&mut self, seconds: u32) -> ! {
+        let mut countdown = seconds;
         loop {
             let what = match ITEMS[self.selected] {
                 Item::Slot(Entry::Current) => "Starting Breenix",
@@ -269,6 +334,7 @@ impl<'a> Manager<'a> {
                 Item::FirmwareSetup => "Entering firmware setup",
             };
             let outcome = self.wait(countdown, what, "any key stops the countdown.");
+            let alone = outcome.is_none();
             countdown = 0;
             match outcome {
                 None => {}
@@ -295,6 +361,10 @@ impl<'a> Manager<'a> {
                 line(format_args!("Choose an entry.")),
             );
             say!("{} did not start ({:#x})", failed.row.as_str(), status);
+            if alone && ITEMS[self.selected] != Item::Slot(Entry::Current) {
+                self.select(Item::Slot(Entry::Current));
+                countdown = seconds;
+            }
             self.show(true);
         }
     }
@@ -328,7 +398,7 @@ unsafe fn run(image: Handle, system: *const SystemTable) -> Status {
             return slots::boot_legacy(boot, image, &store);
         }
         slots::collect(&store, &loaded);
-        live::reconcile(boot, image, root, &mut loaded);
+        live::settle(boot, image, root, &mut loaded);
         records = Some(loaded);
     }
     let mut config_text = [0u8; 2 * slots::PATH_MAX + slots::URL_MAX + 256];
@@ -371,6 +441,10 @@ unsafe fn run(image: Handle, system: *const SystemTable) -> Status {
         http_option: None,
         test_path: TestPath::BootNext,
         setup_offered: options::setup_offered(runtime),
+        clock,
+        link: None,
+        grouped: false,
+        access: None,
     };
     if let Some(config) = config.as_ref() {
         manager.port[..config.port_len].copy_from_slice(config.port());
@@ -415,7 +489,17 @@ unsafe fn run(image: Handle, system: *const SystemTable) -> Status {
     } else if url.is_empty() {
         Answer::None("no query URL is configured")
     } else {
-        lab::ask(boot, image, port, url, &clock, probe)
+        // What started this image over the network keeps the port in its group, if it is in one.
+        if !probe {
+            manager.join();
+        }
+        match lab::station(boot, image, port, &clock, probe) {
+            Ok(access) => {
+                manager.access = Some(access);
+                lab::ask(boot, port, url, access, &clock)
+            }
+            Err(why) => Answer::None(why),
+        }
     };
     let countdown = config.as_ref().map_or(5, |config| config.countdown);
     match answer {
@@ -441,19 +525,19 @@ unsafe fn run(image: Handle, system: *const SystemTable) -> Status {
             if entry == Entry::Rescue && !manager.rescue.present {
                 say!("ext2 rescue unavailable");
                 manager.set_status(line(format_args!("The ext2 rescue is unavailable.")), Line::new());
-                manager.menu(0);
+            } else {
+                manager.select(Item::Slot(entry));
+                manager.set_status(
+                    line(format_args!("No test boot is pending; session {} holds the machine.", id.as_str())),
+                    Line::new(),
+                );
             }
-            manager.select(Item::Slot(entry));
-            manager.set_status(
-                line(format_args!("No test boot is pending; session {} holds the machine.", id.as_str())),
-                Line::new(),
-            );
         }
         Answer::Busy(id) => {
             say!("lab answered: busy {}", id.as_str());
             manager.set_status(
                 line(format_args!("The lab holds this machine for boot {}, not yet started;", id.as_str())),
-                line(format_args!("the lab will power it off.")),
+                line(format_args!("the lab may power it off.")),
             );
         }
         Answer::None(why) => {
@@ -476,32 +560,24 @@ unsafe fn run(image: Handle, system: *const SystemTable) -> Status {
         com1::halt()
     }
 
-    match answer {
-        Answer::Test(id) => {
+    match answer.start(manager.rescue.present) {
+        Start::TestLoop => {
             // A key does not cancel the lab's boot (it only ends the wait), so the countdown does not offer it.
             if manager.wait(TEST_COUNTDOWN, "Starting the test loop", "a key does not cancel it.").is_some() {
                 manager.set_status(
-                    line(format_args!("The lab's lease holds this machine for boot {};", id.as_str())),
+                    line(format_args!("The lab's lease holds this machine for this boot;")),
                     line(format_args!("the test boot goes ahead.")),
                 );
-                say!("a key was pressed; the lab's lease holds this machine for boot {}, so the test boot goes ahead", id.as_str());
+                say!("a key was pressed; the lab's lease holds this machine, so the test boot goes ahead");
                 manager.show(false);
             }
             manager.select(Item::TestLoop);
             let status = manager.start();
-            manager.set_status(
-                line(format_args!("The test loop did not start ({:#x}).", status)),
-                line(format_args!("Choose an entry.")),
-            );
+            manager.set_status(line(format_args!("The test loop did not start ({:#x}).", status)), Line::new());
             say!("the test loop did not start ({:#x})", status);
-            manager.show(true);
-            manager.menu(0)
         }
-        Answer::Persistent(_, entry, action) => {
+        Start::Slot(_, action) => {
             let applied = (|| {
-                if action == SlotAction::None {
-                    return Ok(());
-                }
                 let root = manager.esp.as_ref().ok_or(NOT_FOUND)?;
                 let records = manager.records.as_mut().ok_or(NOT_FOUND)?;
                 let store = slots::open(boot, image, root)?;
@@ -515,27 +591,20 @@ unsafe fn run(image: Handle, system: *const SystemTable) -> Status {
                 manager.current = slots::record_note(record.current);
                 manager.previous = slots::record_note(record.previous);
             }
-            if let Err(status) = applied {
-                say!("the slot action failed ({:#x})", status);
-                manager.set_status(line(format_args!("The slot action failed ({:#x}).", status)), Line::new());
-                manager.show(true);
-                manager.menu(0)
-            }
-            if entry == Entry::Current && action == SlotAction::None && manager.current.present {
-                if let Some((root, records)) = manager.esp.as_ref().zip(manager.records.as_mut()) {
-                    live::start(boot, runtime, image, root, records);
+            match applied {
+                Ok(()) => {
+                    manager.show(false);
+                    manager.menu(countdown)
+                }
+                Err(status) => {
+                    say!("the slot action failed ({:#x})", status);
+                    manager.set_status(line(format_args!("The slot action failed ({:#x}).", status)), Line::new());
                 }
             }
-            manager.show(false);
-            manager.menu(countdown)
         }
-        Answer::Busy(_) => manager.menu(0),
-        Answer::None(_) => {
-            manager.select(Item::Slot(Entry::Current));
-            manager.show(false);
-            manager.menu(countdown)
-        }
+        Start::Newest => {}
     }
+    manager.newest(countdown)
 }
 
 /// In probe mode, the query URL is the boot URL this image was fetched from (the URI node of its device path) with

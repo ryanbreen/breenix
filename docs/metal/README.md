@@ -758,6 +758,11 @@ machine itself through the runtime variable service; the management controller i
 order. When the manager cannot be loaded, or returns, the firmware goes on to the HTTP boot option, so a broken
 manager leaves the test loop working.
 
+**The manager starts the kernel that was flashed last.** The lab can ask for something else, which is a test boot, the
+previous slot, or the rescue. Nothing else keeps that kernel from its start: not a network without an address, not a
+lab that is down or busy, and not a test boot that does not load. No older kernel is started by itself. The previous
+one stays in the menu, and a network recovery works as before.
+
 On start the manager:
 
 1. Writes `breenix-manager: started: firmware <vendor> revision <n>` to COM1 and reads `MANAGER.CFG` and the slot
@@ -770,10 +775,10 @@ On start the manager:
    option's number, the stub's `BootCurrent`). These are site values; the manager does not print them.
 2. Draws the menu on the firmware's graphics output, with the status line `Asking the lab whether a test boot is
    pending`, and writes the same rows to COM1 (`breenix-manager: menu: ...`).
-3. Asks the boot host (below): DHCP on that network port (the DHCPv4 protocol, section 29.2), then an HTTP `GET` of
+3. Joins its port to the switch's group ("A grouped port", below), and then asks the boot host: DHCP on that network port (the DHCPv4 protocol, section 29.2), then an HTTP `GET` of
    the query URL (the HTTP protocol, section 29.6). DHCP is bounded by three DISCOVER tries (2, 3 and 4 s) and two
    REQUEST tries (2 s each), and each HTTP exchange by 4 s, so a boot host that is down or does not answer costs at
-   most about 21 s, after which the manager counts down to the persistent install.
+   most about 21 s, after which the manager goes on to the persistent install.
 4. Acts on the answer and shows which answer it acted on, on the screen and on COM1
    (`breenix-manager: lab answered: ...`).
 
@@ -787,16 +792,16 @@ rescue image and both configured ext2 partition GUIDs are present.
 | The lab answered | The manager |
 |---|---|
 | `test <boot>` | Shows `Test boot requested by the lab (boot <boot>)` and starts the test loop after 3 seconds (`Starting the test loop in 3 s; a key does not cancel it.`). A key pressed meanwhile does not cancel it: the screen says `The lab's lease holds this machine for boot <boot>; the test boot goes ahead`. |
-| `persistent <boot> <current or previous> [commit or rollback]` | A persistent session holds the lease. It applies the slot action (below), then counts down to the named entry; a key stops the countdown and the operator chooses. |
-| `persistent <boot> rescue` | A bounded verification lease selects the read-only ext2 rescue without a slot action. The manager refuses it when the rescue is unavailable. |
-| `busy <boot>` | The lease is held by a boot that has not powered the machine on yet; the lab will power it off. The menu stays up without a countdown and says so. |
-| no answer (DHCP or HTTP failed, or a reply it cannot read) | Says `The lab did not answer (<why>)` and counts down to **Breenix**. |
+| `persistent <boot> <current or previous> [commit or rollback]` | A persistent session holds the lease. It applies the slot action (below), then counts down to the named entry; a key stops the countdown and the operator chooses. For `current` without an action it starts the newest kernel, as it does without an answer. When the action fails, it does so too. |
+| `persistent <boot> rescue` | A bounded verification lease selects the read-only ext2 rescue without a slot action. When the rescue is unavailable, the manager says so and starts the newest kernel. |
+| `busy <boot>` | The lease is held by a boot that has not powered the machine on yet; the lab may power it off. The manager says so and starts the newest kernel. |
+| no answer (DHCP or HTTP failed, or a reply it cannot read) | Says `The lab did not answer (<why>)` and starts the newest kernel: a staged one that was not taken yet at once ("Slot actions"), or else **Breenix** after the countdown. |
 
 Starting an entry:
 
 - **Breenix** and **Breenix (previous kernel)** read the slot's image into memory, attach it as a RAM disk the way
   the stub attaches its disk, let the firmware's partition and FAT drivers bind to it, and start
-  `\EFI\BOOT\BOOTX64.EFI` from it: `breenix-manager: booting current <commit>`. Just before, the manager reads
+  `\EFI\BOOT\BOOTX64.EFI` from it: `breenix-manager: booting current <commit>`. Just before, the manager leaves the switch's group and reads
   its screen back once more and reports it, so a console capture that began late still holds the menu.
 - **Test loop (network)** starts the firmware's HTTP boot (`breenix-manager: starting the test loop`). This
   firmware's boot options are vendor device paths without a URI node, so the manager loads the boot image through
@@ -806,26 +811,50 @@ Starting an entry:
   or refuses the load, the manager sets `BootNext`
   to the HTTP boot option and resets, and the firmware boots that option as its own (one more POST). Either way the
   firmware fetches the boot URL itself, as under the one-time `UefiHttp` override; the manager prints which path it
-  took.
+  took. On a grouped port the manager fetches the image itself ("A grouped port"). A test loop that does not start
+  gives way to the newest kernel.
 - **Firmware setup** sets `EFI_OS_INDICATIONS_BOOT_TO_FW_UI` in `OsIndications` and resets, when
   `OsIndicationsSupported` offers it (section 8.5.4). This machine's firmware does not offer it and has no setup
   load option, so the entry reads `Firmware setup (restarts; press F2 at the firmware logo)` and restarts the
   machine for the firmware's own setup key.
 
-A failure returns to the menu with its reason and no countdown.
+A failure returns to the menu with its reason. What the countdown started and could not start gives way to
+**Breenix**, after another countdown. What an operator chose waits for the next choice.
+
+**A grouped port.** A switch that groups the machine's ports by LACP passes nothing on a port until the other end
+speaks the protocol, so DHCP alone finds no network there. The manager speaks it on its one port, with the kernel's
+own protocol code (`kernel/src/net/lacp.rs`, IEEE 802.1AX-2008 section 5.4): active, with the short timeout, and with
+the port's address as its system. `manager/link.rs` sends and takes the frames through the firmware's managed network
+(UEFI 2.10 section 25.1), from a timer, so the partner hears from it while DHCP, HTTP, or a fetched image has the
+processor. `group.rs` says when to go on. DHCP begins:
+
+- when the port is in sync, and frames go both ways: `lacp: in a group after <n> ms`, in about 2.5 s;
+- after 3 s with a link and without a word from the other end, which is then a plain port: `lacp: a plain port`;
+- after 9 s in any case, for a link that comes late or a partner that does not agree.
+
+`lacp: <n> messages left, <n> came (<status>)` stands before that, with the last error of the firmware.
+
+The firmware itself does not speak LACP. On a grouped port its HTTP boot has no network after a reset, so there the
+manager fetches the boot image and starts it from memory. The image finds the port, its address, and the boot URL in
+its device path, as after the firmware's own HTTP boot. The manager stays in the group while that image runs, until
+the image ends the firmware's services. From then on the kernel speaks for the port, if it groups it.
 
 **Slot actions.** `commit` selects the staged installer image as CURRENT and makes the old CURRENT PREVIOUS.
-`rollback` swaps CURRENT and PREVIOUS. A live flash records its attempted manifest and the trial image together
-before starting that image. The next start promotes a verified trial on a matching acknowledgement or selects
-CURRENT when the acknowledgement is missing. Version 1 manifests still arm kernel-only trials. Version 2 also
+`rollback` swaps CURRENT and PREVIOUS. A live flash takes no action of the lab: the manager checks the staged image,
+writes it to the ESP, and makes it CURRENT in the same record that notes the attempt, before it starts it. So each
+later start finds it there, and takes it no second time. `live flash: trial <token> <commit>` and
+`live flash: promoted <token> <commit>` say so, and the second line comes again at each start from that image. A trial
+that an older manager left unconfirmed becomes CURRENT at the first start of this one. A flash that was made for
+another CURRENT (`stale base`), or that does not pass its checks (`live flash refused`), stays where it is, and
+CURRENT starts. Version 1 manifests name a kernel alone. Version 2 also
 requires the named BreenFS root to exist with flags 0 and the candidate's `ramdisk` to name that same userland.
 
 The manager publishes each transition by overwriting the older record from the beginning and flushing it. The two
 records sit in separate directories. Startup ignores a record with a bad digest. Cleanup retires generated and
 imported images once neither valid record names them, and removes the retired legacy notes. A failed or
 interrupted image write can leave a higher sequence on disk. Cleanup frees its image data and keeps the highest
-unpublished filename empty so the next transition skips that sequence. The previous pair stays available if the
-ESP runs out of space during a trial write.
+unpublished filename empty so the next transition skips that sequence. The slots stay as they are if the
+ESP runs out of space during the write.
 
 On first start, the manager checks and finishes a recoverable legacy `SLOT.TXN` and imports the existing slots by
 name. If legacy recovery detects a torn rename, it tries the first boot-shaped legacy image in CURRENT, PREVIOUS,
@@ -1068,13 +1097,25 @@ attempt to the physical CURRENT note.
 The running kernel uses the existing format-3 write fence.
 
 The guest reboots under its existing lease. The manager checks the on-disk ownership, lengths and
-SHA-256, reads back the trial copy on the ESP, and flushes its attempt record before launching it.
-`metal-run` matches the manager's trial to init's boot ID over strict SSH and verifies `/proc/1/exe`
-is `/sbin/init` before publishing the durable confirmation on BreenFS. That boot continues under
-the same lease. A later firmware boot promotes the confirmed image into CURRENT and retains
-the previous image. Without confirmation, a reset or power cycle uses the existing CURRENT.
-A loader that returns to firmware triggers a cold reset. The live command reports the outcome and SSH timings in
-`live-flash.json` under the persistent boot record.
+SHA-256, reads back the copy on the ESP, and makes it CURRENT before launching it, whether the lab answers or not
+("Slot actions"). The image before it stays as PREVIOUS. A loader that returns to firmware triggers a cold reset.
+
+`metal-run` then says what came of it, within a minute of the manager's choice:
+
+- `new kernel up: <commit>`, when init's boot ID on the serial console and over strict SSH are the same, and
+  `/proc/1/exe` is `/sbin/init`. The command ends with 0.
+- `old kernel up: <commit>`, with what the manager said: a refused or stale flash, or, with an older manager, that the
+  lab did not answer.
+- `no answer by SSH`, with the kernel that the manager chose, or that the serial console shows no choice within
+  150 s.
+
+Without the serial console, the commit in `/proc/version` tells the two apart. The command leaves the machine as it
+is, and its receipt with the SSH timings is `live-flash.json` under the persistent boot record. It also publishes the
+token as `committed` on BreenFS, which a manager before this one waits for.
+
+To leave a kernel that starts and does not work, flash again over SSH. If it does not answer, choose the previous
+kernel in the menu over the serial console or for one start with `metal-run boot --persistent --entry previous`, or
+use the network recovery below.
 
 Installing the paired manager requires an approved, powered-off network installer boot with
 `metal-run install-persistent --kernel-only --recovery --replace-manager`. Confirm the network
@@ -1117,7 +1158,7 @@ was requested, repeat `metal-run install-persistent --kernel-only --recovery --s
 For BreenFS the driver checks the earlier request and the CURRENT root ID against the recorded NEXT
 before allowing the retry. The stub rechecks physical CURRENT and writes and reads back NEXT again.
 A pending slot from another commit or an attempt that already requested promotion requires diagnosis.
-The network installer and acknowledged live promotions share the existing NEXT journal. A plain `metal-run boot --persistent` leaves it in place.
+A plain `metal-run boot --persistent` leaves it in place.
 
 Ordinary runtime activity resumes when the verification kernel boots. It includes filesystem recovery,
 service startup and clearing `/tmp` and `/run`. The flash operates on kernel slots. The writable boot
@@ -1152,10 +1193,9 @@ upgrade of a writable root. Without `BREENIX_E6_DEVBOX` it keeps the toolchain t
 reads that version's `MANIFEST.json` and the `/lib` runtime it lists over the pinned SSH session, and the
 build writes them into the new root only after `scripts/devbox/toolchain.py release` matches them to the
 commit's E6 pins. A box whose toolchain is not the commit's needs a staged version named by
-`BREENIX_E6_DEVBOX`. The trial stays up after SSH
-confirms the generation and the installer reads back the staged inventory. A trial that answers SSH and fails its
-check is rolled back. One that does not answer within 600 seconds is left as it is, and CURRENT boots at the next
-reset. The deploy's receipt (`live-flash.json` in the
+`BREENIX_E6_DEVBOX`. After the reboot, SSH
+confirms the generation and the installer reads back the staged inventory. A pair that answers and fails its
+check, or does not answer, stays as it is: the command says so, and one flashes again. The deploy's receipt (`live-flash.json` in the
 session's record) records the roots it retained and reclaimed. `metal-run install-persistent --rollback` swaps CURRENT and PREVIOUS with
 their respective roots. `metal-run boot --persistent --entry previous` selects the previous pair once.
 Kernel-only flashes reuse the selected root. Run paired deployments on your turn with the machine.

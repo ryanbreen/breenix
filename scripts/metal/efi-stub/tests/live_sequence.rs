@@ -13,7 +13,7 @@ mod fixture_crc;
 #[allow(dead_code)]
 #[path = "../src/breenfs_preempt.rs"]
 mod preempt;
-use crate::live_sequence::{process, Media, Outcome};
+use crate::live_sequence::{settle, slot_note, take, Media, Outcome};
 use crate::sha256::sha256;
 use crate::slot_transaction::{self, RecordStore, Records, Store, RECORD_PATHS, RECORD_SIZE};
 use crate::uefi::{Status, DEVICE_ERROR, ERROR, LOAD_ERROR, NOT_FOUND, VOLUME_CORRUPTED};
@@ -26,8 +26,6 @@ const DAMAGED: &[u8] = &disk(4);
 const BASE: &[u8] = b"known-good note";
 const TOKEN: Token = [b'1'; 32];
 const STALE: Token = [b'2'; 32];
-const ACK: &[u8] = b"11111111111111111111111111111111\n";
-const STALE_ACK: &[u8] = b"22222222222222222222222222222222\n";
 
 const fn disk(tag: u8) -> [u8; 1024] {
     let mut bytes = [tag; 1024];
@@ -260,19 +258,14 @@ struct Guest<'a> {
     esp: &'a Volume,
     manifest: Option<&'a [u8]>,
     image: &'a [u8],
-    ack: Option<&'a [u8]>,
 }
 
 impl<'a> Media for Guest<'a> {
     type Image = &'a [u8];
 
     fn read_record(&mut self, name: &[u8], bytes: &mut [u8]) -> Result<Option<usize>, Status> {
-        let record = match name {
-            b"manifest" => self.manifest,
-            b"committed" => self.ack,
-            _ => panic!("unexpected guest record"),
-        };
-        let Some(record) = record else {
+        assert_eq!(name, b"manifest");
+        let Some(record) = self.manifest else {
             return Ok(None);
         };
         bytes
@@ -304,23 +297,38 @@ fn run<'a>(
     volume: &'a Volume,
     manifest: Option<&'a [u8]>,
     image: &'a [u8],
-    ack: Option<&'a [u8]>,
-    try_new: bool,
 ) -> Result<Outcome<&'a [u8]>, Status> {
     let mut records = Records::read(volume);
-    let outcome = process(
+    let outcome = take(
         volume,
         &mut records,
         &mut Guest {
             esp: volume,
             manifest,
             image,
-            ack,
         },
-        try_new,
     )?;
     records.collect(volume)?;
     Ok(outcome)
+}
+
+/// The flash that the manager finds as CURRENT at its start.
+fn restart(volume: &Volume) -> Result<Option<Token>, Status> {
+    let mut records = Records::read(volume);
+    let current = settle(volume, &mut records)?;
+    records.collect(volume)?;
+    Ok(current.map(|m| m.token))
+}
+
+/// What a manager before this one left of a flash that nobody confirmed yet: the kernel as a trial.
+fn older_trial(volume: &Volume, armed: &[u8]) -> Result<(), Status> {
+    let mut records = Records::read(volume);
+    let mut record = *records.latest().unwrap();
+    let note = slot_note(&Manifest::parse(armed).unwrap());
+    let image = records.write_image(volume, CANDIDATE, sha256(CANDIDATE), &note)?;
+    record.trial = Some(image);
+    record.set_attempt(armed)?;
+    records.publish_image(volume, record, image)
 }
 
 fn initial() -> Files {
@@ -350,116 +358,96 @@ fn assert_current(volume: &Volume, image: &[u8], note: &[u8]) {
     assert_eq!(current.note(), note);
 }
 
-fn assert_trial_ready(outcome: Outcome<&[u8]>, volume: &Volume, armed: &[u8]) {
-    let Outcome::Trial(attempt, image) = outcome else {
-        panic!("verified candidate must be ready to launch");
+fn assert_new(outcome: Outcome<&[u8]>, volume: &Volume, armed: &[u8]) {
+    let Outcome::New(flash, image) = outcome else {
+        panic!("a verified kernel must be ready to start");
     };
+    assert_eq!(flash.token, TOKEN);
+    assert_eq!(image, CANDIDATE);
+    assert_taken(volume, armed);
+}
+
+/// The flashed kernel is CURRENT, and the one before it is PREVIOUS.
+fn assert_taken(volume: &Volume, armed: &[u8]) {
+    let note = format!(
+        "commit {}\ninstalled-by {}\n",
+        "a".repeat(40),
+        "1".repeat(32)
+    );
+    assert_current(volume, CANDIDATE, note.as_bytes());
     let records = Records::read(volume);
     let record = records.latest().unwrap();
-    assert_eq!(attempt.token, TOKEN);
-    assert_eq!(image, CANDIDATE);
-    assert_eq!(
-        record.trial.unwrap().verified(volume).unwrap().as_ref(),
-        CANDIDATE
-    );
+    let previous = record.previous.unwrap();
+    assert_eq!(previous.verified(volume).unwrap().as_ref(), CURRENT);
+    assert_eq!(previous.note(), BASE);
+    assert!(record.trial.is_none());
     assert_eq!(record.attempt(), armed);
 }
 
 #[test]
-fn manager_tries_once_and_requires_matching_acknowledgement() {
+fn a_staged_kernel_is_current_from_its_first_start() {
     let armed = manifest(TOKEN);
     let stage = Some(armed.as_slice());
     let clean = Volume::new(imported(), None);
-    assert!(matches!(
-        run(&clean, None, CANDIDATE, None, true),
-        Ok(Outcome::Current)
-    ));
+    assert!(matches!(run(&clean, None, CANDIDATE), Ok(Outcome::Current)));
     for (manifest, image) in [
         (Some(&armed[..armed.len() - 1]), CANDIDATE),
         (stage, &CANDIDATE[..CANDIDATE.len() - 1]),
         (stage, DAMAGED),
     ] {
         assert!(matches!(
-            run(&clean, manifest, image, None, true),
+            run(&clean, manifest, image),
             Err(VOLUME_CORRUPTED)
         ));
         assert_eq!(clean.steps.get(), 0);
     }
-    assert_trial_ready(
-        run(&clean, stage, CANDIDATE, None, true).unwrap(),
-        &clean,
-        &armed,
-    );
-    for ack in [None, Some(STALE_ACK)] {
-        let reboot = Volume::new(clean.snapshot(), None);
+    assert_eq!(restart(&clean), Ok(None));
+    assert_new(run(&clean, stage, CANDIDATE).unwrap(), &clean, &armed);
+
+    // The next starts find it there, whatever became of the first one, and take it no second time.
+    let reboot = Volume::new(clean.snapshot(), None);
+    for _ in 0..2 {
+        assert_eq!(restart(&reboot), Ok(Some(TOKEN)));
         assert!(matches!(
-            run(&reboot, stage, CANDIDATE, ack, false),
+            run(&reboot, stage, CANDIDATE),
             Ok(Outcome::Current)
         ));
-        assert!(matches!(
-            run(&reboot, stage, CANDIDATE, ack, true),
-            Ok(Outcome::Rollback(TOKEN))
-        ));
-        assert_current(&reboot, CURRENT, BASE);
-        let record = Records::read(&reboot);
-        assert!(record.latest().unwrap().trial.is_none());
-        assert_eq!(record.latest().unwrap().attempt(), armed);
-        let writes = reboot.steps.get();
-        assert!(matches!(
-            run(&reboot, stage, CANDIDATE, ack, true),
-            Ok(Outcome::Rollback(TOKEN))
-        ));
-        assert_eq!(reboot.steps.get(), writes);
     }
+    assert_eq!(reboot.steps.get(), 0);
+    assert_taken(&reboot, &armed);
+
+    // One that was made for another CURRENT stays where it is.
+    let other = manifest_for_base(STALE, b"another note");
+    assert!(matches!(
+        run(&reboot, Some(&other), CANDIDATE),
+        Ok(Outcome::StaleBase(STALE))
+    ));
+    assert_taken(&reboot, &armed);
 }
 
 #[test]
-fn manager_resumes_acknowledged_promotion_after_power_loss() {
+fn a_trial_of_an_older_manager_becomes_current_through_any_power_loss() {
     let armed = manifest(TOKEN);
-    let stage = Some(armed.as_slice());
     let trial = Volume::new(imported(), None);
-    assert_trial_ready(
-        run(&trial, stage, CANDIDATE, None, true).unwrap(),
-        &trial,
-        &armed,
-    );
+    older_trial(&trial, &armed).unwrap();
     let clean = Volume::new(trial.snapshot(), None);
-    assert!(matches!(
-        run(&clean, stage, CANDIDATE, Some(ACK), false),
-        Ok(Outcome::Promoted(Manifest { token: TOKEN, .. }))
-    ));
-    let note = format!(
-        "commit {}\ninstalled-by {}\n",
-        "a".repeat(40),
-        "1".repeat(32)
-    );
+    assert_eq!(restart(&clean), Ok(Some(TOKEN)));
+    assert!(clean.steps.get() > 0);
     for step in 0..clean.steps.get() {
         for after in [false, true] {
             let volume = Volume::new(trial.snapshot(), Some((step, after)));
-            assert!(matches!(
-                run(&volume, stage, CANDIDATE, Some(ACK), false),
-                Err(DEVICE_ERROR)
-            ));
+            assert_eq!(restart(&volume), Err(DEVICE_ERROR));
             let reboot = Volume::new(volume.snapshot(), None);
-            assert!(
-                matches!(
-                    run(&reboot, stage, CANDIDATE, Some(ACK), false),
-                    Ok(Outcome::Promoted(Manifest { token: TOKEN, .. }))
-                ),
+            assert_eq!(
+                restart(&reboot),
+                Ok(Some(TOKEN)),
                 "step {step}, after={after}"
             );
             assert!(matches!(
-                run(&reboot, stage, CANDIDATE, Some(ACK), true),
+                run(&reboot, Some(&armed), CANDIDATE),
                 Ok(Outcome::Current)
             ));
-            assert_current(&reboot, CANDIDATE, note.as_bytes());
-            let records = Records::read(&reboot);
-            let previous = records.latest().unwrap().previous.unwrap();
-            assert_eq!(previous.verified(&reboot).unwrap().as_ref(), CURRENT);
-            assert_eq!(previous.note(), BASE);
-            for name in ["NEXT.IMG", "NEXT.TXT", "SLOT.TXN"] {
-                assert!(!reboot.exists(name), "{name}, step {step}, after={after}");
-            }
+            assert_taken(&reboot, &armed);
         }
     }
 }
@@ -485,32 +473,28 @@ fn startup(volume: &Volume) -> Result<([u8; 32], Option<[u8; 32]>), Status> {
 #[derive(Clone, Copy, Debug)]
 enum Transition {
     Import,
-    Try,
-    Promote,
+    Take,
+    Settle,
     Commit,
     Rollback,
     StageInstall,
-    TrialRollback,
 }
 
 fn apply(volume: &Volume, transition: Transition, armed: &[u8]) -> Result<(), Status> {
     let mut records = Records::read(volume);
     match transition {
         Transition::Import => records.import(volume)?,
-        Transition::Try => {
-            run(volume, Some(armed), CANDIDATE, None, true)?;
+        Transition::Take => {
+            run(volume, Some(armed), CANDIDATE)?;
         }
-        Transition::Promote => {
-            run(volume, Some(armed), CANDIDATE, Some(ACK), false)?;
+        Transition::Settle => {
+            restart(volume)?;
         }
         Transition::Commit => {
             records.commit_install(volume)?;
         }
         Transition::Rollback => records.rollback(volume)?,
         Transition::StageInstall => records.stage_install(volume, CANDIDATE, b"candidate note")?,
-        Transition::TrialRollback => {
-            run(volume, Some(armed), CANDIDATE, None, true)?;
-        }
     }
     Records::read(volume).collect(volume)
 }
@@ -526,7 +510,7 @@ fn t_c1_each_esp_write_preserves_a_pair() {
     let armed = manifest(TOKEN);
     let imported = imported();
     let tried = Volume::new(imported.clone(), None);
-    apply(&tried, Transition::Try, &armed).unwrap();
+    older_trial(&tried, &armed).unwrap();
     let installed = Volume::new(imported.clone(), None);
     Records::read(&installed)
         .stage_install(&installed, CANDIDATE, b"candidate note")
@@ -536,13 +520,12 @@ fn t_c1_each_esp_write_preserves_a_pair() {
     let swapped = (sha256(PREVIOUS), Some(sha256(CURRENT)));
     for (transition, source, expected) in [
         (Transition::Import, initial(), old),
-        (Transition::Try, imported.clone(), old),
-        (Transition::Promote, tried.snapshot(), promoted),
+        (Transition::Take, imported.clone(), promoted),
+        (Transition::Settle, tried.snapshot(), promoted),
         (Transition::Commit, installed.snapshot(), promoted),
         (Transition::Commit, with_next(imported.clone()), promoted),
         (Transition::Rollback, imported.clone(), swapped),
         (Transition::StageInstall, imported.clone(), old),
-        (Transition::TrialRollback, tried.snapshot(), old),
     ] {
         for both_first in [true, false] {
             let mut complete = Volume::new(source.clone(), None);
@@ -572,12 +555,13 @@ fn t_c1_each_esp_write_preserves_a_pair() {
                     if let Some(trial) = record.trial {
                         trial.verified(&reboot).unwrap();
                     }
-                    if matches!(transition, Transition::Try) {
-                        let outcome = run(&reboot, Some(&armed), CANDIDATE, None, true).unwrap();
+                    if matches!(transition, Transition::Take) {
+                        let outcome = run(&reboot, Some(&armed), CANDIDATE).unwrap();
                         if record.attempt() == armed {
-                            assert!(matches!(outcome, Outcome::Rollback(TOKEN)));
+                            assert!(matches!(outcome, Outcome::Current));
+                            assert_taken(&reboot, &armed);
                         } else {
-                            assert_trial_ready(outcome, &reboot, &armed);
+                            assert_new(outcome, &reboot, &armed);
                         }
                     }
                 }
@@ -588,7 +572,7 @@ fn t_c1_each_esp_write_preserves_a_pair() {
     // An older record preserves a third boot candidate. Reject a same-size
     // corrupt current and a missing previous before offering that candidate.
     let volume = Volume::new(tried.snapshot(), None);
-    apply(&volume, Transition::Promote, &armed).unwrap();
+    apply(&volume, Transition::Settle, &armed).unwrap();
     let records = Records::read(&volume);
     let mut damaged = volume.snapshot();
     damaged.insert(
@@ -640,15 +624,9 @@ fn esp_capacity_allows_repeated_live_flashes_after_import() {
     for digit in b'1'..=b'4' {
         let token = [digit; 32];
         let armed = manifest_for_base(token, &base);
-        let mut ack = [digit; 33];
-        ack[32] = b'\n';
         assert!(matches!(
-            run(&volume, Some(&armed), CANDIDATE, None, true).unwrap(),
-            Outcome::Trial(m, _) if m.token == token
-        ));
-        assert!(matches!(
-            run(&volume, None, CANDIDATE, Some(&ack), false).unwrap(),
-            Outcome::Promoted(m) if m.token == token
+            run(&volume, Some(&armed), CANDIDATE).unwrap(),
+            Outcome::New(m, _) if m.token == token
         ));
         let records = Records::read(&volume);
         for record in [records.latest(), records.older()].into_iter().flatten() {
@@ -675,7 +653,7 @@ fn esp_capacity_recovers_bytes_after_failed_or_interrupted_write() {
     volume.image_budget = 3 * CANDIDATE.len();
     let armed = manifest(TOKEN);
     assert!(matches!(
-        run(&volume, Some(&armed), CANDIDATE, None, true),
+        run(&volume, Some(&armed), CANDIDATE),
         Err(VOLUME_FULL)
     ));
     let mut failed = volume.snapshot();
@@ -686,8 +664,8 @@ fn esp_capacity_recovers_bytes_after_failed_or_interrupted_write() {
     for files in [failed, interrupted] {
         let mut reboot = Volume::new(files, None);
         reboot.image_budget = volume.image_budget;
-        assert_trial_ready(
-            run(&reboot, Some(&armed), CANDIDATE, None, true).unwrap(),
+        assert_new(
+            run(&reboot, Some(&armed), CANDIDATE).unwrap(),
             &reboot,
             &armed,
         );
@@ -864,16 +842,12 @@ fn t_c3_host_version_two_manifest_round_trips_and_checks_the_pair() {
         volume.root_flags = Some(0);
         volume.intent = INTENT;
         assert!(matches!(
-            run(&volume, Some(&armed), &data, None, true),
-            Ok(Outcome::Trial(..))
+            run(&volume, Some(&armed), &data),
+            Ok(Outcome::New(..))
         ));
         let reboot = Volume::new(volume.snapshot(), None);
         assert_eq!(Records::read(&reboot).latest().unwrap().attempt(), armed);
-        assert!(matches!(
-            run(&reboot, Some(&armed), &[], Some(ACK), false),
-            Ok(Outcome::Promoted(..))
-        ));
-        assert_eq!(Records::read(&reboot).latest().unwrap().attempt(), armed);
+        assert_eq!(restart(&reboot), Ok(Some(TOKEN)));
     }
     let armed = host_manifest(sha256(CANDIDATE), CANDIDATE.len());
     for (flags, intent, expected) in [
@@ -889,7 +863,7 @@ fn t_c3_host_version_two_manifest_round_trips_and_checks_the_pair() {
         volume.root_flags = flags;
         volume.intent = intent;
         assert!(
-            matches!(run(&volume, Some(&armed), CANDIDATE, None, true), Err(status) if status == expected)
+            matches!(run(&volume, Some(&armed), CANDIDATE), Err(status) if status == expected)
         );
         assert_eq!(volume.steps.get(), 0);
     }
@@ -899,14 +873,14 @@ fn t_c3_host_version_two_manifest_round_trips_and_checks_the_pair() {
     let mut too_long = armed;
     too_long.resize(513, b'x');
     assert!(matches!(
-        run(&volume, Some(&too_long), CANDIDATE, None, true),
+        run(&volume, Some(&too_long), CANDIDATE),
         Err(VOLUME_CORRUPTED)
     ));
     assert_eq!(volume.steps.get(), 0);
     let old_manager_input = Volume::new(volume.snapshot(), None);
     let legacy = manifest(TOKEN);
     assert!(matches!(
-        run(&old_manager_input, Some(&legacy), CANDIDATE, None, true),
-        Ok(Outcome::Trial(..))
+        run(&old_manager_input, Some(&legacy), CANDIDATE),
+        Ok(Outcome::New(..))
     ));
 }

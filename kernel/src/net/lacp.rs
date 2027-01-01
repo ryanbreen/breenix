@@ -1,7 +1,8 @@
 //! The Link Aggregation Control Protocol for one port of a bond: IEEE 802.1AX-2008
 //! section 5.4, which was clause 43 of IEEE 802.3. Pure state: `bonding.rs` holds a
 //! `Port` for each member of a bond, tells it what came and what time it is, and sends
-//! what `poll` gives.
+//! what `poll` gives. The boot manager for bare metal has a `Port` of this file too
+//! (`scripts/metal/efi-stub/src/group.rs`).
 //!
 //! This end is always active: it speaks without being spoken to. Collecting and
 //! distributing are separate (section 5.4.15, independent control), so nothing goes to a
@@ -36,7 +37,7 @@ const MARKER: u8 = 1;
 const MARKER_RESPONSE: u8 = 2;
 const MARKER_INFORMATION: u8 = 16;
 
-// A port's state as the messages carry it (section 5.4.2.2).
+// A port's state as the messages carry it (section 5.4.2).
 pub const ACTIVE: u8 = 0x01;
 pub const SHORT_TIMEOUT: u8 = 0x02;
 pub const AGGREGATES: u8 = 0x04;

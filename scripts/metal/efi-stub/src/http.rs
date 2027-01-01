@@ -1,7 +1,7 @@
 //! An HTTP client over the firmware's HTTP protocol (UEFI 2.10 section 29.6), bound to one network port with an
 //! explicit IPv4 station address: HTTP boot need not leave a default mapping for a newly created TCP child, and the
 //! boot manager configures its address by DHCP itself.
-use core::ffi::c_void;
+use core::ffi::{c_void, CStr};
 use core::ptr::{self, null_mut};
 
 use crate::uefi::*;
@@ -118,12 +118,12 @@ impl<'a> Client<'a> {
             ((*self.http).request)(self.http, &mut token)
         };
         if status == SUCCESS {
-            for _ in 0..self.limit_ms {
+            for _ in 0..self.limit_ms * 10 {
                 ((*self.http).poll)(self.http);
                 if ptr::read_volatile(&done) {
                     break;
                 }
-                (self.boot.stall)(1000);
+                (self.boot.stall)(100);
             }
             if !ptr::read_volatile(&done) {
                 ((*self.http).cancel)(self.http, &mut token);
@@ -163,6 +163,13 @@ impl<'a> Client<'a> {
     /// Receives the response's status and as much of its body as `body` holds. Returns the status enumeration value
     /// and the body's length.
     pub fn response(&self, body: &mut [u8]) -> Result<(u32, usize), Status> {
+        let (status, length, _) = self.first_response(body)?;
+        Ok((status, length))
+    }
+
+    /// The same, and the length of the whole body if the response names it.
+    pub fn first_response(&self, body: &mut [u8]) -> Result<(u32, usize, Option<usize>), Status> {
+        let mut whole = None;
         let mut status_code = 0u32;
         let mut message = Message {
             data: ptr::addr_of_mut!(status_code).cast(),
@@ -179,6 +186,10 @@ impl<'a> Client<'a> {
                 // SAFETY: `count` headers the driver returned.
                 unsafe {
                     let header = &*message.headers.add(index);
+                    let [name, value] = [header.name, header.value].map(|text| CStr::from_ptr(text.cast()).to_bytes());
+                    if name.eq_ignore_ascii_case(b"Content-Length") {
+                        whole = core::str::from_utf8(value).ok().and_then(|value| value.trim().parse().ok());
+                    }
                     (self.boot.free_pool)(header.name as *mut c_void);
                     (self.boot.free_pool)(header.value as *mut c_void);
                 }
@@ -187,7 +198,21 @@ impl<'a> Client<'a> {
             unsafe { (self.boot.free_pool)(message.headers.cast()) };
         }
         result?;
-        Ok((status_code, if body.is_empty() { 0 } else { message.len }))
+        Ok((status_code, if body.is_empty() { 0 } else { message.len }, whole))
+    }
+
+    /// Receives what comes next of a response's body, and returns its length.
+    pub fn more(&self, body: &mut [u8]) -> Result<usize, Status> {
+        let mut message = Message {
+            data: null_mut(),
+            count: 0,
+            headers: null_mut(),
+            len: body.len(),
+            body: body.as_mut_ptr().cast(),
+        };
+        // SAFETY: the message's buffer is `body`.
+        unsafe { self.exchange(&mut message, true) }?;
+        Ok(message.len)
     }
 }
 

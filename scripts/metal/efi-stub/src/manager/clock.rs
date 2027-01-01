@@ -2,6 +2,7 @@
 //! services' `Stall` (UEFI 2.10 section 7.5).
 use metal_efi::uefi::BootServices;
 
+#[derive(Clone, Copy)]
 pub struct Clock {
     start: u64,
     per_ms: u64,

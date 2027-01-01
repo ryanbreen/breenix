@@ -85,16 +85,3 @@ impl Manifest {
         image.len() == self.size && sha256(image) == self.digest
     }
 }
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Action { Current, Try, Promote }
-
-pub fn choose(pending: Option<Token>, attempted: Option<Token>, acknowledged: Option<Token>, retained: bool) -> Action {
-    if retained && attempted.is_some() && attempted == acknowledged {
-        Action::Promote
-    } else if pending.is_some() && pending != attempted {
-        Action::Try
-    } else {
-        Action::Current
-    }
-}

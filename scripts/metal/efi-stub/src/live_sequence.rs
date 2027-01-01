@@ -1,5 +1,5 @@
-//! Installed boot manager's live trial and promotion sequence.
-use crate::live_flash::{self, Manifest, Token, MANIFEST_MAX};
+//! What the installed boot manager does with a kernel that the running system staged for it.
+use crate::live_flash::{Manifest, Token, MANIFEST_MAX};
 use crate::slot_transaction::{RecordStore, Records, Store};
 use crate::uefi::{Status, ACCESS_DENIED, NOT_FOUND, VOLUME_CORRUPTED};
 
@@ -13,76 +13,64 @@ pub trait Media {
     fn trial_intent(&mut self, image: &mut Self::Image, bytes: &mut [u8]) -> Result<usize, Status>;
 }
 
+/// What came of a staged kernel.
 pub enum Outcome<I> {
     Current,
-    Rollback(Token),
     StaleBase(Token),
-    Trial(Manifest, I),
-    Promoted(Manifest),
+    /// The staged kernel is CURRENT from now on. Here is its image, to start at once.
+    New(Manifest, I),
 }
 
-pub fn process<M: Media>(
+/// The flash whose kernel is CURRENT. A manager older than this one left a flashed kernel as a trial until somebody
+/// confirmed it: such a trial becomes CURRENT here.
+pub fn settle(store: &impl RecordStore, records: &mut Records) -> Result<Option<Manifest>, Status> {
+    let mut record = records.latest().copied().ok_or(NOT_FOUND)?;
+    let Some(m) = Manifest::parse(record.attempt()) else { return Ok(None) };
+    if record.current.is_some_and(|current| {
+        current.note() == slot_note(&m) && current.size == m.size && current.digest == m.digest
+    }) {
+        return Ok(Some(m));
+    }
+    if foreign_next(store)
+        || record.live_trial() != Some(m)
+        || !record.current.is_some_and(|current| m.matches_base(current.note()))
+    {
+        return Ok(None);
+    }
+    record.trial.unwrap().verified(store)?;
+    record.promote_trial();
+    records.publish(store, record)?;
+    Ok(Some(m))
+}
+
+/// An installer's kernel that waits for the lab's `commit`.
+fn foreign_next(store: &impl RecordStore) -> bool {
+    store.files().exists("NEXT.IMG") || store.files().exists("NEXT.TXT")
+}
+
+/// Take a staged kernel that was not taken before, and make it CURRENT. The one record that makes it CURRENT also
+/// says that it was taken, so a loss of power leaves either the old state or the new one.
+pub fn take<M: Media>(
     store: &impl RecordStore,
     records: &mut Records,
     media: &mut M,
-    try_new: bool,
 ) -> Result<Outcome<M::Image>, Status> {
     let mut record = records.latest().copied().ok_or(NOT_FOUND)?;
-    let attempted = Manifest::parse(record.attempt());
-    let mut receipt = [0; 33];
-    let acknowledged = match media.read_record(b"committed", &mut receipt)? {
-        Some(33) if receipt[32] == b'\n' => {
-            Some(live_flash::token(&receipt[..32]).ok_or(VOLUME_CORRUPTED)?)
-        }
-        Some(_) => return Err(VOLUME_CORRUPTED),
-        None => None,
-    };
-    let foreign_next = store.files().exists("NEXT.IMG") || store.files().exists("NEXT.TXT");
-    if !try_new {
-        if let Some(m) = attempted.filter(|m| acknowledged == Some(m.token)) {
-            let note = slot_note(&m);
-            if record.current.is_some_and(|current| {
-                current.note() == note && current.size == m.size && current.digest == m.digest
-            }) {
-                return Ok(Outcome::Promoted(m));
-            }
-            if !foreign_next
-                && record.live_trial() == Some(m)
-                && record
-                    .current
-                    .is_some_and(|current| m.matches_base(current.note()))
-            {
-                record.trial.unwrap().verified(store)?;
-                record.promote_trial();
-                records.publish(store, record)?;
-                return Ok(Outcome::Promoted(m));
-            }
-        }
-        return Ok(Outcome::Current);
-    }
-
     let mut text = [0; MANIFEST_MAX];
     let Some(length) = media.read_record(b"manifest", &mut text)? else {
         return Ok(Outcome::Current);
     };
     let text = text.get(..length).ok_or(VOLUME_CORRUPTED)?;
     let manifest = Manifest::parse(text).ok_or(VOLUME_CORRUPTED)?;
-    if attempted.is_some_and(|previous| previous.token == manifest.token) {
-        if acknowledged == Some(manifest.token) {
-            return Ok(Outcome::Current);
-        }
-        if record.live_trial().is_some() {
-            record.trial = None;
-            records.publish(store, record)?;
-        }
-        return Ok(Outcome::Rollback(manifest.token));
+    if Manifest::parse(record.attempt()).is_some_and(|taken| taken.token == manifest.token) {
+        return Ok(Outcome::Current);
     }
 
     let current = record.current.ok_or(NOT_FOUND)?;
     if !manifest.matches_base(current.note()) {
         return Ok(Outcome::StaleBase(manifest.token));
     }
-    if foreign_next || (record.trial.is_some() && record.live_trial().is_none()) {
+    if foreign_next(store) || (record.trial.is_some() && record.live_trial().is_none()) {
         return Err(ACCESS_DENIED);
     }
 
@@ -111,9 +99,10 @@ pub fn process<M: Media>(
         &slot_note(&manifest),
     )?;
     record.trial = Some(slot);
+    record.promote_trial();
     record.set_attempt(text)?;
     records.publish_image(store, record, slot)?;
-    Ok(Outcome::Trial(manifest, image))
+    Ok(Outcome::New(manifest, image))
 }
 
 fn intent_names(bytes: &[u8], userland: &[u8]) -> bool {

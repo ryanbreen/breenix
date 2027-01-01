@@ -28,6 +28,10 @@ ROOT_NAME = re.compile(r'gen-[A-Za-z0-9-]{1,64}')
 HEALTH = ('exe=$(sudo -n /bin/readlink /proc/1/exe) && test "${exe% (deleted)}" = /sbin/init'
           ' && cat /run/breenix/boot-id')
 DEADLINE = 600
+# A restarted machine comes to its boot manager's choice within the first of these, and from there to SSH within the
+# second. After that there is no answer.
+CHOICE = 150
+UP = 60
 MAX_IMAGE = 512 * 1024 * 1024
 MANIFEST_MAX = {1: 255, 2: 512}
 RUST = '/opt/breenix/rust'
@@ -106,23 +110,6 @@ def transition(m, token, status):
     if status == 'arming':
         entry['armedAt'] = m.now()
     m.write_json(path, entry)
-
-
-
-def request_reset(m, lease_id, token):
-    if not BUILD_ID.fullmatch(lease_id):
-        raise ValueError('invalid persistent lease')
-    with m.locked('lease'):
-        lease = m.read_lease() or {}
-        entry = m.read_json(record_path(m, token)) or {}
-        if (lease.get('id'), lease.get('state'), lease.get('kind')) != (lease_id, 'powered', 'persistent'):
-            raise ValueError('paired reset requires the active powered persistent lease')
-        if entry.get('lease') == lease_id and entry.get('status') == 'rolled-back':
-            return
-        if (entry.get('lease') != lease_id or not entry.get('paired')
-                or entry.get('status') not in ('arming', 'trial')):
-            raise ValueError('paired reset does not name an unacknowledged attempt on this lease')
-        m.write_json(m.boot_dir(lease_id) / 'paired-reset.json', {'token': token, 'requestedAt': m.now()})
 
 
 def pending_pair(m, lease_id, token=None):
@@ -301,53 +288,70 @@ def publish(guest, name, data, length=None, digest=None, guard='', mode='0600'):
 
 
 def monitor(serial, token, previous_boot):
-    """Associate init's SSH-readable boot ID with the preceding manager selection."""
-    selected = None
-    rolled_back = False
+    """What the boot manager chose at its last start: 'new' or 'old', the commit, the boot ID that init then logged (or
+    None), and what the manager said of a kernel that it did not take (or None)."""
+    chosen = reason = boot = None
+    flashed = False
     for line in serial.splitlines():
         if 'breenix-manager: started:' in line:
-            selected = None
-            rolled_back = False
+            chosen = reason = boot = None
+            flashed = False
         elif found := re.search(rf'breenix-manager: live flash: trial {token} ([0-9a-f]{{40}})$', line):
-            selected = ('trial', found[1])
-        elif line.endswith(f'breenix-manager: live flash: rollback {token}'):
-            rolled_back = True
-        elif found := re.search(r'breenix-manager: booting current ([0-9a-f]{40})$', line):
-            selected = ('rollback', found[1]) if rolled_back else None
-        elif selected and (found := re.search(r'\[init\] log boot-id=([0-9a-f-]+)$', line)):
+            chosen = 'new', found[1]
+        elif re.search(rf'breenix-manager: live flash: promoted {token} [0-9a-f]{{40}}$', line):
+            flashed = True
+        elif found := re.search(r'breenix-manager: ((?:live flash refused|live flash: stale base|live flash: rollback'
+                                r'|lab answered: nothing).*)$', line):
+            reason = found[1]
+        elif found := re.search(r'breenix-manager: booting (current|previous) ([0-9a-f]{40})$', line):
+            chosen = 'new' if flashed and found[1] == 'current' else 'old', found[2]
+        elif chosen and (found := re.search(r'\[init\] log boot-id=([0-9a-f-]+)$', line)):
             if found[1] != previous_boot and BOOT_ID.fullmatch(found[1]):
-                selected = (*selected[:2], found[1])
-    return selected if selected and len(selected) == 3 else None
+                boot = found[1]
+    return (*chosen, boot, reason) if chosen else None
 
 
-def force_rollback(token, previous_boot, trial_boot, previous_commit, previous_root,
-                   read_serial, guest_facts, reboot, reset):
-    """Wait for the manager's selection and an independent SSH root receipt."""
-    serial = None
-    start = len(read_serial())
-    if reboot(trial_boot) is not False:
-        deadline = time.monotonic() + 120
-        while time.monotonic() < deadline:
-            output = read_serial()
-            if 'breenix-manager: started:' in output[start:]:
-                serial = output
-                break
-            time.sleep(2)
-        else:
-            reset(token)
-    else:
-        reset(token)
+def running_kernel(guest):
+    """The boot ID and the kernel's commit by SSH, or None without an answer."""
+    lines = guest(HEALTH + ' && cat /proc/version').stdout.decode(errors='replace').splitlines()
+    if not lines or not BOOT_ID.fullmatch(lines[0]):
+        return None
+    found = re.search(r'commit=([0-9a-f]{40})', ' '.join(lines[1:]))
+    return lines[0], found and found[1]
 
-    deadline = time.monotonic() + DEADLINE
-    while time.monotonic() < deadline:
-        observed = monitor(serial if serial is not None else read_serial(), token, previous_boot)
-        serial = None
-        if observed and observed[:2] == ('rollback', previous_commit):
-            boot_id = observed[2]
-            if guest_facts() == (boot_id, previous_root, 'rw'):
-                return boot_id
+
+def what_came_up(guest, read_serial, token, commit, previous_boot):
+    """Wait for the restarted machine and say which kernel it runs: 'new' or 'old', its commit, and its boot ID. Raises
+    ValueError when there is no answer in time. The serial console tells two slots with one commit apart. Without it,
+    what the kernel says of itself decides."""
+    restarted = time.monotonic()
+    chosen_at = answered_at = None
+    while True:
+        running = running_kernel(guest)
+        choice = monitor(read_serial(), token, previous_boot)
+        now = time.monotonic()
+        if running and running[0] != previous_boot:
+            answered_at = answered_at or now
+            result = None
+            if choice and choice[2] == running[0]:
+                result = choice[0], choice[1], running[0]
+            elif running[1] and now - answered_at >= 10:
+                result = 'new' if running[1] == commit else 'old', running[1], running[0]
+            if result:
+                why = f' (the boot manager: {choice[3]})' if choice and choice[3] else ''
+                print(f'[metal-run] {result[0]} kernel up: {result[1]}, {now - restarted:.0f} s after the restart{why}',
+                      flush=True)
+                return result
+        if choice and chosen_at is None:
+            chosen_at = now
+        if now >= (restarted + CHOICE if chosen_at is None else chosen_at + UP):
+            if choice:
+                why = f'the boot manager chose the {choice[0]} kernel, {choice[1]}'
+                why += f' ({choice[3]})' if choice[3] else ''
+            else:
+                why = 'the serial console shows no choice of the boot manager'
+            raise ValueError(f'no answer by SSH {now - restarted:.0f} s after the restart; {why}')
         time.sleep(2)
-    raise ValueError('rollback did not return the previous kernel and root; use the documented network recovery route')
 
 
 # An E6 root (create_ext2_disk.sh records the generation) switches the toolchain with it:
@@ -747,13 +751,6 @@ def run_paired(runner, args):
                     return service('tail', '-c', '+' + str(offset + 1), directory + '/serial.txt',
                                    capture_output=True, text=True, errors='replace', check=True).stdout
 
-                def reset(attempt):
-                    service('python3', f'{tools}/metal-boot', 'paired-reset', lease, attempt, check=True)
-
-                def reboot(trial_boot):
-                    command = f'test "$(cat /run/breenix/boot-id)" = {trial_boot} && sudo -n /sbin/reboot'
-                    return guest(command, timeout=70).returncode in (0, 124, 255)
-
                 def verify_booted(*words):
                     check = guest(f'sudo -n /bin/sha256sum {tool_path}')
                     if check.returncode or check.stdout.decode().split() != [tool_sha, tool_path]:
@@ -761,68 +758,33 @@ def run_paired(runner, args):
                     return invoke_paired(guest, tool_path,
                         f'test "$(cat /run/breenix/boot-id)" = {trial_boot} && ', *words)
 
-                def verify_trial(*words):
-                    if time.monotonic() >= deadline:
-                        raise ValueError('the paired trial reached its confirmation deadline')
-                    return verify_booted(*words)
-
-                outcome = None
-                trial_boot = None
-                deadline = from_reboot + DEADLINE
-                while time.monotonic() < deadline:
-                    serial = read_serial()
-                    observed = monitor(serial, token, boot_id)
-                    facts = guest_facts(guest)
-                    if observed and facts and facts[0] == observed[2]:
-                        phase, fallback, selected_boot = observed
-                        recorded = query('record', token)
-                        entry.update(baseCommit=recorded['baseCommit'], previousRoot=recorded['previousRoot'])
-                        if phase == 'rollback' and fallback == entry['baseCommit'] and facts[1:] == (entry['previousRoot'], 'rw'):
-                            outcome = 'rolled-back'
-                            break
-                        if phase == 'trial':
-                            if fallback != commit:
-                                raise ValueError('the manager trial commit disagrees with the staged kernel')
-                            trial_boot = selected_boot
-                            identity = guest('cat /usr/share/factory/generation')
-                            identity = identity.stdout.decode().strip() if identity.returncode == 0 else None
-                            try:
-                                verified = confirmed_pair(facts, trial_boot, id, inventory_sha, identity, verify_trial)
-                                if verified and time.monotonic() < deadline:
-                                    publish(guest, 'committed', (token + '\n').encode(),
-                                            guard=f'test "$(cat /run/breenix/boot-id)" = {trial_boot} && ')
-                                    outcome = 'committed'
-                                    break
-                            except (ValueError, subprocess.CalledProcessError) as error:
-                                print(f'[metal-run] trial confirmation failed: {error}', file=sys.stderr)
-                            break
-                    # Refusal leaves CURRENT running without an attempted trial.
-                    # It is distinct from a manager-confirmed rollback.
-                    if f'live flash: stale base for {token}' in serial or 'live flash refused' in serial:
-                        raise ValueError('the boot manager refused to try the staged pair')
-                    time.sleep(2)
-                if outcome is None:
-                    recorded = query('record', token)
-                    entry.update(baseCommit=recorded['baseCommit'], previousRoot=recorded['previousRoot'])
-                    # If the committed bput lost its reply, do not reset a
-                    # trial whose acknowledgement may already be durable.
-                    if trial_boot:
+                phase, running, trial_boot = what_came_up(guest, read_serial, token, commit, boot_id)
+                recorded = query('record', token)
+                entry.update(baseCommit=recorded['baseCommit'], previousRoot=recorded['previousRoot'])
+                facts = guest_facts(guest)
+                if phase == 'new' and running == commit:
+                    try:
+                        identity = guest('cat /usr/share/factory/generation')
+                        identity = identity.stdout.decode().strip() if identity.returncode == 0 else None
+                        if not confirmed_pair(facts, trial_boot, id, inventory_sha, identity, verify_booted):
+                            raise ValueError('its root is not the one that was staged')
+                        publish(guest, 'committed', (token + '\n').encode(),
+                                guard=f'test "$(cat /run/breenix/boot-id)" = {trial_boot} && ')
+                    except (ValueError, subprocess.CalledProcessError) as error:
+                        # The reply to a receipt that is durable can be lost.
                         check = guest(f'sudo -n /bin/cat {GUEST}/committed')
-                        if check.returncode == 0 and check.stdout.strip() == token.encode():
-                            if guest_facts(guest) != (trial_boot, 'gen-' + id, 'rw'):
-                                raise ValueError('the acknowledged paired trial lost its SSH identity')
-                            selected_boot, outcome = trial_boot, 'committed'
-                    if outcome is None:
-                        if not trial_boot:
-                            raise ValueError('SSH did not answer within 600 s; the machine is left as it is, '
-                                             'and CURRENT boots at the next reset')
-                        selected_boot = force_rollback(token, boot_id, trial_boot, entry['baseCommit'],
-                            entry['previousRoot'], read_serial, lambda: guest_facts(guest), reboot, reset)
-                        outcome = 'rolled-back'
+                        if check.returncode or check.stdout.strip() != token.encode():
+                            raise ValueError(f'the new pair is up and fails its check: {error}. It stays as it is: '
+                                             'flash again') from error
+                    outcome = 'committed'
+                elif phase == 'old' and facts == (trial_boot, entry['previousRoot'], 'rw'):
+                    outcome = 'rolled-back'
+                else:
+                    raise ValueError(f'the {phase} kernel {running} is up with an unexpected root')
                 operation('state', token, 'acknowledged' if outcome == 'committed' else outcome, check=True)
                 at_ssh = time.monotonic()
                 receipt = dict(result=outcome, token=token, commit=commit, previous=entry['baseCommit'],
-                               bootId=selected_boot, lease=lease, pid1='/sbin/init', root='gen-' + id,
+                               bootId=trial_boot, lease=lease, pid1='/sbin/init', root='gen-' + id,
                                previousRoot=entry['previousRoot'], inventorySha256=inventory_sha,
                                manifestVersion=version, manifestBytes=len(body), **changes,
                                commandToSsh=round(at_ssh - start, 3), rebootToSsh=round(at_ssh - from_reboot, 3),
@@ -929,38 +891,30 @@ def run(runner, args):
                 reboot = guest(guard + 'sudo -n /sbin/reboot', timeout=70)
                 if reboot.returncode not in (0, 124, 255):
                     raise ValueError('guest refused the requested reboot')
-                while time.monotonic() - from_reboot < DEADLINE:
+
+                def read_serial():
                     if service('test', '-e', directory + '/ended').returncode == 0:
-                        raise ValueError('the persistent lease ended before SSH confirmation')
-                    serial = service('tail', '-c', '+' + str(offset + 1), directory + '/serial.txt',
-                                     capture_output=True, text=True, errors='replace', check=True).stdout
-                    observed = monitor(serial, token, boot_id)
-                    if observed:
-                        phase, fallback_commit, new_boot = observed
-                        health = guest(HEALTH)
-                        if health.returncode == 0 and health.stdout.strip() == new_boot.encode():
-                            at_ssh = time.monotonic()
-                            recorded = json.loads(service('cat', f'{state}/live-flash/{token}.json',
-                                                          capture_output=True, check=True).stdout)
-                            entry['baseCommit'] = recorded['baseCommit']
-                            if phase == 'trial' and fallback_commit == commit:
-                                publish(guest, 'committed', (token + '\n').encode(),
-                                        guard=f'test "$({HEALTH})" = {new_boot} && ')
-                                outcome = 'committed'
-                            elif phase == 'rollback' and fallback_commit == entry['baseCommit']:
-                                outcome = 'rolled-back'
-                            else:
-                                raise ValueError('unexpected kernel after the flash')
-                            receipt = dict(result=outcome, token=token, commit=commit, previous=entry['baseCommit'],
-                                           bootId=new_boot, lease=lease, pid1='/sbin/init',
-                                           commandToSsh=round(at_ssh - start, 3),
-                                           rebootToSsh=round(at_ssh - from_reboot, 3))
-                            service('tee', directory + '/live-flash.json', stdin=None,
-                                    input=json.dumps(receipt) + '\n', text=True, capture_output=True, check=True)
-                            print(json.dumps(receipt), flush=True)
-                            return int(outcome != 'committed')
-                    time.sleep(2)
-                raise ValueError('no matching SSH and PID 1 receipt after reboot; CURRENT will boot on the next power cycle')
+                        raise ValueError('the persistent lease ended before the machine answered')
+                    return service('tail', '-c', '+' + str(offset + 1), directory + '/serial.txt',
+                                   capture_output=True, text=True, errors='replace', check=True).stdout
+
+                phase, running, new_boot = what_came_up(guest, read_serial, token, commit, boot_id)
+                at_ssh = time.monotonic()
+                recorded = json.loads(service('cat', f'{state}/live-flash/{token}.json',
+                                              capture_output=True, check=True).stdout)
+                if phase == 'new':
+                    if running != commit:
+                        raise ValueError(f'the new kernel says that it is {running}')
+                    # A boot manager before the one that takes a flash at once waits for this receipt.
+                    publish(guest, 'committed', (token + '\n').encode(), guard=f'test "$({HEALTH})" = {new_boot} && ')
+                outcome = 'committed' if phase == 'new' else 'rolled-back'
+                receipt = dict(result=outcome, token=token, commit=commit, previous=recorded['baseCommit'],
+                               bootId=new_boot, lease=lease, pid1='/sbin/init',
+                               commandToSsh=round(at_ssh - start, 3), rebootToSsh=round(at_ssh - from_reboot, 3))
+                service('tee', directory + '/live-flash.json', stdin=None,
+                        input=json.dumps(receipt) + '\n', text=True, capture_output=True, check=True)
+                print(json.dumps(receipt), flush=True)
+                return int(outcome != 'committed')
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f'metal-run: {error}', file=sys.stderr)
         return 1
