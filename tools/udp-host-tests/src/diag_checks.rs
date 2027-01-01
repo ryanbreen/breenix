@@ -209,8 +209,9 @@ fn a_unix_socket_tells_its_path_its_peer_and_who_waits() {
         state: 10,
         ino: Some(40),
         name: b"/run/x\0".to_vec(),
-        // Major 259, minor 0x12345, as stat(2) has them.
-        place: Some((0x0120_0000 | 259 << 8 | 0x3_0000 << 4 | 0x45, 12)),
+        // Major 259, minor 0x12345, as stat(2) has them, and a number of BreenFS, of which
+        // the low 32 bits go out.
+        place: Some((0x0120_0000 | 259 << 8 | 0x3_0000 << 4 | 0x45, 1 << 63 | 7 << 32 | 12)),
         peer: None,
         waiting: Some(vec![41, 0]),
         queues: (2, 5),

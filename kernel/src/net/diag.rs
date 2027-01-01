@@ -217,9 +217,9 @@ pub const MULTICAST_LOOP: u8 = 16;
 pub const TRANSPARENT: u8 = 32;
 pub const MULTICAST_ALL: u8 = 64;
 
-/// sock_diag(7) has 32 bits for an inode, and 0 is none.
+/// sock_diag(7) has the low 32 bits of an inode's number, and 0 is none.
 fn inode(ino: u64) -> u32 {
-    u32::try_from(ino).unwrap_or(0)
+    ino as u32
 }
 
 fn bytes(count: usize) -> u32 {
