@@ -179,7 +179,8 @@ pub(super) fn pressure() -> CaseResult {
         Ok::<(), String>(())
     })?;
     let waited = pressure_total("cpu", 0, "some")? - before;
-    want(waited >= 500_000, format!("{waited} microseconds of a second in which threads waited for a processor"))
+    want(waited >= 500_000, format!("{waited} microseconds of a second in which threads waited for a processor"))?;
+    Ok(())
 }
 
 /// One field of a /proc/meminfo reading, in kB.
@@ -253,7 +254,8 @@ pub(super) fn sysfs_node() -> CaseResult {
     let text = read(&format!("{NODE}/meminfo"))?;
     let of = |name: &str| meminfo_kb(&text, &format!("Node 0 {name}"));
     let (total, free, used) = (of("MemTotal")?, of("MemFree")?, of("MemUsed")?);
-    want(total == meminfo_kb(&read("/proc/meminfo")?, "MemTotal")? && free > 0 && free + used == total, text)
+    want(total == meminfo_kb(&read("/proc/meminfo")?, "MemTotal")? && free > 0 && free + used == total, text)?;
+    Ok(())
 }
 
 /// The rows of /proc/partitions and the folders of /sys/class/block name the
