@@ -1,14 +1,14 @@
 //! sock_diag(7)'s messages, filters, and closed sockets, against what a Linux
 //! machine answered to the same requests.
 
-use crate::errno::{ECONNABORTED, EINVAL, ENOENT, EPERM};
+use crate::errno::{EAGAIN, EBUSY, ECONNABORTED, EINVAL, ENOENT, EPERM};
 use crate::net::diag::*;
 use crate::net::ip::Ip;
 use crate::net::netlink::{requests_by, Answer, Request};
 use crate::net::socket_rows::{Inet, LISTEN};
 use crate::netlink_checks::message;
 use crate::socket::{addr::SockAddr, object::{Socket, SocketProto}, udp};
-use crate::{address, endpoint, send, tests::serial};
+use crate::{address, endpoint, recv, send, tests::serial};
 use std::sync::Arc;
 
 const ONE: u16 = 1;
@@ -255,7 +255,8 @@ fn a_packet_socket_hides_its_filter() {
 // Closed sockets
 
 /// A UDP socket is found by its ends. One that is closed for its program loses its peer,
-/// keeps a port that it asked for, and has its next call fail once.
+/// and has its next call fail once. As a Linux machine has it, it keeps a port that it asked
+/// for and receives there, and loses one that the kernel chose, but not the address.
 #[test]
 fn a_closed_udp_socket_keeps_its_port() {
     let _serial = serial();
@@ -273,6 +274,22 @@ fn a_closed_udp_socket_keeps_its_port() {
     }
     assert_eq!((send(&client, b"x", None), send(&client, b"x", None)), (Err(ECONNABORTED), Err(crate::errno::EDESTADDRREQ)));
     assert!(is(udp::find(false, at(5310), any), &bound) && udp::find(false, at(port), at(5310)).unwrap().is_none());
+    assert_eq!(recv(&bound, 9, 0).0, Err(ECONNABORTED));
+    assert_eq!(send(&client, b"more", Some(address(5310))), Ok(4));
+    assert_eq!(recv(&bound, 9, 0).0, Ok(4));
+
+    // One whose program asked for any port.
+    let sk = endpoint();
+    sk.ops().bind(&sk, &address(0)).unwrap();
+    let port = port_of(&sk);
+    let SocketProto::Udp(sock) = &sk.proto else { panic!() };
+    sock.abort(&sk);
+    assert_eq!(sk.ops().local_name(&sk), address(0));
+    assert!(udp::find(false, at(port), any).unwrap().is_none());
+    assert_eq!((recv(&sk, 9, 0).0, send(&sk, b"new", Some(address(5310)))), (Err(ECONNABORTED), Ok(3)));
+    assert_eq!(recv(&bound, 9, 0).1.from, Some(address(port_of(&sk))));
+    assert_eq!(send(&bound, b"back", Some(address(port_of(&sk)))), Ok(4));
+    assert_eq!(recv(&sk, 9, 0).0, Ok(4));
 }
 
 /// The ports that the kernel chose are told from those that a program named.
@@ -290,8 +307,8 @@ fn a_port_that_the_kernel_chose_is_automatic() {
     }
 }
 
-/// A raw socket's row has its protocol for a port. Closed for its program, it has no
-/// peer any more.
+/// A raw socket's row has its protocol for a port. Closed for its program, it is in no list
+/// and has no peer and no number any more, as on a Linux machine.
 #[test]
 fn a_closed_raw_socket_forgets_its_peer() {
     let _serial = serial();
@@ -300,12 +317,121 @@ fn a_closed_raw_socket_forgets_its_peer() {
     let SocketProto::Icmp(sock) = &raw.proto else { panic!() };
     let (row, _) = sock.row(&raw);
     assert_eq!((row.local, row.peer.0, row.state), ((Ip::from(LO), 89), Ip::from(LO), 1));
-    let listed = crate::socket::icmp::raw_sockets().unwrap();
-    assert!(listed.iter().any(|one| one.as_ptr() == Arc::as_ptr(&raw)));
+    let is_listed = || {
+        let listed = crate::socket::icmp::raw_sockets().unwrap();
+        listed.iter().any(|one| one.as_ptr() == Arc::as_ptr(&raw))
+    };
+    assert!(is_listed());
     sock.abort(&raw);
-    let (row, _) = sock.row(&raw);
-    assert_eq!((row.local, row.peer.0.is_any(), row.state), ((Ip::from([0; 4]), 89), true, 7));
+    assert!(!is_listed() && raw.ops().peer_name(&raw).is_err());
+    assert_eq!(raw.ops().local_name(&raw), SockAddr::Inet { addr: [0; 4], port: 0 });
     assert_eq!((raw.common.take_error(), raw.common.take_error()), (ECONNABORTED, 0));
+}
+
+/// Defect: after the error a raw socket received again. As on a Linux machine it still
+/// sends, and nothing comes to it, also once it has an address and a peer again.
+#[test]
+fn a_closed_raw_socket_receives_nothing_more() {
+    let _serial = serial();
+    let to = |v6: bool| if v6 {
+        SockAddr::Inet6 { addr: crate::net::ipv6::LOOPBACK, port: 0, scope_id: 0 }
+    } else {
+        address(0)
+    };
+    for v6 in [false, true] {
+        let open = || if v6 { crate::socket::icmp6::open_raw(58) } else { crate::socket::icmp::open(3, 1) };
+        let (raw, other) = (open().unwrap(), open().unwrap());
+        let echo = [if v6 { 128 } else { 8 }, 0, 0, 0, 0, 1, 0, 1];
+        let exchange = || {
+            assert_eq!(send(&other, &echo, Some(to(v6))), Ok(8));
+            assert!(recv(&other, 100, 0).0.is_ok());
+            recv(&raw, 100, 0).0
+        };
+        assert!(exchange().is_ok());
+        while recv(&raw, 100, 0).0.is_ok() {}
+        match &raw.proto {
+            SocketProto::Icmp(sock) => sock.abort(&raw),
+            SocketProto::Icmp6(sock) => sock.abort(&raw),
+            _ => panic!(),
+        }
+        assert_eq!((exchange(), exchange()), (Err(ECONNABORTED), Err(EAGAIN)));
+        assert_eq!(send(&raw, &echo, Some(to(v6))), Ok(8));
+        raw.ops().bind(&raw, &to(v6)).unwrap();
+        raw.ops().connect(&raw, &to(v6), false).unwrap();
+        assert_eq!(exchange(), Err(EAGAIN));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Lists
+
+const DONE: u16 = 3;
+const ERROR: u16 = 2;
+
+/// What a list tells: the kind of each message, and the local port of each socket.
+fn read_on(sk: &Arc<Socket>, cap: usize, kinds: &mut Vec<u16>, ports: &mut Vec<u16>) -> Option<usize> {
+    let (len, msg) = recv(sk, cap, 0);
+    assert_eq!((len.ok()?, msg.out_flags), (msg.data.len(), 0), "it fits");
+    let mut rest = &msg.data[..];
+    while !rest.is_empty() {
+        let len = u32::from_ne_bytes(rest[..4].try_into().unwrap()) as usize;
+        let kind = u16::from_ne_bytes([rest[4], rest[5]]);
+        match kind {
+            BY_FAMILY => ports.push(u16::from_be_bytes([rest[20], rest[21]])),
+            ERROR => assert_eq!(i32::from_ne_bytes(rest[16..20].try_into().unwrap()), -EBUSY),
+            _ => {}
+        }
+        kinds.push(kind);
+        rest = &rest[len.next_multiple_of(4)..];
+    }
+    Some(msg.data.len())
+}
+
+/// Defect: a list was made whole when it was asked for, in room for all that four of them
+/// shared. Whoever left four unread kept everybody else's from working.
+#[test]
+fn lists_left_unread_keep_nobody_from_another() {
+    let _serial = serial();
+    let bound = || {
+        let sk = endpoint();
+        sk.ops().bind(&sk, &address(0)).unwrap();
+        sk
+    };
+    let stays: Vec<_> = (0..3_000).map(|_| bound()).collect();
+    let mut goes: Vec<_> = (0..200).map(|_| bound()).collect();
+    let ask = |sk: &Arc<Socket>, body: &[u8]| send(sk, &message(BY_FAMILY, DUMP, body, &[]), None).unwrap();
+    let all = wants(2, 17, 0, !0, &[]);
+    let readers: Vec<_> = (0..12).map(|_| crate::socket::netlink::open(3, 4).unwrap()).collect();
+    for sk in &readers {
+        ask(sk, &all);
+        assert_eq!(sk.common.peek_error(), 0);
+        let (.., held) = crate::socket::netlink::proc_state(sk).unwrap();
+        assert!((1..=4096).contains(&held), "{held} bytes wait for a reader");
+    }
+    // A socket has one list at a time.
+    ask(&readers[0], &all);
+    let mut new = Vec::new();
+    for (at, sk) in readers.iter().enumerate() {
+        let (cap, mut kinds, mut ports) = (if at % 2 == 0 { 32_768 } else { 4_096 }, Vec::new(), Vec::new());
+        // Others close and open while it is read.
+        while read_on(sk, cap, &mut kinds, &mut ports).is_some() {
+            goes.pop();
+            new.push(bound());
+        }
+        assert_eq!(kinds.pop(), Some(DONE));
+        assert_eq!(kinds.iter().filter(|kind| **kind == ERROR).count(), usize::from(at == 0));
+        assert!(!kinds.contains(&DONE));
+        let listed: std::collections::HashSet<_> = ports.iter().copied().collect();
+        assert!(stays.iter().all(|sk| listed.contains(&port_of(sk))), "one of those that stay is missing");
+        assert_eq!(sk.common.take_error(), 0);
+    }
+    // Short ones are over at once, and one datagram may ask for several.
+    let one = |sk: &Arc<Socket>| wants(2, 17, 0, !0, &port_of(sk).to_be_bytes());
+    let both = [&stays[0], &stays[1]].map(|sk| message(BY_FAMILY, DUMP, &one(sk), &[])).concat();
+    send(&readers[1], &both, None).unwrap();
+    let (mut kinds, mut ports) = (Vec::new(), Vec::new());
+    while read_on(&readers[1], 4096, &mut kinds, &mut ports).is_some() {}
+    assert_eq!((kinds, ports), (vec![BY_FAMILY, DONE, BY_FAMILY, DONE], vec![port_of(&stays[0]), port_of(&stays[1])]));
 }
 
 fn port_of(sk: &Arc<Socket>) -> u16 {

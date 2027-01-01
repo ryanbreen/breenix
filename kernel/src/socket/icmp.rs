@@ -76,6 +76,8 @@ struct State {
     ident: Option<u16>,
     /// IP_HDRINCL: a raw socket's sends have their header.
     whole: bool,
+    /// It was closed for its program (`abort`).
+    closed: bool,
     rx: PacketQueue,
     errors: ErrorQueue,
 }
@@ -88,6 +90,7 @@ impl State {
             peer: None,
             ident: None,
             whole: false,
+            closed: false,
             rx: PacketQueue::new(),
             errors: ErrorQueue::new(),
         }
@@ -173,6 +176,11 @@ impl Registry {
     /// The raw sockets of a registry that has datagram sockets too.
     pub(super) fn copy_raw(&self, to: &mut Vec<Weak<Socket>>) -> Result<(), i32> {
         self.copy(to, |entry| entry.ident.is_none())
+    }
+
+    /// Drop the entry of a raw socket that is still open.
+    pub(super) fn expel(&self, sk: &Socket) {
+        self.with(|entries| entries.retain(|entry| !core::ptr::eq(entry.socket.as_ptr(), sk)));
     }
 
     #[cfg(test)]
@@ -419,11 +427,14 @@ impl IcmpSock {
         })
     }
 
-    /// Forget the peer, and have the next call fail (SOCK_DESTROY of sock_diag(7)).
+    /// Close a raw socket for its program, which still has it (SOCK_DESTROY of
+    /// sock_diag(7)). As on Linux it has no address, no peer, and no number any more, the
+    /// next call fails, and no packet comes to it again, though it may send.
     pub(crate) fn abort(&self, sk: &Socket) {
+        if is_icmp(sk) { &ICMP_SOCKETS } else { &RAW_SOCKETS }.expel(sk);
         self.with_state(|s| {
             s.peer = None;
-            s.source = ANY;
+            (s.local, s.source, s.closed) = (ANY, ANY, true);
         });
         sk.common.set_error(ECONNABORTED);
         sk.common.notify();
@@ -658,7 +669,7 @@ impl ProtoOps for IcmpSock {
     fn try_local_name(&self, sk: &Socket) -> Result<SockAddr, i32> {
         Ok(self.with_state(|s| SockAddr::Inet {
             addr: s.local_ip(),
-            port: if self.raw { sk.protocol } else { s.ident.unwrap_or(0) },
+            port: if self.raw && !s.closed { sk.protocol } else { s.ident.unwrap_or(0) },
         }))
     }
 

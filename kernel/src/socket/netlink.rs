@@ -5,8 +5,8 @@
 //!
 //! A send carries its requests out in the sender's thread and queues the
 //! answers (`net::rtnetlink`, `net::sock_diag`, `net::genetlink`,
-//! `net::firewall`), one datagram for each receive. The firewall's lists are made
-//! as they are read. A socket in a group is told of changes as well
+//! `net::firewall`), one datagram for each receive. The lists of the firewall and
+//! of sockets are made as they are read. A socket in a group is told of changes as well
 //! (`net::notices`, `net::genetlink`, `net::firewall`). When a
 //! socket has no room for what comes, it loses that, and says so with ENOBUFS
 //! unless NETLINK_NO_ENOBUFS is set, as netlink(7) has it.
@@ -18,7 +18,7 @@
 use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use super::addr::SockAddr;
 use super::datagram::poll_bits;
@@ -69,34 +69,33 @@ struct State {
     rx: VecDeque<(Vec<u8>, u32)>,
     /// What `rx` holds.
     bytes: usize,
-    /// A list of the firewall's that follows `rx`.
-    dump: Option<firewall::Dump>,
-    /// What lets `rx` hold more than the socket's buffer, until it is empty.
-    extra: Option<Extra>,
+    /// A list that follows `rx`, unless a reader makes its next part now.
+    dump: Option<Dump>,
+    /// A list was asked for and is not over. There is one at a time.
+    is_listing: bool,
 }
 
-/// Room for a list of sockets, which has as many as there are, and which a buffer of a
-/// usual size would lose whole. A few lists at a time have it.
-struct Extra;
+/// A list that is made as it is read.
+enum Dump {
+    Firewall(firewall::Dump),
+    Sockets(sock_diag::Dump),
+}
 
-impl Extra {
-    const LIMIT: usize = 8 << 20;
-    const AT_ONCE: usize = 4;
+impl Dump {
+    fn is_over(&self) -> bool {
+        match self {
+            Self::Firewall(dump) => dump.is_over(),
+            Self::Sockets(dump) => dump.is_over(),
+        }
+    }
 
-    fn take() -> Option<Self> {
-        let more = |taken| (taken < Self::AT_ONCE).then_some(taken + 1);
-        EXTRA_TAKEN.fetch_update(Ordering::AcqRel, Ordering::Acquire, more).ok().map(|_| Self)
+    fn next(&mut self, room: usize) -> Result<Vec<u8>, i32> {
+        match self {
+            Self::Firewall(dump) => dump.next(room),
+            Self::Sockets(dump) => dump.next(room),
+        }
     }
 }
-
-impl Drop for Extra {
-    fn drop(&mut self) {
-        EXTRA_TAKEN.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-/// How many `Extra` there are.
-static EXTRA_TAKEN: AtomicUsize = AtomicUsize::new(0);
 
 /// The open netlink sockets.
 static SOCKETS: IrqSpinLock<Vec<Weak<Socket>>> = IrqSpinLock::new(Vec::new());
@@ -104,7 +103,7 @@ static SOCKETS: IrqSpinLock<Vec<Weak<Socket>>> = IrqSpinLock::new(Vec::new());
 impl State {
     const fn new() -> Self {
         let options = Options { cap_ack: false, ext_ack: false };
-        Self { port: 0, options, quiet: false, groups: 0, rx: VecDeque::new(), bytes: 0, dump: None, extra: None }
+        Self { port: 0, options, quiet: false, groups: 0, rx: VecDeque::new(), bytes: 0, dump: None, is_listing: false }
     }
 
     /// The socket's address, given one now if it has none.
@@ -284,14 +283,26 @@ impl NetlinkSock {
 
     /// Carry out what a program sends to the firewall.
     fn ask_firewall(&self, sk: &Socket, data: &[u8], port: u32, options: Options) -> Result<(), i32> {
-        let busy = self.with_state(|s| s.dump.is_some());
+        let busy = self.with_state(|s| s.is_listing);
         let reply = firewall::answer(data, &firewall::asker(port, options, busy), tell_nftables)?;
-        let bytes = reply.answers.iter().map(Vec::len).sum();
-        self.queue(reply.answers.into_iter(), bytes, 0, sk.common.rcvbuf())?;
-        if let Some(dump) = reply.dump {
-            self.with_state(|s| s.dump = Some(dump));
-        }
-        Ok(())
+        self.reply(sk, reply.answers, reply.dump.map(Dump::Firewall))
+    }
+
+    /// Queue the answers to a program, and have a list follow them.
+    fn reply(&self, sk: &Socket, answers: Vec<Vec<u8>>, dump: Option<Dump>) -> Result<(), i32> {
+        let bytes = answers.iter().map(Vec::len).sum();
+        self.queue(answers.into_iter(), bytes, 0, sk.common.rcvbuf())?;
+        let Some(dump) = dump else { return Ok(()) };
+        // Another thread may have asked for one since. This one is dropped outside the
+        // lock then.
+        let late = self.with_state(|s| {
+            if s.is_listing {
+                return Some(dump);
+            }
+            (s.dump, s.is_listing) = (Some(dump), true);
+            None
+        });
+        if late.is_some() { Err(ENOBUFS) } else { Ok(()) }
     }
 
     /// Queue the next part of a list when nothing else is there, for a reader
@@ -302,14 +313,16 @@ impl NetlinkSock {
             return Ok(());
         };
         let room = if room < 4096 { 8192 } else { room.min(32768) };
-        let part = dump.next(room)?;
-        let len = part.len();
+        let part = dump.next(room);
         self.with_state(|s| {
+            // Without this part there is no rest: its reader hears of that.
+            s.is_listing = false;
+            let part = part?;
             s.rx.try_reserve(1).map_err(|_| ENOBUFS)?;
+            s.bytes += part.len();
             s.rx.push_back((part, 0));
-            s.bytes += len;
             if !dump.is_over() {
-                s.dump = Some(dump);
+                (s.dump, s.is_listing) = (Some(dump), true);
             }
             Ok::<(), i32>(())
         })?;
@@ -366,22 +379,15 @@ impl ProtoOps for NetlinkSock {
             return Ok(msg.data.len());
         }
         let room = sk.common.rcvbuf();
-        let extra = if sk.protocol == NETLINK_SOCK_DIAG { Extra::take() } else { None };
-        let limit = if extra.is_some() { room.max(Extra::LIMIT) } else { room };
-        let answer = match sk.protocol {
-            NETLINK_SOCK_DIAG => sock_diag::answer,
-            NETLINK_GENERIC => genetlink::answer,
-            _ => rtnetlink::answer,
-        };
-        let queued = answer(msg.data, port, options, limit).and_then(|answers| {
-            let bytes = answers.iter().map(Vec::len).sum();
-            self.queue(answers.into_iter(), bytes, 0, limit)?;
-            if let Some(extra) = extra.filter(|_| bytes > room) {
-                // One that it has already is dropped outside the lock.
-                let _former = self.with_state(|s| if s.rx.is_empty() { Some(extra) } else { s.extra.replace(extra) });
+        let answered = match sk.protocol {
+            NETLINK_SOCK_DIAG => {
+                let busy = self.with_state(|s| s.is_listing);
+                sock_diag::answer(msg.data, port, options, room, busy)
             }
-            Ok(())
-        });
+            NETLINK_GENERIC => genetlink::answer(msg.data, port, options, room).map(|answers| (answers, None)),
+            _ => rtnetlink::answer(msg.data, port, options, room).map(|answers| (answers, None)),
+        };
+        let queued = answered.and_then(|(answers, dump)| self.reply(sk, answers, dump.map(Dump::Sockets)));
         self.queued(sk, queued);
         Ok(msg.data.len())
     }
@@ -417,9 +423,6 @@ impl ProtoOps for NetlinkSock {
                 if msg.flags & MSG_PEEK == 0 {
                     s.rx.pop_front();
                     s.bytes -= len;
-                    if s.rx.is_empty() {
-                        s.extra = None;
-                    }
                 }
                 Some(Ok(if msg.flags & MSG_TRUNC != 0 { len } else { n }))
             })

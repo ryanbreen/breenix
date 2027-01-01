@@ -334,6 +334,44 @@ fn listener_close_resets_pending_connections() {
     drop(l);
     assert!(matches!(receive(&c, 1, 0), Err(104)));
 }
+/// Defect: shutdown(2) of a listening socket was ENOTCONN, and another thread's accept
+/// slept on. As on Linux it ends with EINVAL, those that wait are accepted first, and
+/// nobody else connects.
+#[test]
+fn a_shutdown_ends_the_accept_of_another_thread() {
+    use std::sync::atomic::Ordering::Acquire;
+    for (how, name, polled) in [(0, b"shut-rd", 0x2001), (2, b"shut-rw", 0x2011)] {
+        let name = SockAddr::Unix(UnixName::Abstract(name.to_vec()));
+        let server = sk(1);
+        server.ops().bind(&server, &name).unwrap();
+        assert_eq!(server.ops().shutdown(&server, how), Err(107), "it does not listen yet");
+        server.ops().listen(&server, 5).unwrap();
+        let sleeper = server.clone();
+        let task = std::thread::spawn(move || sleeper.ops().accept(&sleeper, false).map(|_| ()));
+        while !server.common.waiting.load(Acquire) {
+            std::thread::yield_now();
+        }
+        // Nobody who accepts minds that it writes no more.
+        server.ops().shutdown(&server, 1).unwrap();
+        assert_eq!(server.ops().poll(&server), 0);
+        server.ops().shutdown(&server, how).unwrap();
+        assert_eq!(task.join().unwrap(), Err(22));
+        assert_eq!(server.ops().poll(&server), 0x2011);
+        assert_eq!(server.ops().accept(&server, true).err(), Some(11));
+        assert_eq!(sk(1).ops().connect(&sk(1), &name, true), Err(111));
+
+        let server = sk(1);
+        let name = SockAddr::Unix(UnixName::Abstract(vec![how + b'0']));
+        server.ops().bind(&server, &name).unwrap();
+        server.ops().listen(&server, 5).unwrap();
+        let client = sk(1);
+        client.ops().connect(&client, &name, true).unwrap();
+        server.ops().shutdown(&server, how).unwrap();
+        assert!(server.ops().accept(&server, false).is_ok());
+        assert_eq!(server.ops().accept(&server, false).err(), Some(22));
+        assert_eq!(server.ops().poll(&server), polled);
+    }
+}
 #[test]
 fn datagram_nonblocking_sender_gets_space_and_close_notifications() {
     let (a, b) = pair(2);

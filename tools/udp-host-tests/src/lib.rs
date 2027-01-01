@@ -26,6 +26,21 @@ pub mod syscall {
 }
 /// The caller's identity, held where a check sets it.
 pub mod process {
+    /// The namespaces of every caller and reader are the first ones.
+    pub mod user_ns {
+        #[derive(Clone)]
+        pub struct UserNs;
+        impl UserNs {
+            pub fn uid(&self, user: crate::attrs::Kuid) -> u32 {
+                user.number()
+            }
+        }
+    }
+    pub mod namespaces {
+        pub fn user_ns() -> super::user_ns::UserNs {
+            super::user_ns::UserNs
+        }
+    }
     pub mod privilege {
         std::thread_local! {
             pub static EUID: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };

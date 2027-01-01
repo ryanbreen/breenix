@@ -9,7 +9,7 @@
 use alloc::vec::Vec;
 
 use super::ip::Ip;
-use super::netlink::{malformed, unsupported, Answer, Attributes, Refusal, Request, Writer, AF_INET, AF_INET6};
+use super::netlink::{malformed, unsupported, Answer, Attributes, Refusal, Request, To, Writer, AF_INET, AF_INET6};
 use super::socket_rows::{Inet, LISTEN};
 use crate::syscall::errno::{ENOENT, ENOMEM, EPERM};
 
@@ -238,7 +238,7 @@ impl Answer {
     /// `info` what its connection tells.
     pub fn inet(
         &mut self,
-        request: &Request,
+        to: impl Into<To>,
         wanted: &InetWanted,
         row: &Inet,
         own: Option<&Traits>,
@@ -258,7 +258,7 @@ impl Answer {
             bytes[..4].copy_from_slice(&ip.v4_part());
             bytes
         };
-        self.message(request, BY_FAMILY, 0, |m| {
+        self.message(to, BY_FAMILY, 0, |m| {
             m.put(&[if wanted.v6 { AF_INET6 } else { AF_INET }, row.state, row.timer, retries.min(255) as u8]);
             m.put(&row.local.1.to_be_bytes());
             m.put(&row.peer.1.to_be_bytes());
@@ -542,8 +542,8 @@ fn device(stat: u64) -> u32 {
 
 impl Answer {
     /// One UNIX socket as `struct unix_diag_msg`, with what `wanted` shows.
-    pub fn unix(&mut self, request: &Request, wanted: &UnixWanted, row: &UnixRow) {
-        self.message(request, BY_FAMILY, 0, |m| {
+    pub fn unix(&mut self, to: impl Into<To>, wanted: &UnixWanted, row: &UnixRow) {
+        self.message(to, BY_FAMILY, 0, |m| {
             m.put(&[AF_UNIX, row.kind, row.state, 0]);
             m.put(&inode(row.ino.unwrap_or(0)).to_ne_bytes());
             m.put(&row.ino.unwrap_or(0).to_ne_bytes());
@@ -620,9 +620,9 @@ pub struct PacketRow {
 impl Answer {
     /// One packet socket as `struct packet_diag_msg`, with what `wanted` shows. What
     /// its filter is is for the privileged: the others have an empty one in its place.
-    pub fn packet(&mut self, request: &Request, wanted: &PacketWanted, row: &PacketRow, privileged: bool) {
+    pub fn packet(&mut self, to: impl Into<To>, wanted: &PacketWanted, row: &PacketRow, privileged: bool) {
         let shows = |what: u32| wanted.show & what != 0;
-        self.message(request, BY_FAMILY, 0, |m| {
+        self.message(to, BY_FAMILY, 0, |m| {
             m.put(&[AF_PACKET, row.kind]);
             m.put(&row.protocol.to_ne_bytes());
             m.put(&inode(row.ino).to_ne_bytes());

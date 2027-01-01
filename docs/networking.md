@@ -316,10 +316,16 @@ A request can have a filter of addresses, ports, interfaces, marks, and states. 
 the kernel checks it before it runs it: each step has to be whole, and may only lead further on, so a
 run takes no more steps than the program has. A user without CAP_NET_ADMIN sees every socket, as in
 `/proc/net/tcp`, but not the marks and the filters of packet sockets, and cannot ask by mark.
-One with it can close another's TCP, UDP, or raw socket (`ss -K`): its program gets ECONNABORTED.
+One with it can close another's TCP, UDP, or raw socket (`ss -K`): its program gets ECONNABORTED,
+or EINVAL from accept(2). As on Linux, a UDP socket whose program named the port goes on receiving
+there, a raw one receives nothing more, and both can still send.
 
-A list takes a few sockets at a time out of each table, and asks each for itself with no table
-held, so no sender waits for a long one.
+A list is made in parts as its reader reads it, 32 KiB at most each, and one that nobody reads
+holds no more than 4 KiB, or one socket where that has more to tell. A socket has one list at a
+time, and a request for a second one is EBUSY. A part takes a few sockets at a time out of a table,
+and asks each for itself with no table held, so no sender waits for a long list. Every socket that
+is there all the time is in the list. One that changes, opens, or closes meanwhile may be missing or
+there twice, and the list ends however many open.
 
 These differ from Linux: a TCP socket that is bound, and neither listens nor is connected, is not
 listed, and a UNIX datagram socket says 0 for what it sent and nobody read yet.

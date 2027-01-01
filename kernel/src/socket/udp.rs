@@ -229,6 +229,10 @@ impl UdpSock {
                 let number = registry.last + 1;
                 registry.add(Binding { bound, port, number, reuse, group, owner: owner.clone() })?;
                 state.local = Some((bound, port));
+                if !automatic {
+                    // `abort` can have left one.
+                    state.source = None;
+                }
                 state.number = number;
                 state.group = group;
                 state.autobound = automatic;
@@ -250,8 +254,11 @@ impl UdpSock {
     }
     /// Forget the peer, and a port that came with it.
     fn disconnect(&self) {
-        let automatic = with_locked_masked(self, |s| s.autobound);
-        if automatic {
+        self.forget_peer(with_locked_masked(self, |s| s.autobound));
+    }
+    /// Forget the peer, and with `port` the port.
+    fn forget_peer(&self, port: bool) {
+        if port {
             with_registry(|registry| {
                 with_locked_masked(self, |s| {
                     if let Some((_, port)) = s.local.take() {
@@ -267,10 +274,17 @@ impl UdpSock {
             s.source = None;
         });
     }
-    /// Close the socket for its program, which still has it: it has no peer, and the
-    /// next call fails (SOCK_DESTROY of sock_diag(7)).
+    /// Close the socket for its program, which still has it (SOCK_DESTROY of
+    /// sock_diag(7)). As on Linux it has no peer, the next call fails, and a port that
+    /// the kernel chose is gone, but not the address. One that its program named stays,
+    /// and datagrams still come to it.
     pub(crate) fn abort(&self, sk: &Socket) {
-        self.disconnect();
+        let (chosen, local) = with_locked_masked(self, |s| (s.chosen, s.local));
+        self.forget_peer(chosen);
+        if let Some((bound, _)) = local.filter(|(bound, _)| chosen && !bound.addr.is_any()) {
+            // What the next port is bound with.
+            with_locked_masked(self, |s| s.source = Some(bound.addr));
+        }
         sk.common.set_error(ECONNABORTED);
         sk.common.notify();
     }
@@ -895,33 +909,49 @@ fn transmit(sk: &Socket, header: &Header, data: &[u8]) -> Result<(), crate::net:
     inet6::output(src, dst, ipv6::UDP, marks, &packet, sender)
 }
 
-/// Every socket bound when the first hold of the registry begins, once: one that
-/// binds again meanwhile gets a later number, and a step that meets such a number goes
-/// on at the next port. Upgrade and drop socket references outside
-/// the registry lock.
+/// Every socket bound when the first hold of the registry begins, once. Upgrade and drop
+/// socket references outside the registry lock.
 pub fn bound_sockets() -> Result<Vec<Weak<Socket>>, i32> {
     let mut sockets = Vec::new();
-    let (mut port, mut last, mut newest) = (0, 0, u64::MAX);
-    loop {
-        sockets.try_reserve(COPIED_AT_ONCE).map_err(|_| ENOMEM)?;
-        let more = with_registry(|registry| {
-            newest = newest.min(registry.last);
-            for _ in 0..COPIED_AT_ONCE {
-                if let Some(binding) = registry.after(port, last).first().filter(|b| b.number <= newest) {
-                    last = binding.number;
-                    sockets.push(binding.owner.clone());
-                } else {
-                    let next = port.checked_add(1).and_then(|next| registry.used.first_from(next));
-                    let Some(next) = next else { return false };
-                    (port, last) = (next, 0);
-                }
-            }
-            true
-        });
-        if !more {
-            return Ok(sockets);
-        }
+    let (mut place, mut newest) = (Some((0, 0)), u64::MAX);
+    while let Some(from) = place {
+        let (some, next) = bound_after(from, &mut newest)?;
+        sockets.try_reserve(some.len()).map_err(|_| ENOMEM)?;
+        sockets.extend(some.into_iter().map(|(_, socket)| socket));
+        place = next;
     }
+    Ok(sockets)
+}
+
+/// A place in the list of the bindings: a port, and the number of the last one there.
+pub type BoundAt = (u16, u64);
+
+/// The sockets that one hold of the registry finds after `from`, each with its place, and
+/// where the next one begins. A first hold lowers `newest` to the last number there is:
+/// one that binds again meanwhile gets a later number, and a step that meets such a number
+/// goes on at the next port.
+pub fn bound_after(
+    from: BoundAt,
+    newest: &mut u64,
+) -> Result<(Vec<(BoundAt, Weak<Socket>)>, Option<BoundAt>), i32> {
+    let (mut port, mut last) = from;
+    let mut some = Vec::new();
+    some.try_reserve_exact(COPIED_AT_ONCE).map_err(|_| ENOMEM)?;
+    let more = with_registry(|registry| {
+        *newest = registry.last.min(*newest);
+        for _ in 0..COPIED_AT_ONCE {
+            if let Some(binding) = registry.after(port, last).first().filter(|b| b.number <= *newest) {
+                last = binding.number;
+                some.push(((port, last), binding.owner.clone()));
+            } else {
+                let next = port.checked_add(1).and_then(|next| registry.used.first_from(next));
+                let Some(next) = next else { return false };
+                (port, last) = (next, 0);
+            }
+        }
+        true
+    });
+    Ok((some, more.then_some((port, last))))
 }
 /// The socket of a family with these ends. One without a peer has port 0 there.
 pub fn find(v6: bool, local: (Ip, u16), peer: (Ip, u16)) -> Result<Option<Arc<Socket>>, i32> {

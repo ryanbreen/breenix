@@ -183,6 +183,31 @@ pub mod udp;
 pub mod tcp {
     use super::ip::Ip;
     use super::ipv6::Ipv6Packet;
+    use super::socket_rows::Inet;
+    use crate::socket::object::Socket;
+    use std::sync::Weak;
+
+    // No TCP socket is here to be listed or closed.
+    pub mod info {
+        pub type Info = [u8; 0];
+    }
+    pub type Listed = (Inet, Option<Weak<Socket>>, Option<info::Info>);
+    type Place = (usize, usize);
+    pub struct List;
+    impl List {
+        pub fn new(_v6: bool, _info: bool) -> Self {
+            Self
+        }
+        pub fn part(&self, _: Place) -> Result<(Vec<(Place, Listed)>, Option<Place>), i32> {
+            Ok((Vec::new(), None))
+        }
+    }
+    pub fn find(_v6: bool, _local: (Ip, u16), _peer: (Ip, u16)) -> Option<(u64, Listed)> {
+        None
+    }
+    pub fn tcp_abort(_: &ConnectionId, _number: u64) -> bool {
+        false
+    }
 
     #[cfg(test)]
     pub const TCP_HEADER_MIN_SIZE: usize = 20;
@@ -370,9 +395,8 @@ pub mod rtnetlink {
         Ok(Vec::new())
     }
 }
-pub mod sock_diag {
-    pub use super::rtnetlink::answer;
-}
+#[path = "../../../kernel/src/net/sock_diag.rs"]
+pub mod sock_diag;
 pub mod genetlink {
     pub use super::rtnetlink::answer;
 }

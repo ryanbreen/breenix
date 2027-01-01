@@ -306,6 +306,8 @@ pub struct Answer {
     port: u32,
     ready: Vec<Vec<u8>>,
     open: Vec<u8>,
+    /// What each of them may have.
+    datagram: usize,
     /// How many bytes more they may have.
     room: usize,
     failed: bool,
@@ -374,7 +376,40 @@ pub struct Options {
 impl Answer {
     /// To the socket with this port.
     pub fn new(port: u32, room: usize) -> Self {
-        Self { port, ready: Vec::new(), open: Vec::new(), room, failed: false }
+        Self { port, ready: Vec::new(), open: Vec::new(), datagram: DATAGRAM, room, failed: false }
+    }
+
+    /// For the next part of a list (`full`), in a datagram of `datagram` bytes or less.
+    pub(super) fn part(port: u32, datagram: usize) -> Self {
+        Self { datagram, ..Self::new(port, usize::MAX) }
+    }
+
+    /// The datagram of a part, once a message did not fit, which is not in it then.
+    pub(super) fn full(&mut self) -> Result<Option<Vec<u8>>, i32> {
+        if self.failed {
+            return Err(ENOBUFS);
+        }
+        Ok((!self.ready.is_empty()).then(|| self.ready.swap_remove(0)))
+    }
+
+    /// Whether a datagram of the usual size still fits.
+    pub(super) fn has_room(&self) -> bool {
+        !self.failed && self.room >= DATAGRAM
+    }
+
+    /// Put a whole datagram after the others.
+    pub(super) fn push(&mut self, datagram: Vec<u8>) {
+        self.close();
+        self.room = self.room.saturating_sub(datagram.len());
+        self.failed |= self.ready.try_reserve(1).is_err();
+        if !self.failed {
+            self.ready.push(datagram);
+        }
+    }
+
+    /// The end of a list.
+    pub(super) fn done(&mut self, to: impl Into<To>) {
+        self.message(to, NLMSG_DONE, 0, |m| m.put(&[0; 4]));
     }
 
     /// Whether the answers are lost, and no more are worth making.
@@ -400,7 +435,7 @@ impl Answer {
         self.room -= bytes.len();
         let len = bytes.len() as u32;
         bytes[..4].copy_from_slice(&len.to_ne_bytes());
-        if !self.open.is_empty() && self.open.len() + bytes.len() > DATAGRAM {
+        if !self.open.is_empty() && self.open.len() + bytes.len() > self.datagram {
             self.close();
         }
         if self.open.is_empty() {
@@ -426,7 +461,7 @@ impl Answer {
     /// what became of it, when it failed or asked for that.
     pub fn end(&mut self, request: &Request, result: Result<(), Refusal>, options: Options) {
         let refusal = match result {
-            Ok(()) if request.dumps() => return self.message(request, NLMSG_DONE, 0, |m| m.put(&[0; 4])),
+            Ok(()) if request.dumps() => return self.done(request),
             Ok(()) if request.flags & ACK == 0 => return,
             Ok(()) => Refusal::from(0),
             Err(refusal) => refusal,

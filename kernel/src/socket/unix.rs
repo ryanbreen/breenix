@@ -619,7 +619,7 @@ impl ProtoOps for UnixSock {
                 }
                 let proto = Self::of(&listener);
                 let mut state = proto.inner.lock();
-                if !state.listening || state.released {
+                if !state.listening || state.released || listener.common.shut_rd() {
                     return Err(ECONNREFUSED);
                 }
                 if state.pending.len() >= state.backlog {
@@ -675,7 +675,10 @@ impl ProtoOps for UnixSock {
             if !state.listening {
                 return Some(Err(EINVAL));
             }
-            let accepted = state.pending.front()?;
+            let Some(accepted) = state.pending.front() else {
+                // After a shutdown nobody comes any more (`shutdown`).
+                return (sk.common.shut_rd() && !nonblock).then_some(Err(EINVAL));
+            };
             let mut child = Self::of(&accepted.socket).inner.lock();
             let name = match copy_name(&child.peer_name) {
                 Ok(name) => name,
@@ -904,7 +907,13 @@ impl ProtoOps for UnixSock {
         if how > 2 {
             return Err(EINVAL);
         }
-        if !self.inner.lock().connected {
+        // One that listens refuses connections from then on, and accept gives those that
+        // wait and then no more.
+        let (connected, listening) = {
+            let state = self.inner.lock();
+            (state.connected, state.listening)
+        };
+        if !connected && !listening {
             return Err(ENOTCONN);
         }
         sk.common.set_shut(how);
@@ -953,7 +962,8 @@ impl ProtoOps for UnixSock {
             )
         };
         if listening {
-            return if queued { 1 } else { 0 };
+            let (ended, closed) = (sk.common.shut_rd(), sk.common.shut_rd() && sk.common.shut_wr());
+            return u16::from(queued || ended) | u16::from(ended) << 13 | u16::from(closed) << 4;
         }
         let peer_gone = connected && peer.is_none();
         let eof = self.kind != DGRAM && (read_closed || peer_gone || sk.common.shut_rd());

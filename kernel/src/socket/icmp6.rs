@@ -74,6 +74,8 @@ struct State {
     unwanted: [u32; 8],
     /// Where the checksum of a raw socket's messages is.
     checksum_at: Option<u16>,
+    /// It was closed for its program (`abort`).
+    closed: bool,
     rx: PacketQueue,
     errors: ErrorQueue,
 }
@@ -88,6 +90,7 @@ impl State {
             ident: None,
             unwanted: [0; 8],
             checksum_at: None,
+            closed: false,
             rx: PacketQueue::new(),
             errors: ErrorQueue::new(),
         }
@@ -261,11 +264,12 @@ impl Icmp6Sock {
         })
     }
 
-    /// Forget the peer, and have the next call fail (SOCK_DESTROY of sock_diag(7)).
+    /// Close a raw socket for its program, which still has it, as `icmp.rs` does.
     pub(crate) fn abort(&self, sk: &Socket) {
+        ICMP6_SOCKETS.expel(sk);
         self.with_state(|s| {
             s.peer = None;
-            s.source = UNSPECIFIED;
+            (s.local, s.source, s.closed) = (UNSPECIFIED, UNSPECIFIED, true);
         });
         sk.common.set_error(ECONNABORTED);
         sk.common.notify();
@@ -481,7 +485,7 @@ impl ProtoOps for Icmp6Sock {
     /// The port is a raw socket's protocol, and a datagram socket's identifier.
     fn try_local_name(&self, sk: &Socket) -> Result<SockAddr, i32> {
         Ok(self.with_state(|s| {
-            let port = if self.raw { sk.protocol } else { s.ident.unwrap_or(0) };
+            let port = if self.raw && !s.closed { sk.protocol } else { s.ident.unwrap_or(0) };
             let local = s.local_ip().into();
             named(true, local, port, link_by(local))
         }))

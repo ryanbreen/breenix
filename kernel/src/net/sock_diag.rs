@@ -6,21 +6,23 @@
 //! one with CAP_NET_ADMIN learns of marks and of a packet socket's filter, may ask for
 //! sockets by mark, and may close one.
 //!
-//! A list takes a short hold of each table for a few sockets at a time, then asks each
-//! socket for itself, with no table held.
+//! A list is made in parts, as its reader reads it (`Dump`): a short hold of a table for a
+//! few sockets at a time, and then each is asked for itself, with no table held. So it
+//! takes no more memory than a datagram until then. A socket that changes meanwhile may be
+//! missing or there twice, and one that is there all the time is never missing.
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 
-use super::diag::{self, InetWanted, Protocol, Traits, UnixWanted, Wanted, DESTROY};
+use super::diag::{self, InetWanted, Protocol, Traits, UnixRow, UnixWanted, Wanted, DESTROY};
 use super::ip::Ip;
-use super::netlink::{requests_by, unsupported, Answer, Options, Refusal, Request};
+use super::netlink::{requests_by, unsupported, Answer, Options, Refusal, Request, To};
 use super::{socket_rows::Inet, tcp};
 use crate::process::privilege::{require, Operation};
 use crate::process::user_ns::UserNs;
-use crate::socket::object::{unix_sockets, Socket, SocketProto};
+use crate::socket::object::{next_ino, unix_sockets, unix_sockets_before, Socket, SocketProto};
 use crate::socket::{icmp, icmp6, packet, udp};
-use crate::syscall::errno::{EBUSY, ENOENT, EOPNOTSUPP, ESTALE};
+use crate::syscall::errno::{EBUSY, ENOENT, ENOMEM, EOPNOTSUPP, ESTALE};
 
 const AF_INET6: u16 = 10;
 
@@ -28,64 +30,263 @@ const AF_INET6: u16 = 10;
 const WALKS: usize = 16;
 
 /// Who asks.
+#[derive(Clone)]
 struct Reader {
     namespace: UserNs,
     privileged: bool,
 }
 
+/// What comes of a datagram: the datagrams that answer it, and a list that goes on after
+/// them as it is read.
+pub type Reply = (Vec<Vec<u8>>, Option<Dump>);
+
 /// Answer the requests in `data` for the socket with `port`, as
-/// `rtnetlink::answer` does its own.
-pub fn answer(data: &[u8], port: u32, options: Options, limit: usize) -> Result<Vec<Vec<u8>>, i32> {
+/// `rtnetlink::answer` does its own. With `busy`, a list that it asked for before is not
+/// over.
+pub fn answer(data: &[u8], port: u32, options: Options, limit: usize, busy: bool) -> Result<Reply, i32> {
     let mut answer = Answer::new(port, limit);
     let reader = Reader {
         namespace: crate::process::namespaces::user_ns(),
         privileged: require(Operation::NetAdmin).is_ok(),
     };
-    let mut walks = WALKS;
+    let (mut walks, mut dump) = (WALKS, None);
     for request in requests_by(data, |request| request.kind != DESTROY) {
-        let result = carry_out(&request, &reader, &mut walks, &mut answer);
+        let result = if request.dumps() {
+            // As with the firewall's, a socket has one list at a time.
+            let begun = if busy || dump.is_some() { Err(EBUSY.into()) } else { begin(&request, &reader, &mut walks, port) };
+            match begun {
+                Ok(mut list) => {
+                    // A short one is over at once, and another can follow it.
+                    if answer.has_room() {
+                        answer.push(list.next(FIRST)?);
+                    }
+                    dump = Some(list).filter(|list| !list.is_over());
+                    continue;
+                }
+                Err(refusal) => Err(refusal),
+            }
+        } else {
+            carry_out(&request, &reader, &mut walks, &mut answer)
+        };
         answer.end(&request, result, options);
         if answer.failed() {
             break;
         }
     }
-    answer.finish()
+    Ok((answer.finish()?, dump))
 }
 
-fn carry_out(request: &Request, reader: &Reader, walks: &mut usize, answer: &mut Answer) -> Result<(), Refusal> {
-    let destroys = request.kind == DESTROY;
-    if !destroys && request.kind != diag::BY_FAMILY {
+fn walk(walks: &mut usize) -> Result<(), Refusal> {
+    *walks = walks.checked_sub(1).ok_or(EBUSY)?;
+    Ok(())
+}
+
+fn begin(request: &Request, reader: &Reader, walks: &mut usize, port: u32) -> Result<Dump, Refusal> {
+    let wanted = wanted(request, reader)?;
+    walk(walks)?;
+    Ok(Dump::new(wanted, reader.clone(), request.into(), port))
+}
+
+fn wanted(request: &Request, reader: &Reader) -> Result<Wanted, Refusal> {
+    if !matches!(request.kind, DESTROY | diag::BY_FAMILY) {
         return Err(unsupported("Sockets are listed or closed here, and nothing else"));
     }
-    let wanted = Wanted::parse(request, reader.privileged)?;
-    let is_walk = !matches!(&wanted, Wanted::Inet(one) if !request.dumps() && !matches!(one.protocol, Protocol::Raw(_)));
-    if is_walk {
-        *walks = walks.checked_sub(1).ok_or(EBUSY)?;
+    Wanted::parse(request, reader.privileged)
+}
+
+/// A request for one socket.
+fn carry_out(request: &Request, reader: &Reader, walks: &mut usize, answer: &mut Answer) -> Result<(), Refusal> {
+    let wanted = wanted(request, reader)?;
+    if !matches!(&wanted, Wanted::Inet(one) if !matches!(one.protocol, Protocol::Raw(_))) {
+        walk(walks)?;
     }
     match wanted {
-        Wanted::Inet(wanted) if destroys => destroy(&wanted, reader),
-        _ if destroys => Err(EOPNOTSUPP.into()),
-        Wanted::Inet(wanted) if request.dumps() => list(request, &wanted, reader, answer),
+        Wanted::Inet(wanted) if request.kind == DESTROY => destroy(&wanted, reader),
         Wanted::Inet(wanted) => {
-            let (row, socket, info) = find(&wanted)?;
+            let (_, row, socket, info) = find(&wanted)?;
             let own = socket.as_deref().map(|socket| traits(socket, reader));
             answer.inet(request, &wanted, &row, own.as_ref(), info.as_ref().map(|info| &info[..]), reader.privileged);
             Ok(())
         }
-        Wanted::Unix(wanted) => unix(request, &wanted, reader, answer),
-        Wanted::Packet(wanted) => {
-            for socket in packet::sockets()?.iter().filter_map(Weak::upgrade) {
-                let SocketProto::Packet(sock) = &socket.proto else { continue };
-                let mut row = sock.row(&socket)?;
-                (row.uid, row.buffers) = (reader.namespace.uid(socket.common.uid), buffers(&socket));
-                answer.packet(request, &wanted, &row, reader.privileged);
-                if answer.failed() {
-                    break;
+        Wanted::Unix(wanted) if request.kind != DESTROY => unix(request, &wanted, reader, answer),
+        _ => Err(EOPNOTSUPP.into()),
+    }
+}
+
+impl Reader {
+    fn unix_row(&self, wanted: &UnixWanted, socket: &Socket) -> Result<UnixRow, i32> {
+        let SocketProto::Unix(sock) = &socket.proto else { return Err(ENOENT) };
+        let mut row = sock.row(socket, wanted.shows_waiting())?;
+        (row.uid, row.buffers) = (self.namespace.uid(socket.common.uid), buffers(socket));
+        Ok(row)
+    }
+}
+
+/// A place in a list: a table or a port, and where there. Each kind of socket has its own
+/// (`Dump::some`).
+type Place = (usize, u64);
+
+/// A socket of a list.
+enum One {
+    Tcp(tcp::Listed),
+    Other(Weak<Socket>),
+}
+
+/// A list on its way to a program, made as that reads it.
+pub struct Dump {
+    wanted: Wanted,
+    reader: Reader,
+    to: To,
+    port: u32,
+    connections: tcp::List,
+    /// A UDP port's binding has a lower number than this, or the same one. Another socket
+    /// has a lower one. So no list goes on for as long as others open.
+    newest: u64,
+    /// What comes next, or None after the last socket.
+    place: Option<Place>,
+    ended: bool,
+}
+
+/// How much the part of a list has that is made before anyone reads.
+const FIRST: usize = 4096;
+
+impl Dump {
+    fn new(wanted: Wanted, reader: Reader, to: To, port: u32) -> Self {
+        let (v6, info) = match &wanted {
+            Wanted::Inet(wanted) => (wanted.v6, wanted.asks_info()),
+            _ => (false, false),
+        };
+        let (place, newest) = match &wanted {
+            Wanted::Inet(InetWanted { protocol: Protocol::Tcp, .. }) | Wanted::Unix(_) => ((0, u64::MAX), 0),
+            Wanted::Inet(InetWanted { protocol: Protocol::Udp, .. }) => ((0, 0), u64::MAX),
+            _ => ((0, 0), next_ino()),
+        };
+        Self { wanted, reader, to, port, connections: tcp::List::new(v6, info), newest, place: Some(place), ended: false }
+    }
+
+    /// Whether all of it has been made.
+    pub fn is_over(&self) -> bool {
+        self.ended
+    }
+
+    /// Its next datagram, of `room` bytes or less unless one socket alone is longer.
+    pub fn next(&mut self, room: usize) -> Result<Vec<u8>, i32> {
+        let mut answer = Answer::part(self.port, room);
+        while let Some(place) = self.place {
+            let (some, next) = self.some(place)?;
+            for (place, one) in some {
+                self.tell(one, &mut answer)?;
+                if let Some(full) = answer.full()? {
+                    return Ok(full);
                 }
+                self.place = Some(place);
             }
-            Ok(())
+            self.place = next;
+        }
+        answer.done(self.to);
+        if let Some(full) = answer.full()? {
+            return Ok(full);
+        }
+        self.ended = true;
+        Ok(answer.finish()?.pop().unwrap_or_default())
+    }
+
+    /// The sockets that a short hold of their table finds from `place` on, each with the
+    /// place after it, and where the next ones are.
+    fn some(&mut self, place: Place) -> Result<(Vec<(Place, One)>, Option<Place>), i32> {
+        let (table, at) = place;
+        let mut some = Vec::new();
+        let next = match &self.wanted {
+            Wanted::Inet(InetWanted { protocol: Protocol::Tcp, .. }) => {
+                let out = |(table, end): (usize, usize)| (table, end as u64);
+                let (found, next) = self.connections.part((table, at as usize))?;
+                some.try_reserve_exact(found.len()).map_err(|_| ENOMEM)?;
+                some.extend(found.into_iter().map(|(place, listed)| (out(place), One::Tcp(listed))));
+                next.map(out)
+            }
+            Wanted::Inet(InetWanted { protocol: Protocol::Udp, .. }) => {
+                let out = |(port, last): udp::BoundAt| (usize::from(port), last);
+                let (found, next) = udp::bound_after((table as u16, at), &mut self.newest)?;
+                some.try_reserve_exact(found.len()).map_err(|_| ENOMEM)?;
+                some.extend(found.into_iter().map(|(place, socket)| (out(place), One::Other(socket))));
+                next.map(out)
+            }
+            Wanted::Unix(_) => {
+                let (found, start) = unix_sockets_before(at as usize)?;
+                some.try_reserve_exact(found.len()).map_err(|_| ENOMEM)?;
+                some.extend(found.into_iter().map(|(at, socket)| ((0, at as u64), One::Other(socket))));
+                (start != 0).then_some((0, start as u64))
+            }
+            // Only the privileged have these, and they have few: all that are left at once.
+            Wanted::Inet(wanted) => {
+                by_number(raw_sockets(wanted.v6)?, at, self.newest, &mut some)?;
+                None
+            }
+            Wanted::Packet(_) => {
+                by_number(packet::sockets()?, at, self.newest, &mut some)?;
+                None
+            }
+        };
+        Ok((some, next))
+    }
+
+    /// Write `one` if it is wanted.
+    fn tell(&self, one: One, answer: &mut Answer) -> Result<(), i32> {
+        let (row, socket, info) = match (&self.wanted, one) {
+            (Wanted::Inet(_), One::Tcp((row, owner, info))) => (row, owner.and_then(|owner| owner.upgrade()), info),
+            (_, One::Tcp(_)) => return Ok(()),
+            (wanted, One::Other(socket)) => {
+                // One that is gone is no longer wanted.
+                let Some(socket) = socket.upgrade() else { return Ok(()) };
+                let row = match wanted {
+                    Wanted::Inet(wanted) if (socket.family == AF_INET6) == wanted.v6 => row_of(&socket),
+                    Wanted::Inet(_) => None,
+                    Wanted::Unix(wanted) => {
+                        let row = self.reader.unix_row(wanted, &socket)?;
+                        if wanted.states >> row.state & 1 != 0 {
+                            answer.unix(self.to, wanted, &row);
+                        }
+                        None
+                    }
+                    Wanted::Packet(wanted) => {
+                        if let SocketProto::Packet(sock) = &socket.proto {
+                            let mut row = sock.row(&socket)?;
+                            (row.uid, row.buffers) = (self.reader.namespace.uid(socket.common.uid), buffers(&socket));
+                            answer.packet(self.to, wanted, &row, self.reader.privileged);
+                        }
+                        None
+                    }
+                };
+                let Some(row) = row else { return Ok(()) };
+                (row, Some(socket), None)
+            }
+        };
+        let Wanted::Inet(wanted) = &self.wanted else { return Ok(()) };
+        // Most requests are for few states, and need no more of the others.
+        if !wanted.lists(&row) {
+            return Ok(());
+        }
+        let own = socket.as_deref().map(|socket| traits(socket, &self.reader));
+        if wanted.filter.as_ref().is_none_or(|filter| filter.takes(wanted.v6, &row, own.as_ref())) {
+            let info = info.as_ref().map(|info| &info[..]);
+            answer.inet(self.to, wanted, &row, own.as_ref(), info, self.reader.privileged);
+        }
+        Ok(())
+    }
+}
+
+/// Put those of `sockets` in `some` whose numbers are above `last` and below `newest`, the
+/// lowest first.
+fn by_number(sockets: Vec<Weak<Socket>>, last: u64, newest: u64, some: &mut Vec<(Place, One)>) -> Result<(), i32> {
+    some.try_reserve_exact(sockets.len()).map_err(|_| ENOMEM)?;
+    for weak in sockets {
+        let Some(ino) = weak.upgrade().map(|socket| socket.common.ino()) else { continue };
+        if (last + 1..newest).contains(&ino) {
+            some.push(((0, ino), One::Other(weak)));
         }
     }
+    some.sort_unstable_by_key(|(place, _)| *place);
+    Ok(())
 }
 
 fn buffers(socket: &Socket) -> (u32, u32) {
@@ -158,69 +359,19 @@ fn raw_sockets(v6: bool) -> Result<Vec<Weak<Socket>>, i32> {
     if v6 { icmp6::raw_sockets() } else { icmp::raw_sockets() }
 }
 
-fn list(request: &Request, wanted: &InetWanted, reader: &Reader, answer: &mut Answer) -> Result<(), Refusal> {
-    let filter = wanted.filter.as_ref();
-    let takes = |row: &Inet, own: Option<&Traits>| {
-        wanted.lists(row) && filter.is_none_or(|filter| filter.takes(wanted.v6, row, own))
-    };
-    let mut tell = |row: &Inet, socket: Option<&Socket>, info: Option<&[u8]>| {
-        // Most requests are for few states, and need no more of the others.
-        if !wanted.lists(row) {
-            return true;
-        }
-        let own = socket.map(|socket| traits(socket, reader));
-        if takes(row, own.as_ref()) {
-            answer.inet(request, wanted, row, own.as_ref(), info, reader.privileged);
-        }
-        !answer.failed()
-    };
-    let sockets = match wanted.protocol {
-        Protocol::Tcp if wanted.asks_info() => {
-            for (row, owner, info) in tcp::rows_and_info(wanted.v6)? {
-                let owner = owner.and_then(|owner| owner.upgrade());
-                if !tell(&row, owner.as_deref(), info.as_ref().map(|info| &info[..])) {
-                    break;
-                }
-            }
-            return Ok(());
-        }
-        Protocol::Tcp => {
-            for (row, owner) in tcp::rows(wanted.v6)? {
-                let owner = owner.and_then(|owner| owner.upgrade());
-                if !tell(&row, owner.as_deref(), None) {
-                    break;
-                }
-            }
-            return Ok(());
-        }
-        Protocol::Udp => udp::bound_sockets()?,
-        Protocol::Raw(_) => raw_sockets(wanted.v6)?,
-    };
-    for socket in sockets.iter().filter_map(Weak::upgrade) {
-        if (socket.family == AF_INET6) != wanted.v6 {
-            continue;
-        }
-        if let Some(row) = row_of(&socket) {
-            if !tell(&row, Some(&*socket), None) {
-                break;
-            }
-        }
-    }
-    Ok(())
-}
-
-type Found = (Inet, Option<Arc<Socket>>, Option<tcp::info::Info>);
+/// A socket, its row, and the number that no other socket or connection has.
+type Found = (u64, Inet, Option<Arc<Socket>>, Option<tcp::info::Info>);
 
 /// The one socket with the ends of a request, and with its cookie if it has one.
 fn find(wanted: &InetWanted) -> Result<Found, i32> {
-    let (row, socket, info) = match wanted.protocol {
+    let (number, row, socket, info) = match wanted.protocol {
         Protocol::Tcp => {
-            let (row, owner, info) = tcp::find(wanted.v6, wanted.local, wanted.peer).ok_or(ENOENT)?;
-            (row, owner.and_then(|owner| owner.upgrade()), info)
+            let (number, (row, owner, info)) = tcp::find(wanted.v6, wanted.local, wanted.peer).ok_or(ENOENT)?;
+            (number, row, owner.and_then(|owner| owner.upgrade()), info)
         }
         Protocol::Udp => {
             let socket = udp::find(wanted.v6, wanted.local, wanted.peer)?.ok_or(ENOENT)?;
-            (row_of(&socket).ok_or(ENOENT)?, Some(socket), None)
+            (socket.common.ino(), row_of(&socket).ok_or(ENOENT)?, Some(socket), None)
         }
         Protocol::Raw(protocol) => {
             // Several may have the same protocol and ends, and only the cookie tells
@@ -232,17 +383,17 @@ fn find(wanted: &InetWanted) -> Result<Found, i32> {
                     && row_of(socket).is_some_and(|row| same(row.local.0, wanted.local.0) && same(row.peer.0, wanted.peer.0))
             };
             let socket = raw_sockets(wanted.v6)?.iter().filter_map(Weak::upgrade).find(is_it).ok_or(ENOENT)?;
-            (row_of(&socket).ok_or(ENOENT)?, Some(socket), None)
+            (socket.common.ino(), row_of(&socket).ok_or(ENOENT)?, Some(socket), None)
         }
     };
     let ino = socket.as_ref().map_or(0, |socket| socket.common.ino());
-    if wanted.cookie.is_some_and(|cookie| cookie != ino) { Err(ENOENT) } else { Ok((row, socket, info)) }
+    if wanted.cookie.is_some_and(|cookie| cookie != ino) { Err(ENOENT) } else { Ok((number, row, socket, info)) }
 }
 
 /// SOCK_DESTROY: end a socket's connection, or its listening, as if an error had come.
 /// Its program still has it, and hears ECONNABORTED.
 fn destroy(wanted: &InetWanted, reader: &Reader) -> Result<(), Refusal> {
-    let (row, socket, _) = find(wanted)?;
+    let (number, row, socket, _) = find(wanted)?;
     if !reader.privileged {
         require(Operation::NetAdmin).map_err(|errno| errno as i32)?;
     }
@@ -253,7 +404,7 @@ fn destroy(wanted: &InetWanted, reader: &Reader) -> Result<(), Refusal> {
         Some((socket, SocketProto::Tcp(sock))) if row.state == super::socket_rows::LISTEN => sock.abort_listening(socket),
         _ => {
             let ((local_ip, local_port), (remote_ip, remote_port)) = (row.local, row.peer);
-            if !tcp::tcp_abort(&tcp::ConnectionId { local_ip, local_port, remote_ip, remote_port }) {
+            if !tcp::tcp_abort(&tcp::ConnectionId { local_ip, local_port, remote_ip, remote_port }, number) {
                 return Err(ENOENT.into());
             }
         }
@@ -261,39 +412,21 @@ fn destroy(wanted: &InetWanted, reader: &Reader) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// A list of UNIX sockets, or one by its inode.
+/// One UNIX socket by its inode.
 fn unix(request: &Request, wanted: &UnixWanted, reader: &Reader, answer: &mut Answer) -> Result<(), Refusal> {
+    if wanted.ino == 0 {
+        return Err(super::netlink::malformed("The request names no socket and asks for no list"));
+    }
     let sockets = unix_sockets()?;
     let mut sockets = sockets.iter().filter_map(Weak::upgrade);
-    let row = |socket: &Socket| {
-        let SocketProto::Unix(sock) = &socket.proto else { return Err(ENOENT) };
-        let mut row = sock.row(socket, wanted.shows_waiting())?;
-        (row.uid, row.buffers) = (reader.namespace.uid(socket.common.uid), buffers(socket));
-        Ok(row)
-    };
-    if !request.dumps() {
-        if wanted.ino == 0 {
-            return Err(super::netlink::malformed("The request names no socket and asks for no list"));
-        }
-        let socket = sockets.find(|socket| socket.common.ino() == wanted.ino).ok_or(ENOENT)?;
-        let row = row(&socket)?;
-        if row.ino.is_none() {
-            return Err(ENOENT.into());
-        }
-        if wanted.cookie.is_some_and(|cookie| cookie != socket.common.ino()) {
-            return Err(ESTALE.into());
-        }
-        answer.unix(request, wanted, &row);
-        return Ok(());
+    let socket = sockets.find(|socket| socket.common.ino() == wanted.ino).ok_or(ENOENT)?;
+    let row = reader.unix_row(wanted, &socket)?;
+    if row.ino.is_none() {
+        return Err(ENOENT.into());
     }
-    for socket in sockets {
-        let row = row(&socket)?;
-        if wanted.states >> row.state & 1 != 0 {
-            answer.unix(request, wanted, &row);
-        }
-        if answer.failed() {
-            break;
-        }
+    if wanted.cookie.is_some_and(|cookie| cookie != socket.common.ino()) {
+        return Err(ESTALE.into());
     }
+    answer.unix(request, wanted, &row);
     Ok(())
 }
