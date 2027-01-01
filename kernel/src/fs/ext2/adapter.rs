@@ -13,7 +13,7 @@ use crate::fs::{
     vfs::{
         swap_files, xattr,
         DirEnt, FileSystem, NewNode, NodeAttrs, NodeKind, NodeTimes, Remove, RenameMode, SetAttr,
-        StatFs, Timestamp, VNode, MappingIo, WriteBytes, WriteError, WriteReq, WriteResult, Xattr,
+        StatFs, Timestamp, VNode, MappingIo, WriteBytes, WriteError, WriteReq, WriteResult, Xattr, XattrSet,
     },
 };
 use crate::memory::file_map::RemovedFrom;
@@ -54,11 +54,63 @@ impl Ext2Adapter {
         Self { mount: fs.mount_pin, mounted: Some(Mounted { extent, options, stopped: fs.stopped.clone() }) }
     }
 
-    /// No system call writes one.
-    pub fn read_attribute(&self, ino: u64, op: Xattr<'_>, cred: Option<&Credentials>) -> Result<usize, Errno> {
-        if !matches!(op, Xattr::Get { .. } | Xattr::List { .. }) {
+    pub fn attribute(&self, ino: u64, op: Xattr<'_>, cred: Option<&Credentials>) -> Result<usize, Errno> {
+        match op {
+            Xattr::Set { name, value, mode } => self.change_attribute(ino, op, name, Some(value), mode, cred),
+            Xattr::Remove { name } => self.change_attribute(ino, op, name, None, XattrSet::Replace, cred),
+            _ => self.read_attribute(ino, op, cred),
+        }
+    }
+
+    /// Set the attribute `name` of inode `ino` to `value`, or remove it: what `op` asks for.
+    fn change_attribute(
+        &self, ino: u64, op: Xattr<'_>, name: &[u8], value: Option<&[u8]>, set: XattrSet, cred: Option<&Credentials>,
+    ) -> Result<usize, Errno> {
+        use crate::fs::{attrs::posix_acl, vfs::acl};
+        let list = xattr::is_acl(name);
+        let parsed = value.filter(|_| list).map(Acl::parse).transpose().map_err(Errno)?;
+        let ino = ext2::ino32(ino)?;
+        let mut guard = write_mount(self.mount).map_err(errno)?.wait_for_inode(ino).map_err(errno)?;
+        let fs = guard.as_mut().ok_or(Errno(EIO))?;
+        fs.ensure_writable().map_err(errno)?;
+        let attrs = fs.attrs_of(ino, &fs.read_inode(ino).map_err(errno)?);
+        let access = match cred {
+            Some(cred) if acl::needed(attrs, cred) => fs.acl(ino, false)?.map(|(_, list)| list),
+            _ => None,
+        };
+        xattr::check(&op, attrs, access.as_ref(), cred)?;
+        if !fs.has_attributes() {
             return Err(Errno(EOPNOTSUPP));
         }
+        // Pending times are in the inode before a change that sets its ctime.
+        if list {
+            let default = name == posix_acl::DEFAULT_NAME;
+            let change = acl::change(default, parsed.as_ref(), set, attrs, cred, || {
+                Ok(fs.acl(ino, false)?.ok_or(Errno(EIO))?.1.group_obj())
+            })?;
+            let mode = Some(change.mode);
+            fs.flush_inode_times(ino).map_err(errno)?;
+            match change.stored {
+                // Only the mode says what a list of three entries does.
+                acl::Stored::Keep if value.is_none() => Ok(()),
+                acl::Stored::Keep | acl::Stored::Delete => fs.edit_list(ino, default, None, mode),
+                acl::Stored::Store(list) => fs.edit_list(ino, default, Some(list), mode),
+            }
+            .map_err(errno)?;
+            return Ok(0);
+        }
+        let present = fs.attribute(ino, name).map_err(errno)?.is_some();
+        match set {
+            XattrSet::Create if present => return Err(Errno(EEXIST)),
+            XattrSet::Replace if !present => return Err(Errno(xattr::ENODATA)),
+            _ => {}
+        }
+        fs.flush_inode_times(ino).map_err(errno)?;
+        fs.edit_attribute(ino, name, value, None).map_err(errno)?;
+        Ok(0)
+    }
+
+    fn read_attribute(&self, ino: u64, op: Xattr<'_>, cred: Option<&Credentials>) -> Result<usize, Errno> {
         let attrs = self.getattr(ino)?.attrs;
         let list = cred.and_then(|cred| crate::fs::vfs::acl::access(self, ino, attrs, cred));
         xattr::check(&op, attrs, list.as_ref(), cred)?;
@@ -1343,6 +1395,6 @@ impl FileSystem for Ext2Adapter {
 
     #[cfg(not(test))]
     fn xattr_as(&self, ino: u64, op: Xattr<'_>, cred: Option<&Credentials>) -> Result<usize, Errno> {
-        self.read_attribute(ino, op, cred)
+        self.attribute(ino, op, cred)
     }
 }

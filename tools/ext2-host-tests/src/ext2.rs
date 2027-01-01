@@ -29,6 +29,8 @@ pub mod file_map;
 pub use file_map::FileMap;
 #[path = "../../../kernel/src/fs/ext2/data_ops.rs"]
 mod data_ops;
+#[path = "../../../kernel/src/fs/ext2/edit_xattr.rs"]
+mod edit_xattr;
 #[path = "../../../kernel/src/fs/ext2/ending.rs"]
 pub mod ending;
 #[path = "../../../kernel/src/fs/ext2/durability.rs"]

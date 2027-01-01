@@ -21,7 +21,7 @@ const DEFAULT: u8 = 3;
 const NO_MEMORY: &str = "No memory for extended attributes";
 
 /// `acl` as the disk has it.
-fn encode(acl: &Acl) -> Result<Vec<u8>, &'static str> {
+pub(super) fn encode(acl: &Acl) -> Result<Vec<u8>, &'static str> {
     let mut stored = Vec::new();
     stored.try_reserve_exact(4 + 8 * acl.entries().len()).map_err(|_| NO_MEMORY)?;
     stored.extend_from_slice(&VERSION.to_le_bytes());
@@ -47,7 +47,7 @@ fn change(bytes: &mut [u8], first: usize, hashed: bool, mode: u32) -> Result<boo
     let now = encode(&acl)?;
     let mut same = *stored == *now;
     stored.copy_from_slice(&now);
-    let hash = if hashed { xattr::hash(&now) } else { 0 }.to_le_bytes();
+    let hash = if hashed { xattr::hash(b"", &now) } else { 0 }.to_le_bytes();
     let hash_was = &mut bytes[at + 12..at + 16];
     same &= *hash_was == hash;
     hash_was.copy_from_slice(&hash);
@@ -149,7 +149,10 @@ impl Ext2Fs {
         let mut block = [0; 4096];
         let block = &mut block[..self.superblock.block_size()];
         let lists = [(ACCESS, access.as_deref()), (DEFAULT, default.as_deref())];
-        xattr::fill(block, lists.into_iter().filter_map(|(index, list)| Some((index, list?)))).map_err(errno)?;
+        let lists = lists.into_iter().filter_map(|(index, list)| Some(xattr::Item { index, name: b"", value: list? }));
+        if !xattr::fill_block(block, lists) {
+            return Err(errno(xattr::NO_ROOM));
+        }
         new.add_blocks(&self.superblock, 1);
         self.attach(ino, old, new, block, None).map_err(errno)
     }

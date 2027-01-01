@@ -10,7 +10,7 @@ use crate::{
     tmpfs::Tmpfs,
     vfs::{
         falloc, mount_request::TmpfsOptions, DirEnt, FileSystem, NewNode, NodeAttrs, NodeKind, Remove,
-        RenameMode, SetAttr, Timestamp, VNode, WriteAt, WriteReq,
+        RenameMode, SetAttr, Timestamp, VNode, WriteAt, WriteReq, Xattr, XattrSet,
     },
 };
 use std::sync::Arc;
@@ -76,6 +76,92 @@ fn names(fs: &Tmpfs, parent: u64) -> Vec<(Vec<u8>, u64)> {
 fn used(fs: &Tmpfs) -> (u64, u64) {
     let stat = fs.statfs().unwrap();
     (stat.blocks - stat.free_blocks, stat.inodes - stat.free_inodes)
+}
+
+/// A list for user 7 with the rights `user`, as setxattr(2) takes it.
+fn list(user: u16, mask: u16) -> Vec<u8> {
+    let none = u32::MAX;
+    let mut value = 2u32.to_le_bytes().to_vec();
+    for (tag, perm, id) in [(1u16, 6, none), (2, user, 7), (4, 5, none), (16, mask, none), (32, 0, none)] {
+        value.extend_from_slice(&tag.to_le_bytes());
+        value.extend_from_slice(&u16::to_le_bytes(perm));
+        value.extend_from_slice(&id.to_le_bytes());
+    }
+    value
+}
+
+fn set(fs: &Tmpfs, ino: u64, name: &[u8], value: &[u8]) -> Result<usize, Errno> {
+    fs.xattr_as(ino, Xattr::Set { name, value, mode: XattrSet::Upsert }, None)
+}
+
+fn get(fs: &Tmpfs, ino: u64, name: &[u8]) -> Result<Vec<u8>, Errno> {
+    let mut value = vec![0; 65536];
+    let length = fs.xattr_as(ino, Xattr::Get { name, value: &mut value }, None)?;
+    value.truncate(length);
+    Ok(value)
+}
+
+#[test]
+fn attributes_take_inodes_until_they_or_their_file_go() {
+    let fs = mounted(64, 16);
+    let node = file(&fs, b"f");
+    let before = used(&fs).1;
+    assert_eq!(set(&fs, node.ino, b"user.a", &[7; 5000]), Ok(0));
+    assert_eq!(get(&fs, node.ino, b"user.a").unwrap(), [7; 5000]);
+    assert_eq!(used(&fs).1, before + 5);
+    // 16 inodes, of which the root and the file have two, and 14 kilobytes are left.
+    assert_eq!(set(&fs, node.ino, b"user.b", &[0; 10_000]), Err(Errno(ENOSPC)));
+    assert_eq!(get(&fs, node.ino, b"user.b"), Err(Errno(61)));
+    for number in 0..200u8 {
+        let _ = set(&fs, node.ino, &[b"user.", [b'0' + number / 64, b'0' + number % 64].as_slice()].concat(), b"");
+    }
+    assert!(used(&fs).1 <= 16);
+    assert_eq!(fs.create(ROOT, b"g", NewNode::Regular { attrs: attrs(0o644) }), Err(Errno(ENOSPC)));
+    // A smaller value in place of a larger one always fits.
+    assert_eq!(set(&fs, node.ino, b"user.a", b"x"), Ok(0));
+    assert_eq!(fs.xattr_as(node.ino, Xattr::Remove { name: b"user.a" }, None), Ok(0));
+    remove(&fs, ROOT, b"f", false).unwrap();
+    drop(node);
+    assert_eq!(used(&fs), (0, 1));
+}
+
+#[test]
+fn a_list_follows_the_mode_and_a_new_file_inherits_the_default_one() {
+    let fs = mounted(64, 64);
+    let (access, default) = (b"system.posix_acl_access", b"system.posix_acl_default");
+    let node = file(&fs, b"f");
+    assert_eq!(set(&fs, node.ino, access, &list(6, 4)), Ok(0));
+    let now = fs.getattr(node.ino).unwrap().attrs;
+    assert_eq!((now.mode & 0o7777, now.has_access_acl()), (0o640, true));
+    let chmod = SetAttr { mode: Some(0o666), ..SetAttr::default() };
+    fs.setattr(node.ino, chmod).unwrap();
+    // The mask is the bits of the group, and the last entry those of others.
+    let read = get(&fs, node.ino, access).unwrap();
+    assert_eq!((read[4 + 3 * 8 + 2], read[4 + 4 * 8 + 2], read[4 + 8 + 2]), (6, 6, 6));
+    // The group keeps its own rights within the mask when the list goes.
+    assert_eq!(fs.xattr_as(node.ino, Xattr::Remove { name: access }, None), Ok(0));
+    assert_eq!(fs.getattr(node.ino).unwrap().attrs.mode & 0o7777, 0o646);
+    assert_eq!(set(&fs, node.ino, default, &list(6, 4)), Err(Errno(EINVAL)));
+
+    let folder = dir(&fs, ROOT, b"d");
+    assert_eq!(set(&fs, folder, default, &list(7, 7)), Ok(0));
+    let made = fs.create(folder, b"f", NewNode::Regular { attrs: attrs(0o600) }).unwrap();
+    fs.inherit_acls(folder, made, 0o664).unwrap();
+    let (found, inherited) = fs.posix_acl(made, false).unwrap().unwrap();
+    assert_eq!((found.mode & 0o7777, inherited.mode_bits()), (0o660, 0o660));
+    let below = fs.create(folder, b"d", NewNode::Directory { attrs: attrs(0o700) }).unwrap();
+    fs.inherit_acls(folder, below, 0o777).unwrap();
+    assert_eq!(get(&fs, below, default).unwrap(), list(7, 7));
+    // Without room for the lists, the file has neither.
+    let small = mounted(64, 4);
+    let folder = dir(&small, ROOT, b"d");
+    assert_eq!(set(&small, folder, default, &list(7, 7)), Ok(0));
+    let below = small.create(folder, b"d", NewNode::Directory { attrs: attrs(0o700) }).unwrap();
+    for number in 0..12u8 {
+        let _ = set(&small, ROOT, &[b"user.", [b'a' + number].as_slice()].concat(), b"");
+    }
+    assert_eq!(small.inherit_acls(folder, below, 0o777), Err(Errno(ENOSPC)));
+    assert_eq!(small.getattr(below).unwrap().attrs.acl, 0);
 }
 
 #[test]

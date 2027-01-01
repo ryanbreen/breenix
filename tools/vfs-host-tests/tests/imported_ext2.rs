@@ -190,9 +190,9 @@ fn a_list_is_shown_and_goes_with_the_mode() {
     let (shared, folder) = (find(fs, b"shared"), find(fs, b"folder"));
     let mut bytes = [0; 256];
     for (ino, name) in [(shared, posix_acl::ACCESS_NAME), (folder, posix_acl::DEFAULT_NAME)] {
-        let read = fs.read_attribute(ino, Xattr::Get { name, value: &mut bytes }, None).unwrap();
+        let read = fs.attribute(ino, Xattr::Get { name, value: &mut bytes }, None).unwrap();
         assert_eq!(Acl::parse(&bytes[..read]).unwrap(), Acl::parse(&mixed(6)).unwrap());
-        let read = fs.read_attribute(ino, Xattr::List { names: &mut bytes }, None).unwrap();
+        let read = fs.attribute(ino, Xattr::List { names: &mut bytes }, None).unwrap();
         assert_eq!(&bytes[..read], [name, b"\0"].concat());
     }
     for mode in [0o1660, 0o644, 0o000, 0o4775] {

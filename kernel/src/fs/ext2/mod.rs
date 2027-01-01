@@ -27,6 +27,7 @@ mod groups;
 mod cached_write;
 mod dir_names;
 mod directory_io;
+mod edit_xattr;
 mod data_ops;
 mod directory_extension;
 mod durability;

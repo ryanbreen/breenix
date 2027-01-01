@@ -32,6 +32,7 @@ const READABLE: u32 = RECOVER | META_BG | HAS_EXTENTS | BIT_64 | GUARDED | FLEX_
 /// `s_feature_compat`: there is a journal, and copies of the superblock in two
 /// groups alone.
 const JOURNAL: u32 = 0x4;
+const EXT_ATTR: u32 = 0x8;
 const EXCLUDE_BITMAP: u32 = 0x100;
 const SPARSE_2: u32 = 0x200;
 /// `s_feature_compat` too: the journal has an area of commits in another form, and
@@ -161,6 +162,11 @@ impl Ext2Superblock {
             0 => sum(!0, &[&{ self.identity }[..16]]),
             _ => self.later(0x270),
         })
+    }
+
+    /// Whether files can have extended attributes ("ext_attr", ext4(5)).
+    pub(super) fn has_attributes(&self) -> bool {
+        self.s_rev_level != 0 && self.compatible() & EXT_ATTR != 0
     }
 
     /// Whether an attribute can have its value in an inode of its own.

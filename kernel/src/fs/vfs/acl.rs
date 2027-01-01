@@ -12,11 +12,11 @@
 //! comes with the attributes it was made under, and a check uses its
 //! entries only when those match the attributes it decides on; otherwise it
 //! has no ACL and refuses (or, under `with_acls`, reads again).
-use super::{FileSystem, NodeAttrs, Remove};
+use super::{FileSystem, NodeAttrs, Remove, XattrSet};
 use crate::fs::attrs::{posix_acl::Acl, InodeAttrs, Kuid};
 use crate::fs::errno::Errno;
 use crate::fs::permissions::Credentials;
-use crate::syscall::errno::EACCES;
+use crate::syscall::errno::{EACCES, EEXIST, EINVAL, EOPNOTSUPP};
 use core::cell::Cell;
 
 /// Whether a check by `cred` of a file with `attrs` needs its access ACL.
@@ -119,6 +119,70 @@ pub fn with_acls<T>(
         }
     }
     Err(Errno(EACCES))
+}
+
+/// What setxattr(2) or removexattr(2) of an ACL makes of a file: its mode, and the
+/// list that is stored from then on.
+pub struct Change<'a> {
+    pub mode: u32,
+    pub stored: Stored<'a>,
+}
+
+pub enum Stored<'a> {
+    Keep,
+    Store(&'a Acl),
+    Delete,
+}
+
+/// The change of the access ACL, or of the `default` one, of a file with `attrs` to
+/// `value`, which is parsed and can have no entries; None removes it. `cred` may change it
+/// already, and `group_obj` reads the rights of ACL_GROUP_OBJ in the stored access ACL.
+/// acl_set_file(3) and acl_delete_def_file(3) give the errors: EINVAL for a default ACL
+/// on what is not a directory, and EOPNOTSUPP for a symbolic link. Removing one that is
+/// not there changes nothing, as on Linux (a probe of Linux 6.12).
+pub fn change<'a>(
+    default: bool,
+    value: Option<&'a Option<Acl>>,
+    set: XattrSet,
+    attrs: InodeAttrs,
+    cred: Option<&Credentials>,
+    group_obj: impl FnOnce() -> Result<u32, Errno>,
+) -> Result<Change<'a>, Errno> {
+    if attrs.mode & 0o170000 == 0o120000 {
+        return Err(Errno(EOPNOTSUPP));
+    }
+    if default && !attrs.is_dir() {
+        return Err(Errno(EINVAL));
+    }
+    let present = if default { attrs.has_default_acl() } else { attrs.has_access_acl() };
+    match set {
+        XattrSet::Create if value.is_some() && present => return Err(Errno(EEXIST)),
+        XattrSet::Replace if value.is_some() && !present => return Err(Errno(super::xattr::ENODATA)),
+        _ => {}
+    }
+    let removal = if present { Stored::Delete } else { Stored::Keep };
+    let (mut mode, stored) = match (value, default) {
+        // acl(5): an empty default ACL removes the default ACL.
+        (Some(None) | None, true) => (attrs.mode, removal),
+        (Some(Some(acl)), true) => (attrs.mode, Stored::Store(acl)),
+        // An access ACL must have its three base entries.
+        (Some(None), false) => return Err(Errno(EINVAL)),
+        (Some(Some(acl)), false) => {
+            (attrs.mode & !0o777 | acl.mode_bits() & 0o777, if acl.is_minimal() { removal } else { Stored::Store(acl) })
+        }
+        // Removing the access ACL leaves the base entries. The group keeps what it had,
+        // ACL_GROUP_OBJ within the mask (now the group bits), as after Linux's
+        // setfacl(1) -b. A user or group that a named entry refused more falls to the
+        // base entries, as there: the owner removed that entry.
+        (None, false) if present => (attrs.mode & (!0o070 | group_obj()? << 3), Stored::Delete),
+        (None, false) => (attrs.mode, Stored::Keep),
+    };
+    // As chmod(2) does: a caller without CAP_FSETID and not in the file's group cannot
+    // leave it set-group-ID.
+    if mode != attrs.mode && cred.is_some_and(|cred| !cred.keeps_set_group(attrs)) {
+        mode &= !0o2000;
+    }
+    Ok(Change { mode, stored })
 }
 
 /// What `inherit` made, which decides what a failure does with it.
