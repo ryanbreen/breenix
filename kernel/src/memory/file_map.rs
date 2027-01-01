@@ -2966,6 +2966,28 @@ impl MapState {
         })
     }
 
+    /// The pages from `first` up to `last` that are in memory, for cachestat(2). The lock is
+    /// let go between two batches, so a large file holds up nobody.
+    pub(crate) fn counts(&self, mut first: u64, last: u64) -> crate::fs::vfs::CachedPages {
+        const BATCH: usize = 512;
+        let mut counts = crate::fs::vfs::CachedPages::default();
+        loop {
+            let mut seen = 0;
+            let inner = self.state.inner.lock();
+            for (index, page) in inner.pages.range(first, last).take(BATCH) {
+                seen += 1;
+                first = index + 1;
+                counts.cached += 1;
+                if page.dirty() {
+                    *(if page.has(PAGE_STAGED) { &mut counts.writeback } else { &mut counts.dirty }) += 1;
+                }
+            }
+            if seen < BATCH {
+                return counts;
+            }
+        }
+    }
+
     /// How many pages from `first` up to `last` have a store that no writeback
     /// has staged: `writeback_snapshot` would write them.
     pub(crate) fn unstaged(&self, first: u64, last: u64) -> usize {
@@ -4623,7 +4645,8 @@ fn read_ahead(node: &Arc<VNode>, end: u64, miss: Option<u64>, hit: Option<u64>, 
     if node.filesystem.stacked() {
         return;
     }
-    let max = readahead_max();
+    let asked = miss.map_or(0, |index| end - index);
+    let max = readahead::within(|| node.filesystem.disk(), asked, readahead_max());
     let window = {
         let mut stream = stream.lock();
         match (miss, hit) {
@@ -4714,7 +4737,8 @@ pub(crate) fn read_cached_into<T: ReadTarget + ?Sized>(
         if miss >= last {
             return Ok(DirectRead { bytes: length, blocked: false });
         }
-        let window = map.state.stream.lock().on_miss(miss, last - miss, readahead_max());
+        let max = readahead::within(|| node.filesystem.disk(), last - miss, readahead_max());
+        let window = map.state.stream.lock().on_miss(miss, last - miss, max);
         let claim = claim_pages(map, window.start, window.end(), false).map_err(|error| Errno(error.errno()))?;
         let filled = fill_claimed(node, &mut transfer, claim.id, window.start, window.end(), Others::Wait, true);
         if filled.is_ok() && window.trigger != readahead::NO_TRIGGER {

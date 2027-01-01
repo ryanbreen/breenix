@@ -1,7 +1,17 @@
 //! The block-map controls' encodings: FS_IOC_FIEMAP (ioctl_fiemap(2)),
 //! FIBMAP (ioctl_list(2)) and FITRIM (fstrim(8)). The request numbers are the
 //! `_IOC` encodings ioctl(2) describes; the structures are the man pages' own.
-use super::FileExtent;
+/// One run of a file's mapping (`FileSystem::map_extents`): its file
+/// offset, its first byte on the filesystem's device (absent while its
+/// data is not yet allocated, FIEMAP_EXTENT_DELALLOC), its length, and what
+/// else `fiemap` tells of it, as FIEMAP_EXTENT_UNWRITTEN.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileExtent {
+    pub logical: u64,
+    pub physical: Option<u64>,
+    pub length: u64,
+    pub flags: u32,
+}
 
 /// FS_IOC_FIEMAP, `_IOWR('f', 11, struct fiemap)` with its 32-byte header.
 pub const FS_IOC_FIEMAP: u64 = 0xC020_660B;
@@ -12,12 +22,17 @@ pub const FITRIM: u64 = 0xC018_5879;
 
 /// FIEMAP_FLAG_SYNC: write the file back before mapping it.
 pub const FIEMAP_FLAG_SYNC: u32 = 0x1;
-/// FIEMAP_FLAG_XATTR: map the extended-attribute tree instead; no filesystem
-/// here keeps its extended attributes in extents.
+/// FIEMAP_FLAG_XATTR: map the extended attributes instead, where a filesystem
+/// keeps them in a place of their own (`FileSystem::maps_attributes`).
 pub const FIEMAP_FLAG_XATTR: u32 = 0x2;
+/// FIEMAP_FLAG_CACHE: read the map into memory. ext4 takes it, and here each map is read.
+pub const FIEMAP_FLAG_CACHE: u32 = 0x4;
 pub const FIEMAP_EXTENT_LAST: u32 = 0x1;
 pub const FIEMAP_EXTENT_UNKNOWN: u32 = 0x2;
 pub const FIEMAP_EXTENT_DELALLOC: u32 = 0x4;
+pub const FIEMAP_EXTENT_NOT_ALIGNED: u32 = 0x100;
+pub const FIEMAP_EXTENT_DATA_INLINE: u32 = 0x200;
+pub const FIEMAP_EXTENT_UNWRITTEN: u32 = 0x800;
 /// EBADR (the rust-lang libc crate's linux binding): fm_flags asked for
 /// something unsupported, and fm_flags is rewritten to name it.
 pub const EBADR: i32 = 53;
@@ -55,18 +70,9 @@ pub struct FstrimRange {
     pub minlen: u64,
 }
 
-/// The fm_flags bits a request asks for that no filesystem here answers.
-pub fn unsupported_flags(flags: u32) -> u32 {
-    flags & !FIEMAP_FLAG_SYNC
-}
-
-/// How many runs to ask the filesystem for: one more than the array holds
-/// shows whether the last one reported ends the file; 0 asks for a count.
-pub fn run_limit(extent_count: u32) -> usize {
-    match extent_count {
-        0 => usize::MAX,
-        count => count as usize + 1,
-    }
+/// The fm_flags bits a request asks for that the filesystem does not answer.
+pub fn unsupported_flags(flags: u32, maps_attributes: bool) -> u32 {
+    flags & !(FIEMAP_FLAG_SYNC | if maps_attributes { FIEMAP_FLAG_XATTR | FIEMAP_FLAG_CACHE } else { 0 })
 }
 
 /// FIEMAP's answer from the runs at or after fm_start, fewer than `limit`
@@ -81,7 +87,7 @@ pub fn answer(
     let mapped = if count == 0 { 0 } else { in_range.min(count as usize) };
     let reported = if count == 0 { in_range.min(u32::MAX as usize) } else { mapped };
     let extents = runs[..mapped].iter().enumerate().map(move |(index, run)| {
-        let mut flags = match run.physical {
+        let mut flags = run.flags | match run.physical {
             Some(_) => 0,
             None => FIEMAP_EXTENT_DELALLOC | FIEMAP_EXTENT_UNKNOWN,
         };
@@ -108,7 +114,7 @@ mod tests {
     use alloc::vec::Vec;
 
     fn run(logical: u64, physical: Option<u64>, length: u64) -> FileExtent {
-        FileExtent { logical, physical, length }
+        FileExtent { logical, physical, length, flags: 0 }
     }
 
     #[test]
@@ -122,24 +128,25 @@ mod tests {
             (mapped, extents.collect::<Vec<_>>())
         };
         // Both runs: the unallocated one DELALLOC, the file's last LAST.
-        let (mapped, extents) = reply(run_limit(8), u64::MAX, 8);
+        let (mapped, extents) = reply(9, u64::MAX, 8);
         assert_eq!(mapped, 2);
         assert_eq!((extents[0].logical, extents[0].physical, extents[0].length, extents[0].flags), (0, 81920, 8192, 0));
         assert_eq!(extents[1].flags, FIEMAP_EXTENT_DELALLOC | FIEMAP_EXTENT_UNKNOWN | FIEMAP_EXTENT_LAST);
         // A count of 0 asks only how many runs begin in the range.
-        assert_eq!(reply(run_limit(0), u64::MAX, 0), (2, Vec::new()));
-        assert_eq!(reply(run_limit(0), 20480, 0).0, 1);
+        assert_eq!(reply(usize::MAX, u64::MAX, 0), (2, Vec::new()));
+        assert_eq!(reply(usize::MAX, 20480, 0).0, 1);
         // The array's room bounds the answer; a run past it is not the last.
-        let (mapped, extents) = reply(run_limit(1), u64::MAX, 1);
+        let (mapped, extents) = reply(2, u64::MAX, 1);
         assert_eq!((mapped, extents.len(), extents[0].flags), (1, 1, 0));
         // A run the limit cuts off does not carry LAST.
         let (_, extents) = reply(2, u64::MAX, 8);
         assert_eq!(extents[1].flags & FIEMAP_EXTENT_LAST, 0);
         // The range's end leaves out a later run, which is then not the last reported.
-        let (mapped, extents) = reply(run_limit(8), 4096, 8);
+        let (mapped, extents) = reply(9, 4096, 8);
         assert_eq!((mapped, extents[0].flags), (1, 0));
-        assert_eq!(unsupported_flags(FIEMAP_FLAG_SYNC), 0);
-        assert_eq!(unsupported_flags(FIEMAP_FLAG_SYNC | FIEMAP_FLAG_XATTR | 0x100), FIEMAP_FLAG_XATTR | 0x100);
+        assert_eq!(unsupported_flags(FIEMAP_FLAG_SYNC, false), 0);
+        assert_eq!(unsupported_flags(FIEMAP_FLAG_SYNC | FIEMAP_FLAG_XATTR | 0x100, false), FIEMAP_FLAG_XATTR | 0x100);
+        assert_eq!(unsupported_flags(FIEMAP_FLAG_SYNC | FIEMAP_FLAG_XATTR | 0x100, true), 0x100);
     }
 
     #[test]

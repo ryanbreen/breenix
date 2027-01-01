@@ -92,11 +92,18 @@ Who registers for the records of threads that end gets EOPNOTSUPP.
 Each of these answers as a Linux without that option does.
 
 - **SCHED_DEADLINE.** sched_setattr(2) and sched_get_priority_max(2) refuse the policy with EINVAL.
-- **Project numbers.** Every file is in project 0, and FS_IOC_FSSETXATTR fails with ENOTTY.
+- **Project numbers.** Every file is in project 0. FS_IOC_FSSETXATTR sets the attributes of a file, and another
+  project than 0 fails with EOPNOTSUPP, as on an ext4 without the feature.
+- **Setting the version of a file.** FS_IOC_GETVERSION tells it, and FS_IOC_SETVERSION fails with ENOTTY for the owner,
+  as on an ext4 with checksums. A tmpfs has no versions (ENOTTY).
 - **Triggers of /proc/pressure.** The files are read-only (mode 444), so a program cannot write a threshold to one
   and wait for it with poll(2).
 - **Huge pages.** The pool is empty ([sysfs](../fs/sysfs.md#huge-pages-k70)), and so is that of the one memory node.
-- **The attribute A (FS_NOATIME_FL).** BreenFS stores the attributes i, a, and d, and refuses others with EOPNOTSUPP.
+- **Attributes of files** other than i, a, d, A, S, and, for a directory, D. The others are refused with EOPNOTSUPP.
+- **What was evicted, for cachestat(2).** `nr_evicted` and `nr_recently_evicted` are 0. A disk, a part of a POSIX shared
+  memory object, and a file that a program serves are EOPNOTSUPP.
+- **Timers and sleeps on another process's clock.** clock_gettime(2) and clock_getres(2) answer for a clock from
+  clock_getcpuclockid(3). timer_create(2) and clock_nanosleep(2) fail with EINVAL.
 - **A count of inodes on BreenFS.** statfs(2) shows 0 of 0, as for other file systems that have no limit, since
   BreenFS makes an inode whenever there is room for one.
 - **IP tunnels.** The requests of ip-tunnel(8) find no tunnel (ENODEV), and one that adds a tunnel fails with

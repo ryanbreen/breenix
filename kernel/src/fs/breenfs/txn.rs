@@ -573,7 +573,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let (free, quarantine) = space::open(&base, space_root)?;
         let state = SpaceState {
             dead: DeadNodes { addresses: space::stream_dead(&base, space_root)? },
-            space_nodes: btree::reservation_nodes(&base, space_root, None, 0)?,
+            space_nodes: btree::tree_nodes(&base, space_root)?,
             free,
             quarantine,
             data_goal: 0,
@@ -615,7 +615,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                 let (free, quarantine) = space::open(base.get(), space_root)?;
                 SpaceState {
                     dead: DeadNodes { addresses: space::dead_nodes(base.get(), space_root)? },
-                    space_nodes: btree::reservation_nodes(base.get(), space_root, None, 0)?,
+                    space_nodes: btree::tree_nodes(base.get(), space_root)?,
                     free,
                     quarantine,
                     data_goal: 0,
@@ -837,12 +837,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             shared: self.dead_pending(),
         })
     }
-    /// Read each node that can hold `ino`'s keys, leaves included, which
-    /// `reservation_paths` only counts.
-    pub(super) fn read_paths(&self, root: BlockPtr, ino: u64) -> Result<(), Error> {
-        btree::reservation_nodes(&self.view(), root, Some(ino), self.generation)?;
-        Ok(())
-    }
+
     pub fn space_node_count(&self) -> u64 {
         self.space_nodes
     }
@@ -1474,6 +1469,11 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     }
     pub fn delete(&mut self, root: &mut BlockPtr, key: Key) -> Result<Option<btree::Value>, Error> {
         self.change(root, key, None, false)
+    }
+    /// Put an item as damage would, with no reference counted or checked.
+    #[cfg(test)]
+    pub fn put_unchecked(&mut self, root: &mut BlockPtr, key: Key, value: &[u8]) {
+        btree::insert(&mut EditStore { txn: self, tree: 1 }, root, key, value).unwrap();
     }
     /// Remove one local inode's complete key range. The worker calls this on
     /// a private attempt so a refused cut cannot change a visible root.

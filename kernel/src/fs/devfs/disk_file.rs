@@ -39,6 +39,7 @@ use crate::syscall::{synced, userptr};
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 /// ioctl_list(2) and blockdev(8). The last is encoded as ioctl(2) describes: a
 /// read of 8 bytes, type 0x12, number 114.
@@ -52,6 +53,21 @@ const BLKGETSIZE64: u64 = 0x8008_1272;
 /// and --getbsz. The second is a read of a `size_t`, type 0x12, number 112.
 const BLKRAGET: u64 = 0x1263;
 const BLKBSZGET: u64 = 0x8008_1270;
+/// What sets them (blockdev(8) --setra and --setbsz), and --getfra and --setfra, which
+/// are the same read-ahead by another name. The first takes its `long` by value.
+const BLKRASET: u64 = 0x1262;
+const BLKFRASET: u64 = 0x1264;
+const BLKFRAGET: u64 = 0x1265;
+const BLKBSZSET: u64 = 0x4008_1271;
+/// blockdev(8) --getsize: the units of 512 bytes, as an `unsigned long`.
+const BLKGETSIZE: u64 = 0x1260;
+/// --getdiscardzeroes, --getdiskseq, and --getzonesz: an `unsigned int`, a `uint64_t`,
+/// and a `uint32_t`, `_IO(0x12, 124)`, `_IOR(0x12, 128, 8)`, and `_IOR(0x12, 132, 4)`.
+/// The number of zones comes after the last.
+const BLKDISCARDZEROES: u64 = 0x127c;
+const BLKGETDISKSEQ: u64 = 0x8008_1280;
+const BLKGETZONESZ: u64 = 0x8004_1284;
+const BLKGETNRZONES: u64 = 0x8004_1285;
 /// blockdev(8) --flushbufs and --getmaxsect, and ioctl_list(2): the second gives an
 /// `unsigned short` of units of 512 bytes.
 const BLKFLSBUF: u64 = 0x1261;
@@ -118,6 +134,9 @@ pub struct DiskFile {
     /// the first write: mount(8) and losetup(8) open one for writing to give it
     /// a file, and hold it while they mount it.
     claim: IrqSafeMutex<Option<Claim>>,
+    /// What BLKBSZSET made the block size of this open, or 0. The node has no cache of
+    /// blocks, so the number is all that there is of it.
+    block_size: AtomicU32,
 }
 
 /// A node's device for one transfer or question. A loop device's size, block
@@ -226,6 +245,7 @@ impl DiskFile {
             install,
             open,
             claim: IrqSafeMutex::new(claim),
+            block_size: AtomicU32::new(0),
         })
         .map_err(|_| ENOMEM as u64)
     }
@@ -275,9 +295,39 @@ impl DiskFile {
         match request {
             BLKGETSIZE64 => userptr::copy_to_user(arg as *mut u64, &bytes::size(&*self.current()))?,
             BLKSSZGET => userptr::copy_to_user(arg as *mut i32, &(self.device.block_size() as i32))?,
-            BLKRAGET => userptr::copy_to_user(arg as *mut i64, &((disks::READ_AHEAD / 512) as i64))?,
+            BLKGETSIZE => userptr::copy_to_user(arg as *mut u64, &(bytes::size(&*self.current()) / 512))?,
+            BLKRAGET | BLKFRAGET if arg == 0 => return Err(EINVAL as u64),
+            BLKRAGET | BLKFRAGET => {
+                let ahead = disks::read_ahead(self.device.extent().disk) / 512;
+                userptr::copy_to_user(arg as *mut i64, &(ahead as i64))?
+            }
+            // Of the whole disk, as on Linux, and in whole pages.
+            BLKRASET | BLKFRASET => {
+                administer()?;
+                let pages = u32::try_from(arg / 8).unwrap_or(u32::MAX);
+                if !crate::memory::readahead::choose(self.device.extent().disk, pages) {
+                    return Err(ENOMEM as u64);
+                }
+            }
             // The node has no cache of its own, so its blocks are its sectors.
-            BLKBSZGET => userptr::copy_to_user(arg as *mut i32, &(self.device.block_size() as i32))?,
+            BLKBSZGET => {
+                let chosen = self.block_size.load(Ordering::Relaxed);
+                let size = if chosen == 0 { self.device.block_size() as u32 } else { chosen };
+                userptr::copy_to_user(arg as *mut u32, &size)?
+            }
+            BLKBSZSET => {
+                administer()?;
+                let size = userptr::copy_from_user(arg as *const u32)?;
+                if !size.is_power_of_two() || !(self.device.block_size() as u32..=4096).contains(&size) {
+                    return Err(EINVAL as u64);
+                }
+                self.block_size.store(size, Ordering::Relaxed);
+            }
+            // Whether discarded blocks read as zeros: nobody may count on it.
+            BLKDISCARDZEROES => userptr::copy_to_user(arg as *mut u32, &0)?,
+            BLKGETDISKSEQ => userptr::copy_to_user(arg as *mut u64, &disks::sequence(self.node))?,
+            // No disk here has zones.
+            BLKGETZONESZ | BLKGETNRZONES => userptr::copy_to_user(arg as *mut u32, &0)?,
             BLKPBSZGET => userptr::copy_to_user(arg as *mut u32, &self.current().topology().physical)?,
             BLKIOMIN => userptr::copy_to_user(arg as *mut u32, &self.current().topology().least)?,
             BLKIOOPT => userptr::copy_to_user(arg as *mut u32, &self.current().topology().best)?,
@@ -431,6 +481,11 @@ fn in_use(extent: Extent) -> Result<bool, u64> {
 fn require_root() -> Result<(), u64> {
     use crate::process::privilege::{require, Operation};
     require(Operation::Administer)
+}
+
+/// The same for the settings of blockdev(8), which say EACCES to who may not.
+fn administer() -> Result<(), u64> {
+    require_root().map_err(|_| EACCES as u64)
 }
 
 fn errno(error: bytes::Error) -> u64 {

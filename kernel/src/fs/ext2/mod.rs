@@ -45,6 +45,7 @@ pub(crate) mod mapped_io;
 mod namespace_alloc;
 mod namespace_ops;
 mod path;
+mod places;
 mod reclaim;
 mod replay;
 mod rename;

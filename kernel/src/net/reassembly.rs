@@ -143,6 +143,12 @@ impl Reassembly {
         partial
     }
 
+    /// How many packets of a version are being put together, and their memory.
+    pub fn held(&self, v6: bool) -> (usize, usize) {
+        let own = self.partial.iter().filter(|partial| partial.key.src.as_v4().is_none() == v6);
+        own.fold((0, 0), |(n, sum), one| (n + 1, sum + one.memory))
+    }
+
     /// Drop the oldest packets until `src` is within its share, and all of them
     /// within theirs, with room for `more` packets.
     fn make_room(&mut self, src: Ip, more: usize) {

@@ -69,6 +69,8 @@ pub mod dir;
 pub mod generation;
 #[path = "../../../kernel/src/fs/ext2/path.rs"]
 mod path;
+#[path = "../../../kernel/src/fs/ext2/places.rs"]
+mod places;
 #[path = "../../../kernel/src/fs/ext2/create_node.rs"]
 pub mod create_node;
 #[path = "../../../kernel/src/fs/ext2/dir_names.rs"]

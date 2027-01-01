@@ -7,10 +7,10 @@ use crate::net::ports;
 
 pub(super) fn list_entries() -> Result<Vec<String>, i32> {
     let mut entries = Vec::new();
-    entries.try_reserve_exact(14).map_err(|_| -12)?;
+    entries.try_reserve_exact(17).map_err(|_| -12)?;
     for listed in [
         "arp", "dev", "dev_mcast", "if_inet6", "igmp", "igmp6", "ipv6_route", "pnp", "route", "snmp",
-        "snmp6", "tcp", "tcp6", "tcp_stats",
+        "snmp6", "sockstat", "sockstat6", "softnet_stat", "tcp", "tcp6", "tcp_stats",
     ] {
         let mut name = String::new();
         name.try_reserve_exact(listed.len()).map_err(|_| -12)?;
@@ -18,6 +18,57 @@ pub(super) fn list_entries() -> Result<Vec<String>, i32> {
         entries.push(name);
     }
     Ok(entries)
+}
+
+/// proc_pid_net(5): the sockets of IPv4, or those of IPv6, by protocol. Memory is in
+/// pages, and is that of the bytes that wait in the sockets' queues.
+pub(super) fn sockstat(v6: bool) -> Result<Vec<u8>, i32> {
+    use super::render;
+    use crate::socket::object::{live, SocketProto};
+    const AF_INET6: u16 = 10;
+    let (live, tcp) = (live(), crate::net::tcp::tallies()?);
+    let (mut udp, mut queued) = (0, 0);
+    for socket in crate::socket::udp::bound_sockets()?.iter().filter_map(|socket| socket.upgrade()) {
+        let SocketProto::Udp(own) = &socket.proto else { continue };
+        udp += usize::from((socket.family == AF_INET6) == v6);
+        queued += own.endpoints().map_or(0, |(_, _, tx, rx)| tx + rx);
+    }
+    let (fragments, memory) = crate::net::parts::held(v6);
+    if v6 {
+        return render(format_args!(
+            "TCP6: inuse {}\nUDP6: inuse {udp}\nUDPLITE6: inuse 0\nRAW6: inuse {}\nFRAG6: inuse {fragments} memory {memory}\n",
+            tcp.in_use[1], live.raw6,
+        ))
+        .map(String::into_bytes);
+    }
+    let pages = |bytes: usize| bytes.div_ceil(4096);
+    render(format_args!(
+        "sockets: used {}\nTCP: inuse {} orphan {} tw {} alloc {} mem {}\nUDP: inuse {udp} mem {}\nUDPLITE: inuse 0\nRAW: inuse {}\nFRAG: inuse {fragments} memory {memory}\n",
+        live.all, tcp.in_use[0], tcp.orphans, tcp.waiting, live.tcp + tcp.orphans, pages(tcp.queued),
+        pages(queued), live.raw,
+    ))
+    .map(String::into_bytes)
+}
+
+/// A line for each processor, of the 15 numbers that Linux has: what it has received,
+/// what was dropped at a full queue, and how often a run ended with more to do. The
+/// others count what Breenix does not have (flow limits, packets steered to another
+/// processor), but for the processor's number in the thirteenth.
+pub(super) fn softnet() -> Result<Vec<u8>, i32> {
+    use core::fmt::Write;
+    const LINE: usize = 15 * 9;
+    let cpus = crate::task::scheduler::online_cpus();
+    let mut text = String::new();
+    text.try_reserve_exact(cpus * LINE).map_err(|_| -12)?;
+    for cpu in 0..cpus {
+        let [taken, dropped, squeezed] = crate::tracing::providers::net_rx::softnet(cpu).map(|count| count as u32);
+        let _ = write!(text, "{taken:08x} {dropped:08x} {squeezed:08x}");
+        for field in 3..15 {
+            let _ = write!(text, " {:08x}", if field == 12 { cpu } else { 0 });
+        }
+        text.push('\n');
+    }
+    Ok(text.into_bytes())
 }
 
 pub(super) fn generate_pnp() -> Result<String, i32> {

@@ -13,6 +13,7 @@ pub mod devptsfs;
 pub mod errno;
 pub(crate) mod flock;
 mod flock_table;
+mod lock_rows;
 macro_rules! filesystems {
     ($($backend:ident),+ $(,)?) => {
         $(pub mod $backend;)+

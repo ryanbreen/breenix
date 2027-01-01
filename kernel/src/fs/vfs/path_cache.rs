@@ -1203,6 +1203,29 @@ pub fn release(drain_pins: impl FnOnce() -> bool) -> bool {
     complete
 }
 
+/// How many closed files are kept for the next open.
+pub fn closed_files() -> usize {
+    Table::current().closed().iter().filter(|slot| slot.lock().is_some()).count()
+}
+
+/// How many names are kept, and how many of them belong to a directory that is kept
+/// with its name. The rest goes as soon as its memory is asked for. A set that is being
+/// changed counts as it was found.
+pub fn names() -> (usize, usize) {
+    let (mut all, mut held) = (0, 0);
+    for set in Table::current().name_slots() {
+        let ways = |bucket: &AtomicU8| {
+            let bucket = bucket.load(Ordering::Relaxed);
+            [bucket & WAY_MASK, bucket >> 4].into_iter().filter(|&way| way != VACANT_WAY).count()
+        };
+        let here = set.index.iter().map(ways).sum();
+        let pins = set.state.lock().directory_ways;
+        all += here;
+        held += pins.into_iter().filter(|&way| way != VACANT_WAY).count().min(here);
+    }
+    (all, held)
+}
+
 pub fn counters() -> (u64, u64, u64, u64) {
     (
         Counter::Hit.total(),

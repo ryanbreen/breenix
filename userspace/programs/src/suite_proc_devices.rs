@@ -50,6 +50,28 @@ pub(super) fn locks() -> CaseResult {
             "{text}"
         );
     }
+    // One that sleeps for the lock is listed behind it, and no longer once it was killed,
+    // though the file stays open.
+    let asleep = || {
+        let text = fs::read_to_string("/proc/locks").unwrap();
+        text.lines().filter(|line| line.contains("-> FLOCK") && line.contains(&format!(":{ino} "))).count()
+    };
+    let process::ForkResult::Parent(pid) = process::fork().unwrap() else {
+        let other = File::open(format!("/proc/self/fd/{fd}")).unwrap();
+        // SAFETY: flock takes a descriptor and a number.
+        unsafe { raw::syscall2(nr::FLOCK, other.as_raw_fd() as u64, 2) };
+        process::exit(1)
+    };
+    let pid = pid.raw() as i32;
+    let start = std::time::Instant::now();
+    while asleep() == 0 && start.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let listed = asleep();
+    libbreenix::signal::kill(pid, libbreenix::signal::SIGKILL).unwrap();
+    let mut status = 0;
+    process::waitpid(pid, &mut status, 0).unwrap();
+    assert_eq!((listed, status, asleep()), (1, libbreenix::signal::SIGKILL, 0));
     Ok(())
 }
 

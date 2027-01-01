@@ -14,6 +14,7 @@ const IMMUTABLE: u32 = 0x10;
 const APPEND: u32 = 0x20;
 const NODUMP: u32 = 0x40;
 const SYNC: u32 = 8;
+const NOATIME: u32 = 0x80;
 const DIRSYNC: u32 = 0x1_0000;
 
 fn formatted(id: u8) -> Arc<Disk> {
@@ -39,7 +40,7 @@ fn inode_flags_survive_a_remount_and_mark_the_volume() {
     let disk = formatted(0x61);
     let fs = mount(&disk, 3_618_001);
     let ino = fs.create(ROOT_DIR, b"kept", NewNode::Regular { attrs: InodeAttrs::new(0o644, 0, 0) }).unwrap();
-    assert_eq!(fs.inode_flags(), IMMUTABLE | APPEND | NODUMP | SYNC | DIRSYNC);
+    assert_eq!(fs.inode_flags(), IMMUTABLE | APPEND | NODUMP | NOATIME | SYNC | DIRSYNC);
     assert_eq!(fs.getattr(ino).unwrap().flags, 0);
     // A stale expectation leaves the flags as they were; an unknown flag is refused.
     assert_eq!(fs.set_inode_flags(ino, APPEND, IMMUTABLE), Err(Errno(EAGAIN)));
@@ -158,13 +159,13 @@ fn map_extents_reports_stored_runs_dirty_pages_and_holes() {
     assert_eq!(stored, 2 * block, "the fsynced blocks are mapped: {runs:?}");
     assert!(runs.iter().all(|run| run.physical.is_none_or(|byte| byte % block == 0 && byte > 0)));
     assert_eq!(runs.first().map(|run| run.logical), Some(0));
-    assert_eq!(runs.last(), Some(&FileExtent { logical: 5 * block, physical: None, length: block }));
+    assert_eq!(runs.last(), Some(&FileExtent { logical: 5 * block, physical: None, length: block, flags: 0 }));
     assert!(runs.iter().all(|run| run.logical + run.length <= 2 * block || run.logical >= 5 * block),
         "a hole has no run: {runs:?}");
 
     // From inside the hole, only the dirty page; past the end, no run.
     assert_eq!(fs.map_extents(&file, 3 * block, usize::MAX).unwrap().1,
-        [FileExtent { logical: 5 * block, physical: None, length: block }]);
+        [FileExtent { logical: 5 * block, physical: None, length: block, flags: 0 }]);
     assert_eq!(fs.map_extents(&file, 6 * block, usize::MAX).unwrap().1, []);
     assert_eq!(fs.map_extents(&file, 0, 1).unwrap().1.len(), 1);
 

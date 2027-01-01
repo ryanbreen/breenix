@@ -383,7 +383,7 @@
         },
         {
           "id": "first-boot",
-          "title": "The box account's install lock brings the first-boot form; a mismatch and a 7-character password are refused, and a valid one is stored as SHA-512-crypt and starts the session"
+          "title": "The box account's install lock brings the first-boot form; a mismatch and a 7-character password are refused, and a valid one is stored as a yescrypt hash and starts the session"
         },
         {
           "id": "admin-lock-kept",

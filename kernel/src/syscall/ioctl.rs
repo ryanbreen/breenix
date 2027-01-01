@@ -8,7 +8,7 @@
 //! - PTY-specific ioctls for pseudo-terminal devices
 
 use super::SyscallResult;
-use crate::fs::attrs::inode_flags::{FS_IOC32_SETFLAGS, FS_IOC_SETFLAGS};
+use crate::fs::attrs::inode_flags::{FS_IOC32_SETFLAGS, FS_IOC_FSSETXATTR, FS_IOC_SETFLAGS};
 use crate::fs::vfs::freeze::{FIFREEZE, FITHAW};
 use crate::ipc::fd::{FdKind, FdTable};
 use crate::process::privilege::{require, Operation};
@@ -101,7 +101,7 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
         return SyscallResult::Err(EIO);
     }
     // Flags are metadata: a read-only mount refuses them for what has none as well, such as a device.
-    if matches!(request, FS_IOC_SETFLAGS | FS_IOC32_SETFLAGS) {
+    if matches!(request, FS_IOC_SETFLAGS | FS_IOC32_SETFLAGS | FS_IOC_FSSETXATTR) {
         if let Err(error) = super::metadata::descriptor_entry(fd as i32).and_then(|entry| entry.may_change()) {
             return SyscallResult::Err(error);
         }
@@ -438,6 +438,22 @@ fn rtc_ticks(fd: i32, on: bool) -> SyscallResult {
     SyscallResult::Ok(0)
 }
 
+/// What `hwclock --param-get` asks: the clock's features, by the bits of linux/rtc.h. It has
+/// no other parameter, and this one cannot be set.
+fn rtc_parameter(request: u64, arg: u64) -> Result<(), u64> {
+    use crate::time::rtc_alarm as alarm;
+    const FEATURES: u64 = 0;
+    const ALARM: u64 = 1 << 0;
+    const UPDATE_INTERRUPT: u64 = 1 << 4;
+    // struct rtc_param: the parameter, its value, and an index with four bytes after it.
+    let [parameter, _, index] = super::userptr::copy_from_user(arg as *const [u64; 3])?;
+    if request != alarm::RTC_PARAM_GET || parameter != FEATURES || index as u32 != 0 {
+        return Err(super::errno::EINVAL as u64);
+    }
+    let features = if crate::time::rtc::alarm_kind().is_some() { ALARM } else { 0 } | UPDATE_INTERRUPT;
+    super::userptr::copy_to_user(arg as *mut [u64; 3], &[parameter, features, index])
+}
+
 /// rtc(4) on /dev/rtc0: RTC_RD_TIME, root's RTC_SET_TIME, and the alarm requests.
 fn rtc_ioctl(request: u64, arg: u64) -> SyscallResult {
     use crate::time::rtc_alarm as alarm;
@@ -467,6 +483,12 @@ fn rtc_ioctl(request: u64, arg: u64) -> SyscallResult {
         let _setter = rtc_lock();
         return match crate::time::rtc::write_rtc_time(dt) {
             Ok(()) => SyscallResult::Ok(0), Err(_) => SyscallResult::Err(5),
+        };
+    }
+    if matches!(request, alarm::RTC_PARAM_GET | alarm::RTC_PARAM_SET) {
+        return match rtc_parameter(request, arg) {
+            Ok(()) => SyscallResult::Ok(0),
+            Err(e) => SyscallResult::Err(e),
         };
     }
     if request != 0x8024_7009 { return SyscallResult::Err(ENOTTY); }

@@ -8,6 +8,9 @@ pub struct CommitSignal {
     pub mappings: AtomicBool,
     pub started: AtomicBool,
     pub stop: AtomicBool,
+    // The commit worker is asked to end and has not answered yet. Whoever
+    // clears it decides: the worker, which then ends, or `keep_worker`.
+    ending: AtomicBool,
     // A VNode's last release left its cache dirty: the worker takes the
     // queued node notifications (E3 plan 4.2).
     pub released: AtomicBool,
@@ -135,10 +138,34 @@ impl CommitSignal {
             mappings: AtomicBool::new(false),
             started: AtomicBool::new(false),
             stop: AtomicBool::new(false),
+            ending: AtomicBool::new(false),
             released: AtomicBool::new(false),
             worker: WakeSignal::new(),
             waiters: WakeSignal::new(),
         }
+    }
+    /// Ask the commit worker to end at its next turn.
+    pub fn end_worker(&self) {
+        self.stop.store(true, Ordering::Release);
+        self.ending.store(true, Ordering::Release);
+        self.worker.wake();
+    }
+    /// For the worker: whether it is asked to end, and so does.
+    pub fn worker_ends(&self) -> bool {
+        self.ending.swap(false, Ordering::AcqRel)
+    }
+    /// Take `end_worker` back. False if the worker ends already.
+    pub fn keep_worker(&self) -> bool {
+        let keeps = self.ending.swap(false, Ordering::AcqRel);
+        if keeps {
+            self.stop.store(false, Ordering::Release);
+        }
+        keeps
+    }
+    /// Before a worker starts.
+    pub fn begin_worker(&self) {
+        self.ending.store(false, Ordering::Release);
+        self.stop.store(false, Ordering::Release);
     }
     pub fn epoch(&self) -> u64 {
         self.waiters.epoch()

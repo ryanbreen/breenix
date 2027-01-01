@@ -503,6 +503,13 @@ pub(crate) struct OpenFileDescription {
     place: spin::Once<alloc::boxed::Box<crate::fs::notify::Place>>,
 }
 
+/// The open file descriptions there are (/proc/sys/fs/file-nr).
+static OPEN_FILES: crate::sync::tally::Tally = crate::sync::tally::Tally::new();
+
+pub(crate) fn open_files() -> usize {
+    OPEN_FILES.total()
+}
+
 impl OpenFileDescription {
     pub(crate) fn place(
         &self, find: impl FnOnce() -> Option<crate::fs::notify::Place>,
@@ -515,6 +522,7 @@ impl OpenFileDescription {
     }
 
     fn new(status: u32) -> Self {
+        OPEN_FILES.add(1);
         Self {
             vt: None,
             status: AtomicU32::new(status),
@@ -552,6 +560,7 @@ impl OpenFileDescription {
 
 impl Drop for OpenFileDescription {
     fn drop(&mut self) {
+        OPEN_FILES.add(-1);
         if let Some(file) = self.flock.get() {
             file.close(self as *const Self);
         }

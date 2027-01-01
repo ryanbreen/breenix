@@ -9,21 +9,25 @@ use crate::syscall::userptr::{copy_from_user, copy_to_user};
 #[path = "../../../libs/libbreenix/src/console_ioctl.rs"]
 pub mod abi;
 pub(crate) use abi::{TIOCL_BLANKEDSCREEN, TIOCL_BLANKSCREEN, TIOCL_UNBLANKSCREEN, VT_RESIZE, VT_RESIZEX, E_TABSZ};
-use abi::{KbdRepeat, VtConsize, VtSizes, CMAP_BYTES, GIO_CMAP, GIO_SCRNMAP, KDGETLED, KDKBDREP, KDSETLED, PIO_CMAP, PIO_SCRNMAP};
+use abi::{KbdRepeat, VtConsize, VtSizes, CMAP_BYTES, GIO_CMAP, GIO_SCRNMAP, GIO_UNISCRNMAP, KDGETLED, KDKBDREP, KDSETLED, PIO_CMAP, PIO_SCRNMAP, PIO_UNISCRNMAP};
+
+/// Where a font position stands in the screen map, which has Unicode values: in the
+/// private area that Linux keeps for them (ioctl_kd(2)).
+const FONT: u16 = 0xf000;
 
 /// The screen map at boot: each byte names the font position of its own value.
-pub(crate) const IDENTITY_MAP: [u8; E_TABSZ] = {
+pub(crate) const IDENTITY_MAP: [u16; E_TABSZ] = {
     let mut map = [0; E_TABSZ];
     let mut i = 0;
     while i < E_TABSZ {
-        map[i] = i as u8;
+        map[i] = FONT + i as u16;
         i += 1;
     }
     map
 };
 
 pub(crate) fn handles(request: u64) -> bool {
-    matches!(request, KDGETLED | KDSETLED | KDKBDREP | GIO_CMAP | PIO_CMAP | GIO_SCRNMAP | PIO_SCRNMAP | VT_RESIZE | VT_RESIZEX)
+    matches!(request, KDGETLED | KDSETLED | KDKBDREP | GIO_CMAP | PIO_CMAP | GIO_SCRNMAP | PIO_SCRNMAP | GIO_UNISCRNMAP | PIO_UNISCRNMAP | VT_RESIZE | VT_RESIZEX)
 }
 
 fn put<T: Copy>(arg: u64, value: &T) -> Result<i32, i32> {
@@ -94,10 +98,18 @@ pub(crate) fn run(
             with_grid(|c| c.palette = palette).ok_or(EBUSY)?;
             Ok(0)
         }
-        GIO_SCRNMAP => put(arg, &with_grid(|c| c.screen_map).ok_or(EBUSY)?),
-        PIO_SCRNMAP => {
+        GIO_SCRNMAP => {
+            let map = with_grid(|c| c.screen_map).ok_or(EBUSY)?;
+            put(arg, &map.map(|value| requests::font_position(value, FONT)))
+        }
+        GIO_UNISCRNMAP => put(arg, &with_grid(|c| c.screen_map).ok_or(EBUSY)?),
+        PIO_SCRNMAP | PIO_UNISCRNMAP => {
             root_only(authority()?)?;
-            let map = get::<[u8; E_TABSZ]>(arg)?;
+            let map = if request == PIO_SCRNMAP {
+                get::<[u8; E_TABSZ]>(arg)?.map(|position| FONT + u16::from(position))
+            } else {
+                get::<[u16; E_TABSZ]>(arg)?
+            };
             with_grid(|c| c.screen_map = map).ok_or(EBUSY)?;
             Ok(0)
         }

@@ -12,6 +12,7 @@ macro_rules! eprintln { ($($text:tt)*) => {{ use std::io::Write as _; let _ = wr
 mod init_services;
 mod init_resolv;
 mod init_slept;
+mod init_machine_id;
 mod init_wake;
 mod init_bwm_environment;
 mod init_network;
@@ -945,9 +946,28 @@ fn run_fork_smoke() {
 
 /// On a persistent install, bring the machine state store (SSH host keys,
 /// account lines and staged authorized keys) into this generation's `/etc`
-/// before sshd starts. Images without a store skip this.
+/// before sshd starts. Images without a store skip this. The first start of any
+/// installation also makes its /etc/machine-id.
 fn reconcile_machine_state() {
     use std::os::unix::fs::MetadataExt;
+    use init_machine_id::Number;
+    let number = init_machine_id::keep(
+        "/etc/machine-id".as_ref(),
+        "/proc/sys/kernel/random/uuid".as_ref(),
+        "/run/machine-id".as_ref(),
+        |from, to| {
+            let (from, to) = (from.to_string_lossy(), to.to_string_lossy());
+            // SAFETY: a bind mount has no data.
+            let bound = unsafe { libbreenix::fs::mount(&from, &to, "none", libbreenix::fs::MS_BIND, std::ptr::null()) };
+            bound.map_err(|libbreenix::error::Error::Os(errno)| std::io::Error::from_raw_os_error(errno as i32))
+        },
+    );
+    match number {
+        Ok(Number::Known) => {}
+        Ok(Number::Made) => print!("[init] first start: /etc/machine-id made\n"),
+        Ok(Number::ForThisStart) => print!("[init] /etc/machine-id cannot be written: it has a number for this start\n"),
+        Err(error) => print!("[init] /etc/machine-id: {}\n", error),
+    }
     use libbreenix::ssh::machine_state;
     let root = std::path::Path::new("/");
     let home_mounted = match (std::fs::metadata("/"), std::fs::metadata("/home")) {

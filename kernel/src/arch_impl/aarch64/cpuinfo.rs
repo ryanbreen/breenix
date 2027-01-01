@@ -20,6 +20,8 @@ pub struct CpuInfo {
     pub pfr0: u64,
     /// ID_AA64MMFR0_EL1: Memory Model Feature Register 0
     pub mmfr0: u64,
+    /// CLIDR_EL1: Cache Level ID Register
+    pub clidr: u64,
 }
 
 static CPU_INFO: Once<CpuInfo> = Once::new();
@@ -41,6 +43,7 @@ fn detect_cpu() -> CpuInfo {
     let isar1: u64;
     let pfr0: u64;
     let mmfr0: u64;
+    let clidr: u64;
 
     unsafe {
         core::arch::asm!("mrs {}, midr_el1", out(reg) midr, options(nomem, nostack));
@@ -49,6 +52,7 @@ fn detect_cpu() -> CpuInfo {
         core::arch::asm!("mrs {}, id_aa64isar1_el1", out(reg) isar1, options(nomem, nostack));
         core::arch::asm!("mrs {}, id_aa64pfr0_el1", out(reg) pfr0, options(nomem, nostack));
         core::arch::asm!("mrs {}, id_aa64mmfr0_el1", out(reg) mmfr0, options(nomem, nostack));
+        core::arch::asm!("mrs {}, clidr_el1", out(reg) clidr, options(nomem, nostack));
     }
 
     CpuInfo {
@@ -58,6 +62,7 @@ fn detect_cpu() -> CpuInfo {
         isar1,
         pfr0,
         mmfr0,
+        clidr,
     }
 }
 

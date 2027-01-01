@@ -38,6 +38,11 @@ pub fn expire(now: u64) -> (Option<(Key, Option<Vec<u8>>)>, Option<u64>) {
     (parts.expire(now), parts.next_due())
 }
 
+/// `Reassembly::held`.
+pub fn held(v6: bool) -> (usize, usize) {
+    PARTS.lock().held(v6)
+}
+
 /// Give up on all of them: the network they came from is gone.
 pub fn forget() {
     let gone = core::mem::replace(&mut *PARTS.lock(), Reassembly::new());

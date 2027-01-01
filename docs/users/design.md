@@ -134,7 +134,7 @@ takes from its directory's default list, and who may change one.
 
 Rules:
 - Parsing is strict, and a malformed line disables only that account.
-- New hashes are sha512-crypt (`$6$`) at `rounds=100000`.
+- New hashes are yescrypt (`$y$`) at cost 5, as on Debian; sha512-crypt (`$6$`) ones stay valid.
 - A leading `!` locks the password but leaves key login. `*` means no password. A past `expire` refuses each login
   method. An empty hash is refused.
 - Names match `[a-z_][a-z0-9_-]{0,31}`. System IDs are 0–999 and users start at 1000.

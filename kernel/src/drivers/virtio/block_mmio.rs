@@ -7,11 +7,11 @@
 //! wait for each other when either writes, and a flush waits for prior writes.
 
 use super::{blk_config, blk_wait};
-use crate::block::topology::Topology;
+use crate::block::topology::{About, Bus, Topology};
 use super::blk_queue::{
     self, request_type, split_layout, split_queue_size, BlkQueue, ChainStorage, Desc,
     DmaMemory, Drain, RangeTable, Request, RequestError, RingMemory, SplitLayout, SubmitError,
-    MAX_ADMITTED, MAX_CHAINS, MAX_SEGMENTS,
+    MAX_ADMITTED, MAX_CHAINS, MAX_SEGMENTS, NAME_BYTES,
 };
 use super::mmio::{
     device_id, VirtioMmioDevice, VIRTIO_MMIO_BASE, VIRTIO_MMIO_COUNT, VIRTIO_MMIO_SIZE,
@@ -1222,6 +1222,8 @@ enum Data<'a> {
     Read(&'a mut [u8]),
     Write(&'a [u8]),
     Flush,
+    /// What the device calls itself.
+    Name(&'a mut [u8; NAME_BYTES]),
 }
 
 /// One synchronous request of any length: whole chains, a bounded window of
@@ -1240,6 +1242,7 @@ fn transfer(
         Data::Read(buffer) => (request_type::IN, buffer.len()),
         Data::Write(buffer) => (request_type::OUT, buffer.len()),
         Data::Flush => (request_type::FLUSH, 0),
+        Data::Name(buffer) => (request_type::GET_ID, buffer.len()),
     };
     let completions = &COMPLETIONS[device_index];
     let chunk = if kind == request_type::IN { state.chain_bytes.min(READ_CHAIN_BYTES) } else { state.chain_bytes };
@@ -1353,6 +1356,7 @@ fn transfer(
         let result = with_engine(device_index, |engine| {
             let out = match &mut data {
                 Data::Read(buffer) => Some(&mut buffer[offset..offset + len]),
+                Data::Name(buffer) => Some(&mut buffer[..]),
                 _ => None,
             };
             engine.finish(&mut DirectMap, slot, out)
@@ -1743,6 +1747,23 @@ pub fn flush(device_index: usize) -> Result<(), &'static str> {
         return Err(COMPLETION_NOT_READY_ERROR);
     }
     transfer(device_index, state, guard, 0, Data::Flush).map_err(|failure| failure.reason)
+}
+
+/// What the disk says of itself. It is asked for its serial number once. It does not say
+/// whether it turns.
+pub fn about(device_index: usize) -> Option<About> {
+    static ABOUT: [spin::Once<About>; MAX_BLOCK_DEVICES] = [const { spin::Once::new() }; MAX_BLOCK_DEVICES];
+    let state = block_device_state(device_index).ok()?;
+    let about = ABOUT[device_index].get().copied();
+    about.or_else(|| {
+        let place = pin!(Place::new(Request::NAME));
+        let mut name = [0; NAME_BYTES];
+        let asked = REQUEST_GATES[device_index].admit(place.as_ref()).ok().filter(|guard| completion_ready(device_index, guard.io));
+        let answered = asked.map(|guard| transfer(device_index, state, guard, 0, Data::Name(&mut name)).is_ok());
+        let about = About::new(Bus::Virtio, None, b"", b"", if answered == Some(true) { &name } else { b"" });
+        // A device without a name refuses, for good.
+        Some(if answered.is_some() { *ABOUT[device_index].call_once(|| about) } else { about })
+    })
 }
 
 /// Return the GIC SPI assigned to a VirtIO MMIO block device.

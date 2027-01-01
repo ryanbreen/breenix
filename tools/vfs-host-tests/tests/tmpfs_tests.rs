@@ -545,6 +545,27 @@ fn a_punch_under_a_mapping_shows_zeros_and_keeps_later_stores() {
     assert_eq!(read(&fs, &node, 0, 5), b"\0new\0");
 }
 
+/// cachestat(2) counts 512 pages at a time, so a writer gets its turn between them.
+#[test]
+fn pages_are_counted_in_parts() {
+    std::thread_local! { static TAKEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    let fs = mounted(2000, 8);
+    let node = file(&fs, b"f");
+    write(&fs, &node, 0, &vec![1; 700 * PAGE]).unwrap();
+    write(&fs, &node, 5000 * PAGE as u64, &vec![1; 600 * PAGE]).unwrap();
+    crate::sleep_lock::set_host_hardirq_check(|_, _| {
+        TAKEN.set(TAKEN.get() + 1);
+        false
+    });
+    let counted = |first, last| {
+        TAKEN.set(0);
+        (fs.cached(&node, first, last).unwrap().cached, TAKEN.get())
+    };
+    assert_eq!(counted(0, u64::MAX), (1300, 3));
+    assert_eq!(counted(699, 5001), (2, 1));
+    assert_eq!(counted(700, 5000), (0, 1));
+}
+
 #[test]
 fn a_read_into_several_buffers_is_one_read() {
     let fs = mounted(16, 8);

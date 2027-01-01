@@ -3,7 +3,7 @@
 //! the kernel. Each number and field names its source:
 //!
 //! - ioctl_list(2) (Debian buster): the request numbers of KDGETLED, KDSETLED,
-//!   GIO_CMAP, PIO_CMAP, GIO_SCRNMAP, PIO_SCRNMAP, VT_RESIZE and VT_RESIZEX.
+//!   GIO_CMAP, PIO_CMAP, GIO_SCRNMAP, PIO_SCRNMAP, GIO_UNISCRNMAP, PIO_UNISCRNMAP, VT_RESIZE, and VT_RESIZEX.
 //! - ioctl_kd(2): the LED bits, the 48-byte colour map and the screen map.
 //! - ioctl_vt(2): `struct vt_sizes` and `struct vt_consize`.
 //! - KDKBDREP is named by kbdrate(8), but no man page gives its number or
@@ -32,6 +32,9 @@ pub const CMAP_BYTES: usize = 48;
 
 pub const GIO_SCRNMAP: u64 = 0x4b40;
 pub const PIO_SCRNMAP: u64 = 0x4b41;
+/// The same map with a Unicode value for each byte (ioctl_kd(2)).
+pub const GIO_UNISCRNMAP: u64 = 0x4b69;
+pub const PIO_UNISCRNMAP: u64 = 0x4b6a;
 /// E_TABSZ: the screen map has one font position per byte value (ioctl_kd(2)).
 pub const E_TABSZ: usize = 256;
 

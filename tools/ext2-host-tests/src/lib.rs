@@ -22,7 +22,10 @@ pub mod fs {
     pub use crate::ext2;
     pub use crate::attrs;
     pub use crate::breenfs;
+    pub mod vfs { pub use crate::fiemap; }
 }
+#[path = "../../../kernel/src/fs/vfs/fiemap.rs"]
+pub mod fiemap;
 pub mod breenfs;
 pub mod sync {
     pub type SpinLock<T> = spin::Mutex<T>;

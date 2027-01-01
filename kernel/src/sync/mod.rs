@@ -20,6 +20,7 @@
 pub mod line;
 pub mod lock_core;
 pub mod sleep_lock;
+pub mod tally;
 pub mod validator;
 
 pub use lock_core::Class;

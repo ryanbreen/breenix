@@ -137,7 +137,7 @@ struct Console {
     /// The colours the terminals are drawn in (`PIO_CMAP`).
     palette: raster::Palette,
     /// The user-defined byte-to-font-position table (`PIO_SCRNMAP`).
-    screen_map: [u8; kd_ioctl::E_TABSZ],
+    screen_map: [u16; kd_ioctl::E_TABSZ],
     /// The render thread is reading for its pass (`look_at_grid`).
     looking: bool,
 }

@@ -420,6 +420,8 @@ mod mount_lock;
 #[cfg(test)]
 #[path = "../../../kernel/src/sync/line.rs"]
 pub mod line;
+#[path = "../../../kernel/src/sync/tally.rs"]
+pub mod tally;
 #[cfg(test)]
 #[path = "../../../kernel/src/sync/lock_core.rs"]
 pub mod lock_core;
@@ -433,6 +435,7 @@ pub mod sleep_lock;
 pub mod sync {
     #[cfg(test)]
     pub use crate::line;
+    pub use crate::tally;
     #[cfg(test)]
     pub use crate::sleep_lock::{Progress, SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
     pub type SpinLock<T> = spin::Mutex<T>;

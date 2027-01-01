@@ -221,6 +221,10 @@ pub enum ProcEntryType {
     DriverDir,
     /// /proc/driver/rtc - the hardware clock and its alarm
     DriverRtc,
+    /// /proc/tty/driver/serial - what the serial lines have sent and received
+    TtyDir,
+    TtyDriverDir,
+    TtySerial,
     /// /proc/block - block statistics directory
     BlockDir,
     /// /proc/block/cache - buffer cache counters
@@ -252,6 +256,11 @@ pub enum ProcEntryType {
     NetIpv6Route,
     /// /proc/net/snmp6 - IPv6, ICMPv6, and UDP over IPv6 counters
     NetSnmp6,
+    /// /proc/net/sockstat and sockstat6 - how many sockets there are, proc_pid_net(5)
+    NetSockstat,
+    NetSockstat6,
+    /// /proc/net/softnet_stat - what each processor has received
+    NetSoftnet,
     /// /proc/net/tcp - TCP listeners and connections, proc_pid_net(5)
     NetTcp,
     NetTcp6,
@@ -425,6 +434,9 @@ impl ProcEntryType {
             ProcEntryType::PressureIo => "io",
             ProcEntryType::DriverDir => "driver",
             ProcEntryType::DriverRtc => "rtc",
+            ProcEntryType::TtyDir => "tty",
+            ProcEntryType::TtyDriverDir => "driver",
+            ProcEntryType::TtySerial => "serial",
             ProcEntryType::BlockDir => "block",
             ProcEntryType::BlockCache => "cache",
             ProcEntryType::NetDir => "net",
@@ -441,6 +453,9 @@ impl ProcEntryType {
             ProcEntryType::NetSnmp => "snmp",
             ProcEntryType::NetIpv6Route => "ipv6_route",
             ProcEntryType::NetSnmp6 => "snmp6",
+            ProcEntryType::NetSockstat => "sockstat",
+            ProcEntryType::NetSockstat6 => "sockstat6",
+            ProcEntryType::NetSoftnet => "softnet_stat",
             ProcEntryType::NetTcp => "tcp",
             ProcEntryType::NetTcp6 => "tcp6",
             ProcEntryType::NetUdp => "udp",
@@ -575,6 +590,9 @@ impl ProcEntryType {
             ProcEntryType::PressureIo => "/proc/pressure/io",
             ProcEntryType::DriverDir => "/proc/driver",
             ProcEntryType::DriverRtc => "/proc/driver/rtc",
+            ProcEntryType::TtyDir => "/proc/tty",
+            ProcEntryType::TtyDriverDir => "/proc/tty/driver",
+            ProcEntryType::TtySerial => receive_counters::TTY_SERIAL_PATH,
             ProcEntryType::BlockDir => "/proc/block",
             ProcEntryType::BlockCache => "/proc/block/cache",
             ProcEntryType::NetDir => "/proc/net",
@@ -591,6 +609,9 @@ impl ProcEntryType {
             ProcEntryType::NetSnmp => "/proc/net/snmp",
             ProcEntryType::NetIpv6Route => "/proc/net/ipv6_route",
             ProcEntryType::NetSnmp6 => "/proc/net/snmp6",
+            ProcEntryType::NetSockstat => "/proc/net/sockstat",
+            ProcEntryType::NetSockstat6 => "/proc/net/sockstat6",
+            ProcEntryType::NetSoftnet => "/proc/net/softnet_stat",
             ProcEntryType::NetTcp => "/proc/net/tcp",
             ProcEntryType::NetTcp6 => "/proc/net/tcp6",
             ProcEntryType::NetUdp => "/proc/net/udp",
@@ -731,6 +752,12 @@ impl ProcEntryType {
             ProcEntryType::NetDir => 400,
             ProcEntryType::NetBondingDir => 421,
             ProcEntryType::NetBonding => 422,
+            ProcEntryType::NetSockstat => 423,
+            ProcEntryType::NetSockstat6 => 424,
+            ProcEntryType::NetSoftnet => 425,
+            ProcEntryType::TtyDir => 426,
+            ProcEntryType::TtyDriverDir => 427,
+            ProcEntryType::TtySerial => 428,
             ProcEntryType::NetPnp => 401,
             ProcEntryType::NetTcp => 402,
             ProcEntryType::NetUdp => 404,
@@ -827,6 +854,8 @@ impl ProcEntryType {
                 | ProcEntryType::XhciDir
                 | ProcEntryType::PressureDir
                 | ProcEntryType::DriverDir
+                | ProcEntryType::TtyDir
+                | ProcEntryType::TtyDriverDir
                 | ProcEntryType::BlockDir
                 | ProcEntryType::NetDir
                 | ProcEntryType::NetBondingDir
@@ -978,6 +1007,9 @@ pub fn init() {
 
         DriverDir,
         DriverRtc,
+        TtyDir,
+        TtyDriverDir,
+        TtySerial,
 
         BlockDir,
         BlockCache,
@@ -995,6 +1027,9 @@ pub fn init() {
         NetSnmp,
         NetIpv6Route,
         NetSnmp6,
+        NetSockstat,
+        NetSockstat6,
+        NetSoftnet,
         Dhcp,
         Dhcp6,
         NetTcp,
@@ -1183,6 +1218,8 @@ pub fn list_entries(pids: &PidNs) -> Result<Vec<String>, i32> {
                     | ProcEntryType::PressureMemory
                     | ProcEntryType::PressureIo
                     | ProcEntryType::DriverRtc
+                    | ProcEntryType::TtyDriverDir
+                    | ProcEntryType::TtySerial
                     | ProcEntryType::BlockCache
                     | ProcEntryType::NetPnp
                     | ProcEntryType::NetArp
@@ -1195,6 +1232,9 @@ pub fn list_entries(pids: &PidNs) -> Result<Vec<String>, i32> {
                     | ProcEntryType::NetSnmp
                     | ProcEntryType::NetIpv6Route
                     | ProcEntryType::NetSnmp6
+                    | ProcEntryType::NetSockstat
+                    | ProcEntryType::NetSockstat6
+                    | ProcEntryType::NetSoftnet
                     | ProcEntryType::NetTcp
                     | ProcEntryType::NetTcp6
                     | ProcEntryType::NetUdp
@@ -1626,6 +1666,13 @@ pub fn read_entry(entry_type: ProcEntryType, pids: &PidNs) -> Result<Vec<u8>, i3
         ProcEntryType::PressureIo => text(system::pressure(pressure::resource(pressure::Resource::Disk))),
         ProcEntryType::DriverDir => listing(list_names(DRIVER_DIR_ENTRIES, copy_text)?),
         ProcEntryType::DriverRtc => text(generate_driver_rtc()),
+        ProcEntryType::TtyDir => listing(list_names(["driver"], copy_text)?),
+        ProcEntryType::TtyDriverDir => listing(list_names(["serial"], copy_text)?),
+        ProcEntryType::TtySerial => {
+            let mut out = Text::default();
+            crate::serial::lines(|lines| crate::serial_counts::report(&mut out, lines)).map_err(oom)?;
+            Ok(out.finish().into_bytes())
+        }
         ProcEntryType::XhciTrace => text(xhci::generate_xhci_trace()),
         ProcEntryType::XhciCounters => text(xhci::generate_xhci_counters()),
         ProcEntryType::XhciPointers => xhci::generate_xhci_pointers().map(String::into_bytes),
@@ -1729,6 +1776,9 @@ pub fn read_entry(entry_type: ProcEntryType, pids: &PidNs) -> Result<Vec<u8>, i3
         ProcEntryType::NetPnp => net::generate_pnp().map(String::into_bytes),
         ProcEntryType::NetIpv6Route => crate::net::control::proc_net_ipv6_route().map(String::into_bytes),
         ProcEntryType::NetSnmp6 => crate::net::control::proc_net_snmp6().map(String::into_bytes),
+        ProcEntryType::NetSockstat => net::sockstat(false),
+        ProcEntryType::NetSockstat6 => net::sockstat(true),
+        ProcEntryType::NetSoftnet => net::softnet(),
         ProcEntryType::NetTcp => crate::net::tcp::proc_net_tcp(false).map(String::into_bytes),
         ProcEntryType::NetTcp6 => crate::net::tcp::proc_net_tcp(true).map(String::into_bytes),
         ProcEntryType::NetUdp => socket_tables::udp(false),
@@ -2101,9 +2151,15 @@ fn generate_cpuinfo() -> Result<String, i32> {
             let cache_kb = info.cache_size_kb();
             let online = crate::arch_impl::x86_64::smp::cpus_online().max(1) as usize;
 
+            let places: [_; crate::task::scheduler::MAX_CPUS] = core::array::from_fn(|cpu| sysfs::place(cpu as u32));
             let mut output = Text::default();
             for cpu in 0..online {
                 use core::fmt::Write;
+                let place = places[cpu].unwrap_or(sysfs::Place { package: 0, core: cpu as u32, cluster: 0, hardware: 0 });
+                let package = || places.iter().flatten().filter(|other| other.package == place.package);
+                let first = |other: &&sysfs::Place| {
+                    places.iter().flatten().find(|one| (one.package, one.core) == (other.package, other.core)) == Some(*other)
+                };
                 write!(
                     output,
                     "processor\t: {}\n\
@@ -2114,7 +2170,7 @@ fn generate_cpuinfo() -> Result<String, i32> {
                      stepping\t: {}\n\
                      cpu MHz\t\t: {}.{:03}\n\
                      cache size\t: {} KB\n\
-                     physical id\t: 0\n\
+                     physical id\t: {}\n\
                      siblings\t: {}\n\
                      core id\t\t: {}\n\
                      apicid\t\t: {}\n\
@@ -2134,10 +2190,11 @@ fn generate_cpuinfo() -> Result<String, i32> {
                     mhz,
                     mhz_frac,
                     cache_kb,
-                    online,
-                    cpu,
-                    crate::arch_impl::x86_64::smp::cpu_apic_id(cpu).unwrap_or(0),
-                    online,
+                    place.package,
+                    package().count(),
+                    place.core,
+                    place.hardware,
+                    package().filter(first).count(),
                     if info.features_edx & 1 != 0 {
                         "yes"
                     } else {
@@ -2219,16 +2276,24 @@ fn generate_locks(pids: &PidNs) -> Result<String, i32> {
     use crate::fs::{flock, locks};
     let mut out = Text::default();
     let mut id = 0;
-    for (key, row) in locks::snapshot().map_err(oom)? {
-        let Some(owner) = pids.shows(ProcessId::new(row.owner)) else { continue };
-        id += 1;
-        reports::lock(&mut out, id, "POSIX", row.kind == locks::LockKind::Write,
-            owner, crate::fs::vfs::device_number(key.mount_id, key.inode), key.inode, row.range.start, row.range.end).map_err(oom)?;
+    let mut shown = false;
+    // The pid to show for a row, and the number of its lock, or of the one before it that it waits for.
+    let mut place = |pid, waits: bool| {
+        let pid = pids.shows(ProcessId::new(pid));
+        if !waits {
+            shown = pid.is_some();
+            id += usize::from(shown);
+        }
+        pid.filter(|_| shown).map(|pid| (pid, id))
+    };
+    for (key, row, waits) in locks::snapshot().map_err(oom)? {
+        let Some((pid, id)) = place(row.owner, waits) else { continue };
+        reports::lock(&mut out, id, waits, "POSIX", row.kind == locks::LockKind::Write, pid,
+            crate::fs::vfs::device_number(key.mount_id, key.inode), key.inode, row.range.start, row.range.end).map_err(oom)?;
     }
-    for (dev, ino, write, pid) in flock::snapshot().map_err(oom)? {
-        let Some(pid) = pids.shows(ProcessId::new(pid)) else { continue };
-        id += 1;
-        reports::lock(&mut out, id, "FLOCK", write, pid, dev, ino, 0, locks::OFFSET_MAX).map_err(oom)?;
+    for lock in flock::snapshot().map_err(oom)? {
+        let Some((pid, id)) = place(lock.pid, lock.waits) else { continue };
+        reports::lock(&mut out, id, lock.waits, "FLOCK", lock.exclusive, pid, lock.dev, lock.ino, 0, locks::OFFSET_MAX).map_err(oom)?;
     }
     Ok(out.finish())
 }

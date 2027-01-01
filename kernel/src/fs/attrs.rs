@@ -162,6 +162,16 @@ pub mod inode_flags {
     /// FS_IOC_FSGETXATTR, `_IOR('X', 31, struct fsxattr)` (xfsctl(3)): the
     /// flags in the encoding of XFS, and the project number.
     pub const FS_IOC_FSGETXATTR: u64 = 0x801c_581f;
+    /// FS_IOC_FSSETXATTR, `_IOW('X', 32, struct fsxattr)`.
+    pub const FS_IOC_FSSETXATTR: u64 = 0x401c_5820;
+
+    /// FS_IOC_GETVERSION and FS_IOC_SETVERSION, `_IOR('v', 1, long)` and `_IOW('v', 2, long)`,
+    /// each with an `int *`, and their 32-bit forms: the number that tells a file from a later
+    /// one with the same inode, which lsattr(1) shows as its version.
+    pub const FS_IOC_GETVERSION: u64 = 0x8008_7601;
+    pub const FS_IOC_SETVERSION: u64 = 0x4008_7602;
+    pub const FS_IOC32_GETVERSION: u64 = 0x8004_7601;
+    pub const FS_IOC32_SETVERSION: u64 = 0x4004_7602;
 
     /// FS_IMMUTABLE_FL ('i'): the file's data, attributes, and names stay as
     /// they are, for root too.
@@ -176,8 +186,10 @@ pub mod inode_flags {
     /// FS_DIRSYNC_FL ('D'): so is each change to the directory's names, as with the
     /// mount option dirsync.
     pub const DIRSYNC: u32 = 0x1_0000;
+    /// FS_NOATIME_FL ('A'): a read, or a listing of the directory, leaves its access time as it is.
+    pub const NOATIME: u32 = 0x80;
     /// The flags BreenFS and ext2 keep. FS_IOC_SETFLAGS refuses the others.
-    pub const SUPPORTED: u32 = IMMUTABLE | APPEND | NODUMP | SYNC | DIRSYNC;
+    pub const SUPPORTED: u32 = IMMUTABLE | APPEND | NODUMP | NOATIME | SYNC | DIRSYNC;
     /// The flags only CAP_LINUX_IMMUTABLE sets or clears, and that keep a file's names, links and metadata.
     pub const FIXED: u32 = IMMUTABLE | APPEND;
 
@@ -185,11 +197,21 @@ pub mod inode_flags {
     /// Until then no write asks whether its file has it. `note` sees each directory
     /// whose names change, and each file that opens for writing or that truncate(2) names.
     static AT_ONCE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    /// Whether one of these or NOATIME was, which a new file has from its directory.
+    static PASSED_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
     pub fn note(flags: u32) {
         if flags & (SYNC | DIRSYNC) != 0 {
             AT_ONCE.store(true, core::sync::atomic::Ordering::Relaxed);
         }
+        if flags & (SYNC | DIRSYNC | NOATIME) != 0 {
+            PASSED_ON.store(true, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    pub fn any_passed_on() -> bool {
+        PASSED_ON.load(core::sync::atomic::Ordering::Relaxed)
     }
 
     /// SYNC and DIRSYNC of a mount as /proc/mounts shows them.
@@ -209,18 +231,31 @@ pub mod inode_flags {
 
     /// What a new file, or with `directory` a new directory, has from the directory that it is made in.
     pub fn inherited(parent: u32, directory: bool) -> u32 {
-        parent & if directory { SYNC | DIRSYNC } else { SYNC }
+        parent & if directory { SYNC | DIRSYNC | NOATIME } else { SYNC | NOATIME }
     }
 
     /// The `fsxattr` of a file with `flags`: fsx_xflags, fsx_extsize,
     /// fsx_nextents, fsx_projid, fsx_cowextsize, and padding, with
-    /// FS_XFLAG_IMMUTABLE 8, FS_XFLAG_APPEND 0x10, FS_XFLAG_SYNC 0x20, and FS_XFLAG_NODUMP 0x80
-    /// as Debian 13 shows them. No file here has a project number, so each is
-    /// in project 0, as on a Linux file system without project quotas.
+    /// FS_XFLAG_IMMUTABLE 8, FS_XFLAG_APPEND 0x10, FS_XFLAG_SYNC 0x20, FS_XFLAG_NOATIME 0x40,
+    /// and FS_XFLAG_NODUMP 0x80 as Debian 13 shows them. No file here has a project number, so
+    /// each is in project 0, as on a Linux file system without project quotas.
     pub fn extended(flags: u32) -> [u32; 7] {
-        let shown = [(IMMUTABLE, 8), (APPEND, 0x10), (SYNC, 0x20), (NODUMP, 0x80)];
-        let xflags = shown.iter().filter(|(own, _)| flags & own != 0).map(|(_, x)| x).sum();
+        let xflags = EXTENDED.iter().filter(|(own, _)| flags & own != 0).map(|(_, x)| x).sum();
         [xflags, 0, 0, 0, 0, 0, 0]
+    }
+
+    const EXTENDED: [(u32, u32); 5] = [(IMMUTABLE, 8), (APPEND, 0x10), (SYNC, 0x20), (NOATIME, 0x40), (NODUMP, 0x80)];
+
+    /// FS_IOC_FSSETXATTR of `asked` for a file with `flags`: its new flags. DIRSYNC has no bit
+    /// there and stays. EOPNOTSUPP for a flag of XFS that no file here has, for hints of an
+    /// extent's size, and for a project number, as on ext4 made without project numbers.
+    pub fn from_extended(flags: u32, asked: [u32; 7]) -> Result<u32, i32> {
+        let [xflags, extent, _, project, shared, ..] = asked;
+        let known = EXTENDED.iter().fold(0, |known, (_, x)| known | x);
+        if xflags & !known != 0 || (extent, project, shared) != (0, 0, 0) {
+            return Err(EOPNOTSUPP);
+        }
+        Ok(EXTENDED.iter().filter(|(_, x)| xflags & x != 0).fold(flags & DIRSYNC, |new, (own, _)| new | own))
     }
 
     const O_ACCMODE: u32 = 3;
@@ -301,7 +336,8 @@ mod inode_flag_tests {
         assert_eq!(may_set(0, IMMUTABLE | APPEND | NODUMP | SYNC, false, true, true), Ok(()));
         assert_eq!(may_set(0, 0x0001_0000, false, true, true), Err(EOPNOTSUPP));
         assert_eq!(may_set(0, 0x0001_0000, true, true, true), Ok(()));
-        assert_eq!(may_set(0, 0x80, true, true, true), Err(EOPNOTSUPP));
+        assert_eq!(may_set(0, 0x4, true, true, true), Err(EOPNOTSUPP));
+        assert_eq!(may_set(0, NOATIME, false, true, false), Ok(()));
         // The owner may change NODUMP, but not IMMUTABLE or APPEND either way.
         assert_eq!(may_set(0, NODUMP, false, true, false), Ok(()));
         assert_eq!(may_set(0, IMMUTABLE, false, true, false), Err(EPERM));

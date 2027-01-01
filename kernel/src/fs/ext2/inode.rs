@@ -171,7 +171,7 @@ impl Ext2Inode {
     /// and its offset in that ext2 block. A directory record can name any
     /// number, so one past the filesystem's count, or that no block group
     /// holds, is an error.
-    fn position(
+    pub(super) fn position(
         device_block_size: usize,
         inode_num: u32,
         superblock: &super::Ext2Superblock,
@@ -343,7 +343,8 @@ impl Ext2Inode {
     /// Whether a successful read should refresh this inode under relatime.
     pub fn needs_atime_update(&self) -> bool {
         let now = crate::time::current_unix_time() as u32;
-        now > self.i_atime
+        self.i_flags & crate::fs::attrs::inode_flags::NOATIME == 0
+            && now > self.i_atime
             && (self.i_atime <= self.i_mtime
                 || self.i_atime <= self.i_ctime
                 || now.saturating_sub(self.i_atime) >= 86400)

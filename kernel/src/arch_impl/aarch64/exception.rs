@@ -2014,7 +2014,7 @@ fn sys_clock_gettime(clock_id: u32, user_timespec_ptr: *mut Timespec) -> Syscall
 }
 
 /// PL011 UART IRQ number (SPI 1, which is IRQ 33)
-const UART0_IRQ: u32 = 33;
+pub(crate) const UART0_IRQ: u32 = 33;
 
 #[inline(always)]
 fn interrupted_context_had_irqs_unmasked(frame: *const Aarch64ExceptionFrame) -> bool {

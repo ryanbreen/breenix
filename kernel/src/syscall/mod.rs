@@ -81,6 +81,7 @@ pub(crate) mod thread_end;
 pub mod ioctl;
 mod net_ioctl;
 mod file_ioctl;
+pub(crate) mod cachestat;
 pub mod iovec;
 mod iovec_range;
 pub mod metadata;
@@ -1434,6 +1435,7 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
         // The older faccessat numbers have no flags argument. Hosted libc's
         // faccessat uses this entry so AT_EACCESS reaches the credential check.
         439 => fs::sys_faccessat(a[0] as i32, a[1], a[2] as u32, a[3] as u32),
+        451 => cachestat::sys_cachestat(a[0] as i32, a[1], a[2], a[3] as u32),
         // fchmodat2(2): fchmodat with a flags argument.
         452 => metadata::sys_fchmodat2(a[0] as i32, a[1], a[2] as u32, a[3] as u32),
         RENAMEAT2_SYSCALL_NUMBER => fs::sys_renameat2(a[0] as i32, a[1], a[2] as i32, a[3], a[4] as u32),

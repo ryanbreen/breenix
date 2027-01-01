@@ -39,6 +39,14 @@ impl AhciReadError {
     pub fn pre_issue(self) -> bool {
         !matches!(self, Self::Wait(_) | Self::Finish(_))
     }
+
+    /// The caller, or its wait for its turn, ended the request before the
+    /// device took it. A disk that did not come back, or a request that is
+    /// wrong, is no such thing.
+    pub fn refused(self) -> bool {
+        matches!(self, Self::NotSleepable | Self::EarlyBootPortOwned | Self::CompletionNotReady
+            | Self::Interrupted | Self::WaitPublication | Self::AdmissionTimeout)
+    }
 }
 
 impl fmt::Display for AhciReadError {
@@ -79,6 +87,10 @@ pub const WAITER_NO_MEMORY: &str = "Block MMIO request waiter could not be alloc
 /// the calling thread's own state, not an answer from the device
 /// (`BlockError::KillClaimed`).
 pub const KILLED_ERROR: &str = "Block request ended by a kill while it waited for its turn";
+
+/// A block driver's reason when there was no memory to wait for the request's
+/// turn (`BlockError::OutOfMemory`).
+pub const NO_WAITER_ERROR: &str = "Block request waiter publication refused";
 
 impl VirtioReadFailure {
     /// A kill refused the request, at its admission or at its wait for a chain

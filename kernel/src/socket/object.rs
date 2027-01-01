@@ -36,6 +36,9 @@ use crate::process::pid_ns::Named;
 use crate::syscall::errno::{EBADF, ENOMEM, ENOPROTOOPT, ENOTSOCK, ENOTTY, EOPNOTSUPP, ESRCH};
 use crate::task::waitqueue::WaitQueue;
 
+/// socket(2).
+const SOCK_RAW: u16 = 3;
+
 /// A socket: its identity, the state every protocol shares, and the protocol.
 pub struct Socket {
     pub family: u16,
@@ -61,7 +64,6 @@ impl Socket {
     pub fn protocol_name(&self) -> &'static [u8] {
         let is_new = self.family == super::addr::AF_INET6;
         const SOCK_STREAM: u16 = 1;
-        const SOCK_RAW: u16 = 3;
         let is_raw = self.kind == SOCK_RAW;
         match (&self.proto, is_new) {
             (SocketProto::Udp(_), false) => b"UDP",
@@ -99,6 +101,33 @@ impl SocketProto {
 /// Sockets alive now. The release queue keeps capacity for each of them, so
 /// a release deferred from Drop never allocates.
 static LIVE_SOCKETS: AtomicUsize = AtomicUsize::new(0);
+
+/// Those of TCP, the raw ones of IPv4, and the raw ones of IPv6 among them, for
+/// /proc/net/sockstat. The other protocols count theirs by their own registries.
+static LIVE_KINDS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+
+pub(crate) struct Live {
+    pub all: usize,
+    pub tcp: usize,
+    pub raw: usize,
+    pub raw6: usize,
+}
+
+pub(crate) fn live() -> Live {
+    let [tcp, raw, raw6] = [0, 1, 2].map(|kind: usize| LIVE_KINDS[kind].load(Ordering::Relaxed));
+    Live { all: LIVE_SOCKETS.load(Ordering::Relaxed), tcp, raw, raw6 }
+}
+
+/// The count that a socket of this protocol and type belongs in.
+fn live_kind(proto: &SocketProto, kind: u16) -> Option<&'static AtomicUsize> {
+    let raw = kind == SOCK_RAW;
+    match proto {
+        SocketProto::Tcp(_) => Some(&LIVE_KINDS[0]),
+        SocketProto::Icmp(_) if raw => Some(&LIVE_KINDS[1]),
+        SocketProto::Icmp6(_) if raw => Some(&LIVE_KINDS[2]),
+        _ => None,
+    }
+}
 
 /// Sockets whose last reference went where a release may not run: under
 /// PROCESS_MANAGER, in interrupt context or inside a scheduler scope.
@@ -174,6 +203,9 @@ impl Socket {
             LIVE_SOCKETS.fetch_add(1, Ordering::Relaxed);
             Ok::<(), i32>(())
         })?;
+        if let Some(live) = live_kind(&proto, kind) {
+            live.fetch_add(1, Ordering::Relaxed);
+        }
         Arc::get_mut(&mut slot)
             .expect("a new Arc has no other reference")
             .write(Socket {
@@ -319,6 +351,9 @@ impl Drop for Socket {
     fn drop(&mut self) {
         if self.common.released.load(Ordering::Relaxed) {
             return;
+        }
+        if let Some(live) = live_kind(&self.proto, self.kind) {
+            live.fetch_sub(1, Ordering::Relaxed);
         }
         if release_may_run_here() {
             LIVE_SOCKETS.fetch_sub(1, Ordering::Relaxed);

@@ -163,7 +163,7 @@ class CommitPreemption(unittest.TestCase):
         # One orphan map with flags: each entry, with or without work, is one
         # scan item between points.
         self.assert_point_at_boundary(function(ops, 'reclaim_orphans'),
-            re.escape('while let Some((&ino, &Orphan { work, service, deferred, .. })) = self.orphans.range(cursor..).next() {')
+            re.escape('while let Some((&ino, &Orphan { work, service, deferred, large, .. })) = self.orphans.range(cursor..).next() {')
             + r'\s*' + re.escape('cursor = ino.checked_add(1).ok_or(Error::EIO)?;'))
         dirty = strip_comments((BREENFS / 'dirty.rs').read_text())
         self.assertIn(f'const RUN_PAGES: u64 = {MAX_WORK_ITEMS_PER_POINT};', dirty)

@@ -132,8 +132,8 @@ impl BlockDevice for NvmeBlockDevice {
         self.controller.topology()
     }
 
-    fn names(&self) -> Option<super::topology::Names> {
-        Some(self.controller.names())
+    fn about(&self) -> Option<super::topology::About> {
+        Some(self.controller.about())
     }
 
     fn block_size(&self) -> usize {

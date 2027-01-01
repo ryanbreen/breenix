@@ -27,6 +27,12 @@ pub fn hid_report(lights: u8) -> u8 {
     u8::from(lights & LED_NUM != 0) | u8::from(lights & LED_CAP != 0) << 1 | u8::from(lights & LED_SCR != 0) << 2
 }
 
+/// The font position that a value of the screen map stands for: one of the area at
+/// `font`, or the value itself, as the fonts hold Latin-1 in order. 0 for any other.
+pub fn font_position(value: u16, font: u16) -> u8 {
+    u8::try_from(value).or_else(|_| u8::try_from(value.wrapping_sub(font))).unwrap_or(0)
+}
+
 const NS_PER_MS: u64 = 1_000_000;
 
 /// `KDKBDREP`: the keyboard's (delay, period) in nanoseconds after a request

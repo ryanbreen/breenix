@@ -12,7 +12,7 @@ use crate::fs::{
     permissions::Credentials,
     vfs::{
         swap_files, xattr,
-        DirEnt, FileSystem, NewNode, NodeAttrs, NodeKind, NodeTimes, Remove, RenameMode, SetAttr,
+        DirEnt, FileExtent, FileSystem, NewNode, NodeAttrs, NodeKind, NodeTimes, Remove, RenameMode, SetAttr,
         StatFs, Timestamp, VNode, MappingIo, WriteBytes, WriteError, WriteReq, WriteResult, Xattr, XattrSet,
     },
 };
@@ -525,6 +525,30 @@ impl FileSystem for Ext2Adapter {
             Some(mounted) => Ok(mounted.stopped.is_read_only() || mounted.stopped.is_set()),
             None => self.read_only(),
         }
+    }
+
+    fn map_extents(&self, node: &VNode, start: u64, limit: usize) -> Result<(u32, Vec<FileExtent>), Errno> {
+        let guard = read_mount(self.mount).map_err(errno)?;
+        let fs = guard.as_ref().ok_or(Errno(EIO))?;
+        let ino = self.pin_node(fs, node)?.verify(fs).map_err(errno)?;
+        Ok((fs.superblock.block_size() as u32, fs.places(ino, start, limit).map_err(errno)?))
+    }
+
+    fn maps_attributes(&self) -> bool {
+        true
+    }
+
+    fn attribute_extent(&self, node: &VNode) -> Result<Option<FileExtent>, Errno> {
+        let guard = read_mount(self.mount).map_err(errno)?;
+        let fs = guard.as_ref().ok_or(Errno(EIO))?;
+        fs.attribute_place(self.pin_node(fs, node)?.verify(fs).map_err(errno)?).map_err(errno)
+    }
+
+    fn version(&self, node: &VNode) -> Result<u32, Errno> {
+        let guard = read_mount(self.mount).map_err(errno)?;
+        let fs = guard.as_ref().ok_or(Errno(EIO))?;
+        let ino = self.pin_node(fs, node)?.verify(fs).map_err(errno)?;
+        Ok(fs.read_inode(ino).map_err(errno)?.i_generation)
     }
 
     fn is_whole(&self, node: &VNode) -> Result<bool, Errno> {

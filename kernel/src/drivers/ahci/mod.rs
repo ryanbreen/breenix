@@ -557,13 +557,12 @@ fn end_port_io(port: usize, port_guard: PortIoGuard) {
 
 fn write_admission_error((error, _): (AhciReadError, u64)) -> BlockError {
     match error {
-        AhciReadError::AdmissionTimeout => BlockError::Timeout,
         // Only a kill ends a writer's wait for the port.
         AhciReadError::WaitPublication => BlockError::KillClaimed,
-        // The caller rule's refusals (design §6) surface as EIO.
-        AhciReadError::NotSleepable | AhciReadError::EarlyBootPortOwned | AhciReadError::CompletionNotReady => {
-            BlockError::AhciRead(error)
-        }
+        // The caller rule's refusals (design §6) surface as EIO, and the end of
+        // the wait for the port as ETIMEDOUT.
+        AhciReadError::NotSleepable | AhciReadError::EarlyBootPortOwned | AhciReadError::CompletionNotReady
+            | AhciReadError::AdmissionTimeout => BlockError::AhciRead(error),
         _ => BlockError::DeviceNotReady,
     }
 }
@@ -3790,8 +3789,9 @@ impl BlockDevice for AhciBlockDevice {
         crate::block::topology::Topology::ata(logical_bytes as u32, physical_bytes, alignment_offset.unwrap_or(0))
     }
 
-    fn names(&self) -> Option<crate::block::topology::Names> {
-        Some(crate::block::topology::Names::ata(&self.geometry.model))
+    fn about(&self) -> Option<crate::block::topology::About> {
+        let geometry::Identify { serial, revision, model, rate, .. } = &self.geometry;
+        Some(crate::block::topology::About::ata(serial, revision, model, *rate))
     }
 
     fn block_size(&self) -> usize {
