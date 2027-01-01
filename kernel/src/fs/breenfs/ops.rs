@@ -211,13 +211,29 @@ struct Mapped {
     extent: Extent,
 }
 impl Mapped {
-    fn new(key: Key, extent: Extent) -> Result<Self, Error> {
-        let end = u64::from(extent.num_blocks)
-            .checked_mul(BLOCK_SIZE as u64)
-            .and_then(|length| key.offset.checked_add(length))
-            .ok_or(Error::EIO)?;
-        Ok(Self { offset: key.offset, end, extent })
+    /// The one place that decodes an EXTENT item. It refuses, with EIO, one
+    /// that cannot be in a file (design 2.4), so a sum of its offsets, its
+    /// lengths, and its blocks' device bytes cannot overflow after it.
+    fn decode(key: Key, bytes: &[u8]) -> Result<Self, Error> {
+        let extent = Extent::decode(bytes)?;
+        let block = BLOCK_SIZE as u64;
+        let (first, blocks, run) = (u64::from(extent.extent_offset), u64::from(extent.num_blocks), u64::from(extent.phys_len));
+        let in_run = blocks != 0 && first + blocks <= run && run <= EXTENT_BLOCKS;
+        let on_device = extent.phys_start <= u64::MAX / block - EXTENT_BLOCKS;
+        let in_file = key.offset % block == 0 && key.offset <= MAX_FILE_SIZE && blocks * block <= MAX_FILE_SIZE - key.offset;
+        if !(in_run && on_device && in_file) {
+            return Err(Error::EIO);
+        }
+        Ok(Self { offset: key.offset, end: key.offset + blocks * block, extent })
     }
+}
+/// `Inode::decode`, and EIO for a size or a block count that no file can have.
+pub(super) fn decode_inode(bytes: &[u8]) -> Result<Inode, Error> {
+    let inode = Inode::decode(bytes)?;
+    if inode.size > MAX_FILE_SIZE || inode.nblocks > MAX_FILE_SIZE / BLOCK_SIZE as u64 {
+        return Err(Error::EIO);
+    }
+    Ok(inode)
 }
 
 // In-core extent maps (audit R7). A Files view keeps the decoded EXTENT
@@ -689,7 +705,9 @@ pub(super) const DEFAULT_TREE: u64 = 1 << 63;
 pub const STAGING_TREE: u64 = 1 << 62;
 pub(super) const TREE_TAGS: u64 = DEFAULT_TREE | STAGING_TREE;
 
-const EXTENT_RUN_BYTES: usize = 256 * BLOCK_SIZE;
+/// The most blocks a data REF covers (design 2.4), and so an EXTENT item.
+const EXTENT_BLOCKS: u64 = 256;
+const EXTENT_RUN_BYTES: usize = EXTENT_BLOCKS as usize * BLOCK_SIZE;
 
 pub(crate) enum StagedRun {
     Heap(Vec<u8>),
@@ -952,7 +970,7 @@ impl NamespaceRoot {
     pub fn inode(self, store: &impl NodeStore, ino: u64) -> Result<Inode, Error> {
         let bytes = btree::search(store, self.root, key(ino, format::INODE, 0))?
             .ok_or(Error::ENOENT)?;
-        Inode::decode(&bytes).map_err(Into::into)
+        decode_inode(&bytes)
     }
 
     pub fn bucket(self, store: &impl NodeStore, dir: u64, name: &[u8]) -> Result<Vec<DirRecord>, Error> {
@@ -1694,7 +1712,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
 
     fn decode_inode(&self, ino: u64, value: &[u8]) -> Result<Inode, Error> {
-        let mut inode = Inode::decode(value)?;
+        let mut inode = decode_inode(value)?;
         if inode.parent != 0 {
             inode.parent = self.namespace_ino(ino, inode.parent)?;
         }
@@ -1939,6 +1957,15 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Leave the transaction as an edit that failed after its first change does.
     #[cfg(test)]
     pub fn end_midway(&mut self) { self.txn.poison(); }
+    /// Map `extent` at `offset` of `ino` as damage would, with no reference
+    /// counted and nothing checked.
+    #[cfg(test)]
+    pub fn put_extent(&mut self, ino: u64, offset: u64, extent: Extent) {
+        let key = self.inode_key(ino, format::EXTENT, offset);
+        self.extent_maps.get_mut().changed(ino);
+        let (txn, root) = self.tree_mut(ino);
+        txn.put_unchecked(&mut root.root, key, &extent.encode());
+    }
     /// The caller closes dirty-page admission before taking this tree view.
     /// Share only the root; descendants acquire extra references on later COW.
     pub fn snapshot(&mut self, name: &[u8], read_only: bool) -> Result<u64, Error> {
@@ -2172,7 +2199,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.visit(ino, lower, upper, &mut |k, bytes| {
             preemption_point();
             if k.item_type == format::EXTENT
-                && k.offset + u64::from(Extent::decode(bytes)?.num_blocks) * block <= start
+                && Mapped::decode(k, bytes)?.end <= start
             {
                 return Ok(true);
             }
@@ -3368,8 +3395,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.visit(ino, self.inode_key(ino, 0, 0), self.inode_key(ino, u8::MAX, u64::MAX), &mut |item, value| {
             preemption_point();
             if item.item_type == format::EXTENT {
+                let e = Mapped::decode(item, value)?.extent;
                 extents.try_reserve(1).map_err(|_| Error::ENOMEM)?;
-                extents.push(txn::extent_ref(value)?);
+                extents.push((e.phys_start, u64::from(e.phys_len)));
             }
             keys.try_reserve(1).map_err(|_| Error::ENOMEM)?;
             keys.push(item);
@@ -3448,7 +3476,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 while let Some(off) = dirty.next_if(|&off| off < key.offset) {
                     if !advance(off, off + block) { return Ok(false); }
                 }
-                let m = Mapped::new(key, Extent::decode(bytes)?)?;
+                let m = Mapped::decode(key, bytes)?;
                 Ok(advance(m.offset, m.end))
             })?;
         for off in dirty.take_while(|&off| off < size) {
@@ -3482,7 +3510,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.visit(ino, self.inode_key(ino, format::EXTENT, lower),
             self.inode_key(ino, format::EXTENT, size - 1), &mut |key, bytes| {
                 preemption_point();
-                let m = Mapped::new(key, Extent::decode(bytes)?)?;
+                let m = Mapped::decode(key, bytes)?;
                 if m.end <= start {
                     return Ok(true);
                 }
@@ -3517,7 +3545,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         extents.try_reserve_exact(items.len()).map_err(|_| Error::ENOMEM)?;
         for (k, v) in items {
             preemption_point();
-            extents.push((k, Extent::decode(&v)?));
+            extents.push((k, Mapped::decode(k, &v)?.extent));
         }
         Ok(extents)
     }
@@ -3535,8 +3563,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             self.visit(ino, self.inode_key(ino, format::EXTENT, first.saturating_sub(255) * block),
                 self.inode_key(ino, format::EXTENT, u64::MAX), &mut |k, bytes| {
                     preemption_point();
-                    let start = k.offset / block;
-                    let end = start + u64::from(Extent::decode(bytes)?.num_blocks);
+                    let m = Mapped::decode(k, bytes)?;
+                    let (start, end) = (m.offset / block, m.end / block);
                     while let Some(page) = pages.next_if(|&page| page < end) {
                         unmapped += u64::from(page < start);
                     }
@@ -3564,10 +3592,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.visit(ino, self.inode_key(ino, format::EXTENT, lower),
             self.inode_key(ino, format::EXTENT, end - 1), &mut |k, bytes| {
                 preemption_point();
-                let extent = Extent::decode(bytes)?;
-                if k.offset + u64::from(extent.num_blocks) * block > start {
+                let m = Mapped::decode(k, bytes)?;
+                if m.end > start {
                     extents.try_reserve(1).map_err(|_| Error::ENOMEM)?;
-                    extents.push((k, extent));
+                    extents.push((k, m.extent));
                 }
                 Ok(true)
             })?;
@@ -3594,7 +3622,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.visit(ino, self.inode_key(ino, format::EXTENT, offset.saturating_sub(255 * block)),
             self.inode_key(ino, format::EXTENT, offset), &mut |k, bytes| {
                 preemption_point();
-                backed |= k.offset + u64::from(Extent::decode(bytes)?.num_blocks) * block > offset;
+                backed |= Mapped::decode(k, bytes)?.end > offset;
                 Ok(!backed)
             })?;
         Ok(backed)
@@ -3635,7 +3663,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             self.inode_key(ino, format::EXTENT, u64::MAX),
             &mut |key, bytes| {
                 preemption_point();
-                let m = Mapped::new(key, Extent::decode(bytes).map_err(Error::from)?)?;
+                let m = Mapped::decode(key, bytes)?;
                 if m.offset < last || extents.len() == extents.capacity() {
                     return Err(ReadError::Metadata(Error::EIO));
                 }
@@ -3716,26 +3744,22 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Ok(())
     }
-    /// Read without a map: seek to the last item at or before the read's
-    /// start, then visit the items up to its end.
+    /// Read without a map: visit the items from the first that can reach the
+    /// read's start, as in `extents_within`, up to its end. So each item that
+    /// overlaps what is read is seen, and two that overlap are EIO, as
+    /// `decode_extents` has it for a whole map.
     fn read_seek(&self, ino: u64, runs: &mut Runs<'_>) -> Result<(), ReadError> {
         let view = self.txn.view();
         let root = self.tree(ino).root;
-        let mut start = self.inode_key(ino, format::EXTENT, runs.base);
-        btree::visit_range_reverse(
-            &view, root, self.inode_key(ino, format::EXTENT, 0), start,
-            &mut |key, _| {
-                start = key;
-                Ok::<_, ReadError>(false)
-            },
-        )?;
+        let block = BLOCK_SIZE as u64;
+        let start = self.inode_key(ino, format::EXTENT, (runs.base / block).saturating_sub(EXTENT_BLOCKS - 1) * block);
         let upper = self.inode_key(ino, format::EXTENT, runs.end() - 1);
         let mut last = 0;
         // Neighboring extents are often pieces of one data run.
         let mut checksums: Option<(u64, Vec<u32>)> = None;
         btree::visit_range(&view, root, start, upper, &mut |key, bytes| {
             preemption_point();
-            let m = Mapped::new(key, Extent::decode(bytes).map_err(Error::from)?)?;
+            let m = Mapped::decode(key, bytes)?;
             if m.offset < last {
                 return Err(ReadError::Metadata(Error::EIO));
             }
@@ -3856,7 +3880,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         btree::visit_range_reverse(&self.txn.view(), self.tree(ino).root,
             self.inode_key(ino, format::EXTENT, 0), self.inode_key(ino, format::EXTENT, before),
             &mut |key, bytes| {
-                let e = Extent::decode(bytes)?;
+                let e = Mapped::decode(key, bytes)?.extent;
                 let blocks = (off - key.offset) / BLOCK_SIZE as u64;
                 goal = e.phys_start.checked_add(u64::from(e.extent_offset))
                     .and_then(|block| block.checked_add(blocks));
@@ -3993,7 +4017,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let mut in_place = true;
         self.visit(ino, self.inode_key(ino, format::EXTENT, base),
             self.inode_key(ino, format::EXTENT, base + (length - 1) * block), &mut |k, bytes| {
-                let item = Extent::decode(bytes)?;
+                let item = Mapped::decode(k, bytes)?.extent;
                 if (item.phys_start, item.phys_len) == (e.phys_start, e.phys_len) {
                     in_place &= items.len() < items.capacity() && item.flags == 0
                         && k.offset == base + u64::from(item.extent_offset) * block;
@@ -4529,9 +4553,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.visit(ino, self.inode_key(ino, format::EXTENT, lower),
             self.inode_key(ino, format::EXTENT, u64::MAX), &mut |k, bytes| {
                 preemption_point();
-                let extent = Extent::decode(bytes)?;
-                if k.offset + u64::from(extent.num_blocks) * block > start {
-                    batch.push((k, extent));
+                let m = Mapped::decode(k, bytes)?;
+                if m.end > start {
+                    batch.push((k, m.extent));
                 }
                 Ok(batch.len() <= limit)
             })?;
@@ -4972,9 +4996,9 @@ fn read_trims<S: NodeStore>(store: &S, root: &Root, tag: u64, trims: &mut Ordere
         key(ORPHAN_OBJECT, format::TRIM, 0), key(ORPHAN_OBJECT, format::TRIM, u64::MAX))?
     {
         preemption_point();
-        let end = <[u8; 8]>::try_from(bytes.as_slice()).map_err(|_| Error::EIO)?;
-        if record.offset >= STAGING_TREE { return Err(Error::EIO); }
-        trims.put(record.offset | tag, u64::from_le_bytes(end)).map_err(|_| Error::ENOMEM)?;
+        let end = u64::from_le_bytes(<[u8; 8]>::try_from(bytes.as_slice()).map_err(|_| Error::EIO)?);
+        if record.offset >= STAGING_TREE || end > MAX_FILE_SIZE { return Err(Error::EIO); }
+        trims.put(record.offset | tag, end).map_err(|_| Error::ENOMEM)?;
     }
     Ok(())
 }

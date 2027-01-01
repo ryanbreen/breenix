@@ -29,7 +29,7 @@ The branch is the word after `branch=` in the kernel's log line. *Again* is what
 | `replay-open-generation` | the changes made during a commit cannot be carried over to the next one | they are carried over again |
 | `journal-append` | the disk failed a write or the flush of a journal entry | `fsync` makes a commit instead |
 | `parked` | the volume is already read-only, or stops, while a commit waits to be made again | |
-| `shutdown-sync` | the machine goes down and the last commit did not end, or the disk failed it | an unmount returns the error, and the volume stays mounted and writable |
+| `shutdown-sync` | the machine goes down and the last commit did not end, or the disk failed it | an unmount that cannot end now, whichever of its steps ran out of time or was refused, returns the error. The volume stays mounted and writable, with its changes and the stores of its mappings, and a later unmount writes them. A scrub that ran is canceled |
 
 A superblock write that is refused 64 times in a row counts as failed: one ring of superblocks can name the new
 commit by then, so it can be neither finished nor taken back.

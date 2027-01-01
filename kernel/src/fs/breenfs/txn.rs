@@ -1470,6 +1470,11 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     pub fn delete(&mut self, root: &mut BlockPtr, key: Key) -> Result<Option<btree::Value>, Error> {
         self.change(root, key, None, false)
     }
+    /// Put an item as damage would, with no reference counted or checked.
+    #[cfg(test)]
+    pub fn put_unchecked(&mut self, root: &mut BlockPtr, key: Key, value: &[u8]) {
+        btree::insert(&mut EditStore { txn: self, tree: 1 }, root, key, value).unwrap();
+    }
     /// Remove one local inode's complete key range. The worker calls this on
     /// a private attempt so a refused cut cannot change a visible root.
     pub fn cut_inode(&mut self, root: &mut BlockPtr, inode: u64) -> Result<(), Error> {

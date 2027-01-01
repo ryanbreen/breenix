@@ -284,6 +284,61 @@ fn a_mount_outlives_a_stop_that_ran_out_of_time() {
     }
 }
 
+/// A stop can run out of time after it closed the mount to changes: a scrub
+/// is in a read, or the worker in its last pass. The mount goes on whole then
+/// too, with what programs store through their mappings.
+#[test]
+fn a_stop_that_a_scrub_or_the_worker_outlasts_leaves_the_mount_open() {
+    for (step, scrub) in [(0, true), (1, false)] {
+        for (tag, id, stacked, late) in [(0xb8, 3_641_200, false, ETIMEDOUT), (0xba, 3_641_300, true, EBUSY)] {
+            let (device, cache, fs) = mounted(tag + step, id + usize::from(step) * 10, stacked);
+            let node = create(&fs);
+            write(&fs, &node, 0, &[4; 4096]);
+            fs.init_service().unwrap();
+            fs.sync().unwrap();
+            let signal = &fs.inner.scrub_signal;
+            let refused = if scrub {
+                fs.start_scrub().unwrap();
+                // Its thread has not ended yet.
+                fs.inner.state.lock().scrub_state = SCRUB_DONE;
+                fs.shutdown("late", 0)
+            } else {
+                // A frozen mount has nothing to commit, so only the worker is left.
+                FileSystem::freeze(fs.as_ref()).unwrap();
+                measurement::keep_worker_busy(true);
+                // A loop mount's worker gets ten seconds more, and the host's
+                // clock stands: its wait ends in another way.
+                if stacked { super::super::commit_signal::interrupt_waits(1); }
+                let refused = fs.shutdown("late", 0);
+                measurement::keep_worker_busy(false);
+                FileSystem::thaw(fs.as_ref()).unwrap();
+                refused
+            };
+            assert_eq!(refused, Err(Errno(if stacked && !scrub { EINTR } else { late })));
+            {
+                let state = fs.inner.state.lock();
+                assert!(!state.closed && !state.reap_shutdown && !state.failed, "the refused stop left the mount closed");
+            }
+            assert!(!fs.inner.signal.stop.load(Ordering::Acquire) && fs.inner.signal.started.load(Ordering::Acquire));
+            assert!(!fs.inner.signal.worker_ends(), "the worker would still end");
+            write(&fs, &node, 4096, &[5; 100]);
+            // The stores' cache holds no other page.
+            fs.sync().unwrap();
+            node.map.shared_stores(&[6; 4096], false);
+            fs.sync().unwrap();
+            node.map.shared_stores(&[7; 4096], false);
+            signal.started.store(false, Ordering::Release);
+            fs.shutdown("in time", u64::MAX).unwrap();
+            drop((node, fs));
+            let fs = BreenFs::mount_writable(device, cache, id + usize::from(step) * 10 + 1, 1).unwrap();
+            let node = fs.open(fs.lookup(ROOT_DIR, b"f").unwrap()).unwrap();
+            let mut read = [0; 4196];
+            assert_eq!(fs.read_atime(&node, 0, &mut read, false), Ok(4196));
+            assert!(read[..4096] == [7; 4096] && read[4096..] == [5; 100], "stores were lost");
+        }
+    }
+}
+
 /// The commit worker's pass over the mappings can meet the closed admission of
 /// a stop that then runs out of time. The refusal is the stop's, not the
 /// storage's, though the mount is open again when the worker looks. (Here the

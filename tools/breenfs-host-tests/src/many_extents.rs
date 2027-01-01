@@ -584,3 +584,82 @@ fn a_change_that_owes_more_than_its_grant_takes_the_rest() {
     publish(&fs);
     torn.disk.check("unfunded");
 }
+
+/// Two extents that overlap are EIO in a file whose map is not kept, as they
+/// are in a small one, also where the one that the read asks for begins last.
+#[test]
+fn overlapping_extents_are_an_error_in_a_file_of_any_size() {
+    let mut torn = Torn::new(200_000, 0x93, false);
+    for extents in [10, 30_000] {
+        torn.grow(extents, false);
+        let mut files = Files::new(DeviceStore(torn.disk.as_ref()), &torn.sb, 1, true).unwrap();
+        let ino = files.lookup(ROOT_DIR, b"torn").unwrap();
+        // Eight blocks past the others, and two extents inside of theirs.
+        let base = 2 * extents + 300;
+        files.write(torn.disk.as_ref(), ino, base * BLOCK, &vec![7; 8 * BLOCK_SIZE], at(3)).unwrap();
+        let mut bytes = [0; BLOCK_SIZE];
+        assert_eq!(files.read(torn.disk.as_ref(), ino, (base + 5) * BLOCK, &mut bytes), Ok(BLOCK_SIZE));
+        let (_, run) = files.extents(ino).unwrap().pop().unwrap();
+        assert_eq!(run.num_blocks, 8);
+        for inside in [2, 5] {
+            files.put_extent(ino, (base + inside) * BLOCK, format::Extent { num_blocks: 1, ..run });
+        }
+        for page in [2, 5, 6] {
+            assert_eq!(files.read(torn.disk.as_ref(), ino, (base + page) * BLOCK, &mut bytes), Err(ops::Error::EIO),
+                "block {page} of eight, after {extents} extents");
+        }
+    }
+}
+
+/// An EXTENT item and an inode whose numbers no file can have are damage,
+/// wherever they are met, and no sum of them overflows.
+#[test]
+fn numbers_that_no_file_can_have_are_damage() {
+    let torn = {
+        let mut torn = Torn::new(65_536, 0x94, false);
+        torn.grow(4, false);
+        torn
+    };
+    let disk = torn.disk.as_ref();
+    let open = || Files::new(DeviceStore(disk), &torn.sb, 1, true).unwrap();
+    let ino = open().lookup(ROOT_DIR, b"torn").unwrap();
+    let run = open().extents(ino).unwrap().pop().unwrap().1;
+    let end = (1 << 63) - BLOCK;
+    for (offset, extent) in [
+        (u64::MAX - BLOCK + 1, format::Extent { num_blocks: 2, phys_len: 2, ..run }),
+        (u64::MAX - 1, run),
+        (end, run),
+        (64 * BLOCK + 1, run),
+        (64 * BLOCK, format::Extent { num_blocks: 0, ..run }),
+        (64 * BLOCK, format::Extent { num_blocks: 2, ..run }),
+        (64 * BLOCK, format::Extent { num_blocks: u32::MAX, phys_len: u32::MAX, ..run }),
+        (64 * BLOCK, format::Extent { extent_offset: u32::MAX, ..run }),
+        (64 * BLOCK, format::Extent { phys_start: u64::MAX - 1, ..run }),
+    ] {
+        let hostile = || {
+            let mut files = open();
+            files.put_extent(ino, offset, extent);
+            files
+        };
+        let tag = format!("{extent:?} at {offset}");
+        let eio = Err(ops::Error::EIO);
+        assert_eq!(hostile().batch_paths(ino, 0, 16, false).map(drop), eio, "batch_paths, {tag}");
+        assert_eq!(hostile().batch_paths(ino, offset, 16, true).map(drop), eio, "batch_paths of an orphan, {tag}");
+        assert_eq!(hostile().backs(ino, offset).map(drop), eio, "backs, {tag}");
+        assert_eq!(hostile().owns_blocks(ino, 0, u64::MAX, |_| true).map(drop), eio, "owns_blocks, {tag}");
+        assert_eq!(hostile().extents(ino).map(drop), eio, "extents, {tag}");
+        assert_eq!(hostile().unmapped(ino, [offset / BLOCK].into_iter()).map(drop), eio, "unmapped, {tag}");
+        assert_eq!(hostile().seek_region::<ops::Error>(ino, u64::MAX, 32 * BLOCK, true, core::iter::empty())
+            .map(drop), eio, "seek_region, {tag}");
+        assert_eq!(hostile().mapping::<ops::Error, _>(ino, u64::MAX, 32 * BLOCK, core::iter::empty(), 9, |_, _, _| ())
+            .map(drop), eio, "mapping, {tag}");
+        assert_eq!(hostile().trim(ino, 0).map(drop), eio, "trim, {tag}");
+        assert_eq!(hostile().remove_range(ino, 0, u64::MAX).map(drop), eio, "remove_range, {tag}");
+    }
+    for (size, nblocks) in [(u64::MAX, 4), (end + 1, 4), (BLOCK, u64::MAX)] {
+        let mut files = open();
+        let inode = files.inode(ino).unwrap();
+        files.put_inode(ino, Inode { size, nblocks, ..inode }).unwrap();
+        assert_eq!(files.inode(ino).map(drop), Err(ops::Error::EIO), "an inode of {size} bytes and {nblocks} blocks");
+    }
+}

@@ -150,6 +150,13 @@ pub mod measurement {
         WORKER_START_REFUSED.with(core::cell::Cell::get)
     }
     std::thread_local! {
+        static WORKER_STAYS: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+    /// While `stays`, a stop on this thread finds the commit worker still in
+    /// a pass, as on a disk that is slow.
+    pub fn keep_worker_busy(stays: bool) { WORKER_STAYS.with(|cell| cell.set(stays)); }
+    pub(super) fn worker_stays() -> bool { WORKER_STAYS.with(core::cell::Cell::get) }
+    std::thread_local! {
         static PRICING_REFUSED: core::cell::Cell<Option<super::ops::Error>> = const { core::cell::Cell::new(None) };
     }
     /// While `Some(error)`, each trial on this thread that prices the
@@ -1454,8 +1461,7 @@ struct StopFound {
     // Nor did the commits that were waited for give it any.
     full: bool,
 }
-/// The thread that stops a mount on a loop device, or any as the machine goes
-/// down (`stop_mount`), and its deadline.
+/// The thread that stops a mount (`stop_mount`), and its deadline.
 #[derive(Default)]
 struct Stopping {
     thread: core::sync::atomic::AtomicUsize,
@@ -7716,7 +7722,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let bytes = btree::search(&store, root.root, ops::key(2, format::INODE, 0))
                 .map_err(|error| errno(error.into()))?
                 .ok_or(Errno(EIO))?;
-            let inode = Inode::decode(&bytes).map_err(|_| Errno(EIO))?;
+            let inode = ops::decode_inode(&bytes).map_err(|_| Errno(EIO))?;
             if inode.mode & 0o170000 != 0o040000 || inode.parent != 2 || inode.nlink < 2 {
                 return Err(Errno(EIO));
             }
@@ -7762,7 +7768,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         self.inner.freeze.wait_for_pause()
     }
-    /// The deadline of the caller's waits while it stops this loop mount; other
+    /// The deadline of the caller's waits while it stops this mount; other
     /// callers have no deadline. A wait for the dirty limit or for space can
     /// then be one for the filesystem with the device's file, which can be
     /// frozen. ETIMEDOUT once it has passed.
@@ -11805,20 +11811,81 @@ impl<W: Wait + 'static> BreenFs<W> {
         // if SIGKILL arrives, as with the other lock-owning kernel sections.
         #[cfg(not(test))]
         let _custody = crate::task::thread::KillCustody::try_enter().ok_or(Errno(EINTR))?;
-        let stacked = self.inner.device.stacked();
+        // EBUSY while another thread stops this mount.
+        let _stopping = self.inner.stopping.enter(deadline)?;
+        let before = {
+            let mut state = self.inner.state.lock();
+            if state.closed {
+                // A stop that ended, whose caller then refused the unmount.
+                let ended = self.inner.signal.stop.load(Ordering::Acquire) && !self.inner.signal.started.load(Ordering::Acquire)
+                    && !self.inner.scrub_signal.started.load(Ordering::Acquire);
+                if !ended { return Err(Errno(EBUSY)); }
+                Some(if state.failed { Err(Errno(EIO)) } else { Ok(()) })
+            } else {
+                // Mapping writeback can request commits before admission closes.
+                // Those shutdown generations must not perform background reclamation.
+                state.reap_shutdown = true;
+                None
+            }
+        };
         // The machine goes down.
         let last = removal.is_none();
-        // EBUSY while another thread stops this mount.
-        let _stopping = if stacked || last { Some(self.inner.stopping.enter(deadline)?) } else { None };
-        // Mapping writeback can request commits before admission closes below.
-        // Those shutdown generations must not perform background reclamation.
-        self.inner.state.lock().reap_shutdown = true;
+        let stopped = match before {
+            Some(result) => Ok(result),
+            None => self.stop_service(last, deadline),
+        };
+        // Each step that cannot end now comes here, and the mount goes on whole
+        // until it is asked to stop again: with its changes, its worker, and
+        // its mappings. Only a scrub that ran stays canceled.
+        let result = match stopped {
+            Ok(result) => result,
+            Err(error) => {
+                let mut state = self.inner.state.lock();
+                state.closed = false;
+                // As `writes_out_first` left it for a damaged volume.
+                state.reap_shutdown = state.damaged.is_some();
+                drop(state);
+                // The worker found no mapping to serve while this was closed.
+                self.request_eviction();
+                return Err(match error {
+                    Errno(ETIMEDOUT) if self.inner.device.stacked() => Errno(EBUSY),
+                    // `unmount::stop_for_good` asks again after this one.
+                    Errno(EINTR) if last => Errno(EAGAIN),
+                    error => error,
+                });
+            }
+        };
+        // Drop service-owned VNodes before VFS checks external mount custody.
+        // A live binding still owns its VNode; init_service re-pins it if the
+        // caller refuses unmount and resumes this mount.
+        let (kept, failed) = {
+            let mut state = self.inner.state.lock();
+            for entry in state.nodes.values_mut() {
+                entry.mapped = None;
+            }
+            // The kept caches hold this mount's filesystem (4.2).
+            (state.with_caches_mut(core::mem::take), state.failed)
+        };
+        drop(kept);
+        // What a failed commit staged would refuse the blocks of the device's
+        // next mount, as the device and its cache outlive this one.
+        if self.inner.writable && (self.inner.device.stacked() || failed) {
+            self.inner.cache.buffers().discard_abandoned(self.inner.device.identity());
+        }
+        teardown_result(removal, result)
+    }
+    /// The steps of `stop_mount`: write everything out, close admission, and
+    /// end the scrub and the worker. What became of the last changes, once
+    /// nothing of the mount runs; or why that cannot be now, which leaves what
+    /// was set to the caller.
+    fn stop_service(&self, last: bool, deadline: u64) -> Result<Result<(), Errno>, Errno> {
+        let stacked = self.inner.device.stacked();
         // Writeback uses mutation admission, so stage before closing it.
         // Pages without space are lost when the machine goes down, whatever
         // this does. The rest is committed first.
         let mut full = false;
         // The freeze wrote everything out, and nothing changed since.
-        let frozen = removal.is_some() && self.inner.freeze.is_frozen();
+        let frozen = !last && self.inner.freeze.is_frozen();
         let mapped = if frozen {
             Ok(())
         } else if last {
@@ -11837,63 +11904,25 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             self.await_write_out(deadline);
         }
-        let late = stacked && mapped == Err(Errno(ETIMEDOUT));
-        if mapped == Err(Errno(ENOMEM)) || mapped == Err(Errno(ENOSPC)) || late {
-            self.inner.state.lock().reap_shutdown = false;
-            // No storage failure occurred. Preserve admission, service and
-            // dirty pins so the caller can retry teardown without data loss.
-            return if late { Err(Errno(EBUSY)) } else { mapped };
+        // Only what the disk said fails the volume, and the time that its
+        // disk did not keep as the machine goes down. After any other error
+        // the pages are dirty still, for the next try. The time can also pass
+        // while the filesystem that holds a loop device's file is frozen or
+        // short of memory.
+        match mapped {
+            Ok(()) | Err(Errno(EIO)) => {}
+            Err(Errno(ETIMEDOUT)) if last && !stacked => {}
+            Err(error) => return Err(error),
         }
         // Close mutation admission before requesting the final generation.
         // The worker remains live until that generation's receipt completes.
-        let signal = &self.inner.signal;
-        // What a failed commit staged would refuse the blocks of the device's
-        // next mount, as the device and its cache outlive this one.
-        let discard_abandoned = || {
-            if self.inner.writable && (stacked || self.inner.state.lock().failed) {
-                self.inner.cache.buffers().discard_abandoned(self.inner.device.identity());
-            }
-        };
         let (waited_before, waits_before) = {
             let mut state = self.inner.state.lock();
-            if state.closed {
-                if signal.stop.load(Ordering::Acquire) && !signal.started.load(Ordering::Acquire)
-                    && !self.inner.scrub_signal.started.load(Ordering::Acquire) {
-                    let result = if state.failed {
-                        Err(Errno(EIO))
-                    } else {
-                        Ok(())
-                    };
-                    for entry in state.nodes.values_mut() {
-                        entry.mapped = None;
-                    }
-                    // The kept caches hold this mount's filesystem (4.2).
-                    let kept = state.with_caches_mut(core::mem::take);
-                    drop(state);
-                    drop(kept);
-                    discard_abandoned();
-                    return teardown_result(removal, result);
-                }
-                return Err(Errno(EBUSY));
-            }
             state.closed = true;
             state.stops += 1;
             state.memory_waiting()
         };
-        // The time can pass while the filesystem that holds a loop device's file
-        // is frozen or short of memory. No storage has failed, so the mount
-        // keeps its changes and stays open for another try.
-        if let Err(error) = self.stop_scrub(deadline) {
-            if !stacked {
-                return Err(error);
-            }
-            let mut state = self.inner.state.lock();
-            state.closed = false;
-            state.reap_shutdown = false;
-            drop(state);
-            self.request_eviction();
-            return Err(Errno(EBUSY));
-        }
+        self.stop_scrub(deadline)?;
         let result = if frozen { Ok(()) } else { mapped.and_then(|()| self.sync_generation(Some(deadline), true)) };
         if let Err(error) = result {
             let mut state = self.inner.state.lock();
@@ -11905,61 +11934,51 @@ impl<W: Wait + 'static> BreenFs<W> {
             let waited = waited_before || waiting || waits != waits_before;
             // An allocation refusal is not a storage failure (DEV-79(3b),
             // review C7): the sync's retention was refused, or its deadline
-            // passed while N waits for memory. Reopen admission and report
-            // ENOMEM, so the caller can retry teardown, as after a refused
-            // writeback above. The scrub stopped above stays stopped.
+            // passed while N waits for memory. Report ENOMEM, so the caller
+            // can retry teardown, as after a refused writeback above.
             let late = error == Errno(ETIMEDOUT);
             // Nor is it one that an unmount had too little time. It is asked
             // for again, and the mount goes on until then. Only as the machine
             // goes down is what the disk did not take in time lost.
-            let refused = !state.failed && (error == Errno(ENOMEM) || (late && (waited || !last)));
-            if refused {
-                state.closed = false;
-                state.reap_shutdown = false;
-                drop(state);
-                // The worker found no mapping to serve while this was closed.
-                self.request_eviction();
-                return Err(Errno(if !late || waited { ENOMEM } else if stacked { EBUSY } else { ETIMEDOUT }));
+            if !state.failed && error != Errno(EIO) && (!late || waited || !last) {
+                return Err(if late && waited { Errno(ENOMEM) } else { error });
             }
             state.fail("shutdown-sync", error);
         }
-        // A generation parked for memory still holds receipts and grants:
-        // abandon it here, before the worker stops (review C7).
+        // The last generation is settled, perhaps just in time. The worker of a
+        // loop mount gets some more to end its pass.
+        self.stop_worker(if stacked { monotonic_ns().saturating_add(10_000_000_000) } else { deadline })?;
+        // A generation parked for memory still holds receipts and grants
+        // (review C7). No worker is left that prepares it again.
         let parked = self.inner.state.lock().parked.take();
         if let Some(parked) = parked {
             let _ = self.abandon(parked, "parked", Errno(EIO));
         }
-        signal.stop.store(true, Ordering::Release);
-        signal.worker.wake();
+        Ok(if full { result.and(Err(Errno(ENOSPC))) } else { result })
+    }
+    /// End the commit worker. After an error it goes on as before.
+    fn stop_worker(&self, mut deadline: u64) -> Result<(), Errno> {
+        let signal = &self.inner.signal;
+        signal.end_worker();
         #[cfg(test)]
-        signal.started.store(false, Ordering::Release);
-        // The last generation is settled, perhaps just in time. The worker of a
-        // loop mount gets some more to end its pass. The mount stays closed if
-        // that is not enough, and another stop finds the worker gone.
-        let deadline = if stacked { monotonic_ns().saturating_add(10_000_000_000) } else { deadline };
+        if !measurement::worker_stays() { signal.started.store(false, Ordering::Release); }
         while signal.started.load(Ordering::Acquire) {
             let observed = signal.epoch();
-            if monotonic_ns() >= deadline {
-                return Err(Errno(if stacked { EBUSY } else { ETIMEDOUT }));
-            }
-            if signal.started.load(Ordering::Acquire) {
-                signal.wait(observed, Some(deadline))?;
+            let waited = if monotonic_ns() >= deadline {
+                Err(Errno(ETIMEDOUT))
+            } else if signal.started.load(Ordering::Acquire) {
+                signal.wait(observed, Some(deadline))
+            } else {
+                Ok(())
+            };
+            if let Err(error) = waited {
+                if signal.keep_worker() { return Err(error); }
+                // It is past its last pass and ends without the disk.
+                deadline = u64::MAX;
+                preemption_point();
             }
         }
-        // Drop service-owned VNodes before VFS checks external mount custody.
-        // A live binding still owns its VNode; init_service re-pins it if the
-        // caller refuses unmount and resumes this mount.
-        let kept = {
-            let mut state = self.inner.state.lock();
-            for entry in state.nodes.values_mut() {
-                entry.mapped = None;
-            }
-            // The kept caches hold this mount's filesystem (4.2).
-            state.with_caches_mut(core::mem::take)
-        };
-        drop(kept);
-        discard_abandoned();
-        teardown_result(removal, if full { result.and(Err(Errno(ENOSPC))) } else { result })
+        Ok(())
     }
     fn stop_scrub(&self, deadline: u64) -> Result<(), Errno> {
         let signal = &self.inner.scrub_signal;
@@ -12697,7 +12716,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 state.closed = false;
                 return Ok(());
             }
-            self.inner.signal.stop.store(false, Ordering::Release);
+            self.inner.signal.begin_worker();
             // Admission reopens below, once the worker runs: a writer does
             // not commit (docs/plans/e3-page-cache.md 11.4), so a writable
             // mount with no worker would leave it waiting (#3384 review).
@@ -12732,7 +12751,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     }
                     loop {
                         let observed = signal.worker.epoch();
-                        if signal.stop.load(Ordering::Acquire) {
+                        if signal.worker_ends() {
                             break;
                         }
                         let Some(inner) = mount.upgrade() else {
