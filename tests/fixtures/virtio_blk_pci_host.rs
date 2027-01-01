@@ -25,6 +25,18 @@ impl<T> Mutex<T> {
         self.0.lock().unwrap()
     }
 }
+pub struct Once<T>(std::sync::OnceLock<T>);
+impl<T> Once<T> {
+    pub const fn new() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+    pub fn get(&self) -> Option<&T> {
+        self.0.get()
+    }
+    pub fn call_once(&self, value: impl FnOnce() -> T) -> &T {
+        self.0.get_or_init(value)
+    }
+}
 mod memory {
     pub struct Offset;
     impl Offset {

@@ -142,9 +142,11 @@ fn selectors_ownership_and_priority() {
         assert_eq!(set(1, 0, value), Ok(0));
         assert_eq!(get(1, 0), Ok(value));
     }
-    for value in [1, 32768, 65536] {
+    for value in [1, 32768] {
         assert_eq!(set(1, 0, value), Err(errno::EINVAL as u64));
     }
+    // No bit above the value's 16 counts (Linux 6.12).
+    assert_eq!((set(1, 0, 65536), get(1, 0)), (Ok(0), Ok(0)));
     assert_eq!(get(4, 0), Err(errno::EINVAL as u64));
     assert_eq!(set(1, 99, 0), Err(errno::ESRCH as u64));
     assert_eq!(get(3, 99), Err(errno::ESRCH as u64));
