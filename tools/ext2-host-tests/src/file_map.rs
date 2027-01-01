@@ -28,6 +28,8 @@ impl FileMap {
 
     pub fn set_removed<T: 'static>(&self, from: T) { recorded::set(from) }
 
+    pub fn keeps_above(&self, _above: &FileMap) -> bool { true }
+
     pub fn has_dirty(&self) -> bool { false }
 
     pub fn note_disk_write(&self, _epoch: u64) -> u64 { 0 }

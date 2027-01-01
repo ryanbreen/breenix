@@ -67,6 +67,8 @@ pub mod mount;
 #[cfg(not(test))]
 pub mod mount_ops;
 #[cfg(not(test))]
+pub mod places;
+#[cfg(not(test))]
 pub mod unmount;
 #[cfg(not(test))]
 pub use {mount::*, unmount::shutdown};

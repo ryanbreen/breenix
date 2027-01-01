@@ -81,7 +81,7 @@ fn on_a_loop(entry: FileDescriptor) -> Result<(u8, Place, Kept), u64> {
     if let Place::File { name: Some(name), .. } = &place {
         // struct loop_info64 has the first bytes of the name, and a NUL.
         let last = settings.name.len() - 1;
-        for (to, from) in settings.name[..last].iter_mut().zip(name.text()?) {
+        for (to, from) in settings.name[..last].iter_mut().zip(name.whole()?) {
             *to = from;
         }
     }

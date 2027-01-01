@@ -8,6 +8,7 @@
 //! - PTY-specific ioctls for pseudo-terminal devices
 
 use super::SyscallResult;
+use crate::fs::attrs::inode_flags::{FS_IOC32_SETFLAGS, FS_IOC_FSSETXATTR, FS_IOC_SETFLAGS};
 use crate::fs::vfs::freeze::{FIFREEZE, FITHAW};
 use crate::ipc::fd::{FdKind, FdTable};
 use crate::process::privilege::{require, Operation};
@@ -98,6 +99,12 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
     // A terminal revoked from this description takes no more controls.
     if revoked {
         return SyscallResult::Err(EIO);
+    }
+    // Flags are metadata: a read-only mount refuses them for what has none as well, such as a device.
+    if matches!(request, FS_IOC_SETFLAGS | FS_IOC32_SETFLAGS | FS_IOC_FSSETXATTR) {
+        if let Err(error) = super::metadata::descriptor_entry(fd as i32).and_then(|entry| entry.may_change()) {
+            return SyscallResult::Err(error);
+        }
     }
     if matches!(request, FIFREEZE | FITHAW) {
         return super::file_ioctl::freeze(fd as i32, request == FIFREEZE);
@@ -198,7 +205,7 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
         _ => None,
     };
     if let Some(node) = node {
-        if let Some(result) = super::file_ioctl::dispatch(&node, fd as i32, request, arg) {
+        if let Some(result) = super::file_ioctl::dispatch(&node, request, arg) {
             return result;
         }
         use crate::fs::breenfs::abi::{SCRUB_START, SCRUB_CANCEL, SNAPSHOT_CREATE, SNAPSHOT_DELETE, SNAPSHOT_RENAME, SNAPSHOT_NEXT};

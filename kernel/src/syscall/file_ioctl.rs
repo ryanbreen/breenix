@@ -3,7 +3,7 @@
 //! (ioctl_fiemap(2), and FIBMAP from ioctl_list(2)), and FITRIM (fstrim(8)). The encodings are in
 //! `fs::vfs::fiemap` and `fs::attrs::inode_flags`.
 
-use super::errno::{EAGAIN, EFBIG, EINVAL, EOPNOTSUPP, EPERM, ERANGE, EROFS, ENOTTY};
+use super::errno::{EAGAIN, EFBIG, EINVAL, EOPNOTSUPP, EPERM, ERANGE, ENOTTY};
 use super::SyscallResult;
 use crate::fs::attrs::inode_flags::{
     self, FS_IOC32_GETFLAGS, FS_IOC32_GETVERSION, FS_IOC32_SETFLAGS, FS_IOC32_SETVERSION, FS_IOC_FSGETXATTR, FS_IOC_FSSETXATTR,
@@ -13,14 +13,14 @@ use crate::fs::vfs::fiemap::{self, Fiemap, FiemapExtent, FstrimRange, FIBMAP, FI
 use crate::fs::vfs::VNode;
 use crate::process::privilege::{require, Operation};
 
-/// The control `request` on `node`, open as descriptor `fd`. A request
+/// The control `request` on `node`. A request
 /// this returns no result for goes to the filesystem's own `ioctl`.
-pub fn dispatch(node: &VNode, fd: i32, request: u64, arg: u64) -> Option<SyscallResult> {
+pub fn dispatch(node: &VNode, request: u64, arg: u64) -> Option<SyscallResult> {
     let result = match request {
         FS_IOC_GETFLAGS | FS_IOC32_GETFLAGS => get_flags(node, arg),
-        FS_IOC_SETFLAGS | FS_IOC32_SETFLAGS => set_flags(node, fd, arg),
+        FS_IOC_SETFLAGS | FS_IOC32_SETFLAGS => set_flags(node, arg),
         FS_IOC_FSGETXATTR => get_extended(node, arg),
-        FS_IOC_FSSETXATTR => set_extended(node, fd, arg),
+        FS_IOC_FSSETXATTR => set_extended(node, arg),
         FS_IOC_GETVERSION | FS_IOC32_GETVERSION => get_version(node, arg),
         FS_IOC_SETVERSION | FS_IOC32_SETVERSION => set_version(node),
         FS_IOC_FIEMAP => map(node, arg),
@@ -73,7 +73,7 @@ fn set_version(node: &VNode) -> Result<u64, i32> {
     Err(if cred.owns(attrs.attrs) { ENOTTY } else { EPERM })
 }
 
-fn set_flags(node: &VNode, fd: i32, arg: u64) -> Result<u64, i32> {
+fn set_flags(node: &VNode, arg: u64) -> Result<u64, i32> {
     let supported = node.filesystem.inode_flags();
     if supported == 0 {
         return Err(ENOTTY);
@@ -82,24 +82,22 @@ fn set_flags(node: &VNode, fd: i32, arg: u64) -> Result<u64, i32> {
     if new & !supported != 0 {
         return Err(EOPNOTSUPP);
     }
-    change_flags(node, fd, |_| Ok(new))
+    change_flags(node, |_| Ok(new))
 }
 
-fn set_extended(node: &VNode, fd: i32, arg: u64) -> Result<u64, i32> {
+fn set_extended(node: &VNode, arg: u64) -> Result<u64, i32> {
     if node.filesystem.inode_flags() == 0 {
         return Err(ENOTTY);
     }
     let asked = super::userptr::copy_from_user(arg as *const [u32; 7]).map_err(fault)?;
-    change_flags(node, fd, |flags| inode_flags::from_extended(flags, asked))
+    change_flags(node, |flags| inode_flags::from_extended(flags, asked))
 }
 
 /// ioctl_iflags(2): the owner or CAP_FOWNER may change the flags, and only
-/// CAP_LINUX_IMMUTABLE the immutable and append-only ones. `new` gets those of now.
-fn change_flags(node: &VNode, fd: i32, new: impl Fn(u32) -> Result<u32, i32>) -> Result<u64, i32> {
+/// CAP_LINUX_IMMUTABLE the immutable and append-only ones. `ioctl` has asked the
+/// mount. `new` gets the flags of now.
+fn change_flags(node: &VNode, new: impl Fn(u32) -> Result<u32, i32>) -> Result<u64, i32> {
     let fs = &node.filesystem;
-    if super::metadata::descriptor_entry(fd).map_err(fault)?.mount_flags().read_only {
-        return Err(EROFS);
-    }
     let cred = crate::fs::permissions::Credentials::current(false).map_err(fault)?;
     // Bound contention so the call returns to signal delivery, as chmod does.
     for _ in 0..16 {

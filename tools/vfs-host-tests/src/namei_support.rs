@@ -72,9 +72,9 @@ pub mod procfs {
     }
     pub fn lookup_by_path(path: &str) -> Option<ProcEntry> {
         let ino = match path {
-            "/proc/1" | "/proc/self" => 1,
-            "/proc/trace/teardown" => 6,
-            "/proc/1/status" => 5,
+            "/proc/1" | "/proc/self" | "/proc/1/task" | "/proc/1/task/1" => 1,
+            "/proc/trace/teardown" | "/proc/sys" | "/proc/sys/kernel" => 6,
+            "/proc/1/status" | "/proc/sys/kernel/shmmax" => 5,
             "/proc/1/fd" | "/proc/self/fd" => 7,
             "/proc/1/fd/3" => 8,
             "/proc/kmsg" => 2,
@@ -88,6 +88,7 @@ pub mod procfs {
     pub struct HeldFd(pub u64);
     impl HeldFd {
         pub fn mount_flags(&self) -> crate::attrs::MountFlags { Default::default() }
+        pub fn may_change(&self) -> Result<(), u64> { Ok(()) }
         pub fn mount(&self) -> Option<&crate::mount_table::MountHold> { None }
     }
     pub static HELD_NODE: std::sync::Mutex<Option<std::sync::Arc<crate::vfs::VNode>>> =
@@ -120,8 +121,13 @@ pub mod procfs {
         Ok(HeldFd(*object.as_any().downcast_ref::<u64>().unwrap()))
     }
     pub fn link_target(_: &str, _: Option<usize>) -> Option<Result<Vec<u8>, u64>> { None }
-    /// Each `/proc` here is the first PID namespace's.
-    pub fn pids_of(_: Option<usize>) -> Result<crate::process::pid_ns::PidNs, u64> { Ok(crate::process::pid_ns::PidNs::FIRST) }
+    /// The mount of a `/proc` that is another PID namespace's than the first's.
+    pub static NUMBERED: std::sync::Mutex<Option<(usize, crate::process::pid_ns::PidNs)>> = std::sync::Mutex::new(None);
+    pub fn pids_of(mount: Option<usize>) -> Result<crate::process::pid_ns::PidNs, u64> {
+        let numbered = NUMBERED.lock().unwrap();
+        let of = numbered.as_ref().filter(|(at, _)| Some(*at) == mount);
+        Ok(of.map_or(crate::process::pid_ns::PidNs::FIRST, |(_, pids)| pids.clone()))
+    }
     pub fn number(name: &str) -> Option<u64> { name.parse().ok() }
     pub fn digits(process: crate::process::ProcessId) -> Result<Vec<u8>, u64> {
         Ok(process.as_u64().to_string().into_bytes())

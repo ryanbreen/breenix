@@ -88,7 +88,7 @@ use crate::sync::{Progress, SleepReadGuard, SleepRwLock, SleepWriteGuard, SpinLo
 use crate::task::waitqueue::WaitQueue;
 use alloc::vec::Vec;
 use super::vma_index::{VmaId, VmaIndex};
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 #[path = "file_map_retire.rs"]
 mod file_map_retire;
@@ -367,7 +367,13 @@ struct MapShared {
     /// Where a directory was when rmdir(2) removed it, for a process that is
     /// still in it.
     removed: spin::Once<Box<RemovedFrom>>,
+    /// The most removed directories, one in the other, by which one keeps this directory.
+    kept_by: AtomicU32,
 }
+
+/// How many directories a removed one keeps, each for having been in the last. It bounds
+/// the memory that one open directory can hold, and the calls by which they are let go.
+const KEPT_ABOVE: u32 = 16;
 
 /// The last place of a removed directory. The filesystem records it under the
 /// lock of the removal: later, another directory can have the inode number.
@@ -378,7 +384,8 @@ pub struct RemovedFrom {
     pub incarnation: u64,
     pub name: Vec<u8>,
     /// Keeps the parent for `..`, also when it is removed as well. It goes with
-    /// the removed directory.
+    /// the removed directory. None where `MapState::keeps_above` says no: then
+    /// `..` leads to the parent for as long as that is there.
     _hold: Option<Arc<dyn core::any::Any + Send + Sync>>,
 }
 
@@ -2677,6 +2684,7 @@ impl MapState {
                 hole_claimed: AtomicBool::new(false),
                 last_change: AtomicU64::new(0),
                 removed: spin::Once::new(),
+                kept_by: AtomicU32::new(0),
                 wb_err: AtomicU64::new(0),
             })
             .map_err(|_| Errno(crate::syscall::errno::ENOMEM))?,
@@ -3585,6 +3593,17 @@ impl MapState {
     /// Record that generation `generation` changed the file (11.6).
     pub(crate) fn note_change(&self, generation: u64) {
         self.state.last_change.fetch_max(generation, Ordering::AcqRel);
+    }
+
+    /// Whether this directory, which is being removed, keeps `above`, the one it is in. The
+    /// filesystem asks under the lock of the removal.
+    pub(crate) fn keeps_above(&self, above: &MapState) -> bool {
+        let kept_by = self.state.kept_by.load(Ordering::Relaxed) + 1;
+        let keeps = kept_by <= KEPT_ABOVE;
+        if keeps {
+            above.state.kept_by.fetch_max(kept_by, Ordering::Relaxed);
+        }
+        keeps
     }
 
     /// Record where this directory was. Its first removal is its only one.

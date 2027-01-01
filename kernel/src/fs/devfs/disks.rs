@@ -493,7 +493,7 @@ mod hardware {
         match found.target {
             Target::Absent { .. } => Err(ENOENT as u64),
             Target::Virtual => {
-                let Some(name) = found.path.strip_prefix(b"/dev/") else { return Ok(None) };
+                let Some(name) = found.name.strip_prefix(b"/dev/") else { return Ok(None) };
                 let device = core::str::from_utf8(name).ok().and_then(crate::fs::devfs::lookup).ok_or(ENOENT as u64)?;
                 Ok(Node::of(device.device_type))
             }

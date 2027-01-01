@@ -2323,7 +2323,7 @@ fn generate_swaps() -> Result<String, i32> {
                 false
             }
             swap::Place::File { name, .. } => {
-                let name = name.as_ref().map(|name| name.text()).transpose().map_err(|_| oom(core::fmt::Error))?;
+                let name = name.as_ref().map(|name| name.whole()).transpose().map_err(|_| oom(core::fmt::Error))?;
                 crate::fs::vfs::mountinfo::escaped(&mut path, &name.unwrap_or_default()).map_err(|_| oom(core::fmt::Error))?;
                 true
             }

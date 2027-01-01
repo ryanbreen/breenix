@@ -72,13 +72,20 @@ impl Row<'_> {
 
 fn render(rows: Vec<Row<'_>>, detail: bool) -> Result<Vec<u8>, u64> {
     let mut out = Report::default();
+    // The parts of one file stand together, and its pathname is found once.
+    let mut last: Option<(Arc<HeldName>, Vec<u8>)> = None;
     for r in rows {
         if r.start >= r.end {
             continue;
         }
-        let shown = r.file.as_ref().map(|f| f.shown()).transpose()?;
+        if let Some(file) = r.file.as_ref().filter(|file| last.as_ref().is_none_or(|(last, _)| !Arc::ptr_eq(last, file))) {
+            last = Some((file.clone(), file.listed()?));
+        }
         let (mount, ino) = r.file.as_ref().map_or((0, 0), |f| (f.mount, f.ino));
-        let path = shown.as_deref().unwrap_or(r.label);
+        let path = match (&r.file, &last) {
+            (Some(_), Some((_, path))) => path,
+            _ => r.label,
+        };
         let set = |bit, c| if r.prot & bit != 0 { c } else { '-' };
         let (read, write, exec) = (set(1, 'r'), set(2, 'w'), set(4, 'x'));
         let shared = if r.shared { 's' } else { 'p' };

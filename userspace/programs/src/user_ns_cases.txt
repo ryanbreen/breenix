@@ -543,6 +543,47 @@ umount of its own 0
 one on another 0, 0
 there Ok("/tmp/a"), in it Ok("/tmp/a/in"), and above Ok("/tmp")
 /tmp is a mount true
+== read-only-metadata
+unshare 0, private 0
+a terminal ok
+not read-only []
+/dev: EROFS
+a device: EROFS
+the terminal: EROFS
+/dev/tty: EROFS
+/dev/ptmx: EROFS
+/dev/pts: EROFS
+/dev/shm: EROFS
+a file there: EROFS
+/proc: EROFS
+a file of /proc: EROFS
+a process: EROFS
+its file: EROFS
+/proc/sys: EROFS
+a setting: EROFS
+/sys: EROFS
+a directory of it: EROFS
+a file of it: EROFS
+the master's side: EROFS
+the other devices: EROFS
+write to a device ok, to the terminal ok
+write to the file open EROFS, a new one EROFS
+exited 0
+unshare 0, private 0
+a terminal ok
+/dev/pts read-only 0
+the terminal: EROFS
+/dev/pts read-only, a device not read-only, /dev not read-only
+tmpfs 0
+a bind of /dev 0
+there: the terminal read-only, a device not read-only
+/dev/pts writable 0
+the terminal not read-only, and there read-only
+a bind of a device 0
+read-only 0
+that device: EROFS
+another device not read-only, write ok
+exited 0
 == sandbox
 -- root
 slave 0
