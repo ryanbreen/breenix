@@ -122,6 +122,11 @@ impl Instruction {
             k: u32::from_ne_bytes([a, b, c, d]),
         }
     }
+
+    fn encode(&self) -> [u8; INSTRUCTION] {
+        let ([code_a, code_b], [a, b, c, d]) = (self.code.to_ne_bytes(), self.k.to_ne_bytes());
+        [code_a, code_b, self.yes, self.no, a, b, c, d]
+    }
 }
 
 // The codes: BPF_LD, BPF_LDX, and the others, with their sizes and modes.
@@ -167,6 +172,14 @@ const TXA: u16 = 0x87;
 pub struct Filter(Vec<Instruction>);
 
 impl Filter {
+    /// The program that `check` read; ENOMEM without memory for it.
+    pub fn program(&self) -> Result<Vec<u8>, i32> {
+        let mut program = Vec::new();
+        program.try_reserve_exact(self.0.len() * INSTRUCTION).map_err(|_| ENOMEM)?;
+        self.0.iter().for_each(|instruction| program.extend_from_slice(&instruction.encode()));
+        Ok(program)
+    }
+
     /// Read and check `program`, an array of struct sock_filter.
     pub fn check(program: &[u8]) -> Result<Self, i32> {
         let (instructions, rest) = program.as_chunks::<INSTRUCTION>();

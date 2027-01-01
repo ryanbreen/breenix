@@ -39,11 +39,12 @@ use crate::net::icmp::{IcmpPacket, Quote, ICMP_ECHO_REPLY, ICMP_ECHO_REQUEST, IC
 use crate::net::ipv4::{
     internet_checksum, is_multicast, Ipv4Packet, IPV4_HEADER_MIN_SIZE, PROTOCOL_ICMP,
 };
+use crate::net::socket_rows::Inet;
 use crate::process::privilege::{require, Operation};
 use crate::sync::IrqSpinLock;
 use crate::syscall::errno::{
-    EACCES, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE, ENETUNREACH,
-    ENOBUFS, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPIPE,
+    EACCES, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, ECONNABORTED, EDESTADDRREQ, EINVAL, EMSGSIZE,
+    ENETUNREACH, ENOBUFS, ENOMEM, ENOPROTOOPT, ENOTCONN, EOPNOTSUPP, EPIPE,
 };
 
 pub use super::ping_groups::{ping_groups, set_ping_groups};
@@ -75,6 +76,8 @@ struct State {
     ident: Option<u16>,
     /// IP_HDRINCL: a raw socket's sends have their header.
     whole: bool,
+    /// It was closed for its program (`abort`).
+    closed: bool,
     rx: PacketQueue,
     errors: ErrorQueue,
 }
@@ -87,6 +90,7 @@ impl State {
             peer: None,
             ident: None,
             whole: false,
+            closed: false,
             rx: PacketQueue::new(),
             errors: ErrorQueue::new(),
         }
@@ -132,6 +136,14 @@ static ICMP_SOCKETS: Registry = Registry::new();
 /// The raw sockets of protocols other than ICMP, in the order of these.
 static RAW_SOCKETS: Registry = Registry::new();
 
+/// The raw sockets, or ENOMEM without memory for the list.
+pub fn raw_sockets() -> Result<Vec<Weak<Socket>>, i32> {
+    let mut sockets = Vec::new();
+    ICMP_SOCKETS.copy_raw(&mut sockets)?;
+    RAW_SOCKETS.copy(&mut sockets, |_| true)?;
+    Ok(sockets)
+}
+
 /// Whether a protocol other than ICMP may have a raw socket.
 pub fn any_raw() -> bool {
     RAW_SOCKETS.is_used()
@@ -151,6 +163,24 @@ impl Registry {
         let result = f(&mut entries);
         self.count.store(entries.len(), Ordering::Release);
         result
+    }
+
+    /// Add the sockets that `wanted` takes to a list.
+    fn copy(&self, to: &mut Vec<Weak<Socket>>, wanted: impl Fn(&Entry) -> bool) -> Result<(), i32> {
+        let entries = self.entries.lock();
+        to.try_reserve(entries.len()).map_err(|_| ENOMEM)?;
+        to.extend(entries.iter().filter(|entry| wanted(entry)).map(|entry| entry.socket.clone()));
+        Ok(())
+    }
+
+    /// The raw sockets of a registry that has datagram sockets too.
+    pub(super) fn copy_raw(&self, to: &mut Vec<Weak<Socket>>) -> Result<(), i32> {
+        self.copy(to, |entry| entry.ident.is_none())
+    }
+
+    /// Drop the entry of a raw socket that is still open.
+    pub(super) fn expel(&self, sk: &Socket) {
+        self.with(|entries| entries.retain(|entry| !core::ptr::eq(entry.socket.as_ptr(), sk)));
     }
 
     #[cfg(test)]
@@ -386,6 +416,30 @@ impl IcmpSock {
         f(&mut self.state.lock())
     }
 
+    /// What a raw socket's row in /proc/net/raw and sock_diag(7) says: its ends,
+    /// with its protocol for a port, and the bytes received. The second part is how
+    /// many packets found no room, and whether its sends have their header.
+    pub(crate) fn row(&self, sk: &Socket) -> (Inet, (u32, bool)) {
+        self.with_state(|s| {
+            let peer = s.peer.map(|(addr, port)| (addr.into(), port));
+            let row = Inet::udp((s.local_ip().into(), sk.protocol), peer, 0, s.rx.bytes());
+            (row, (s.rx.drops(), s.whole))
+        })
+    }
+
+    /// Close a raw socket for its program, which still has it (SOCK_DESTROY of
+    /// sock_diag(7)). As on Linux it has no address, no peer, and no number any more, the
+    /// next call fails, and no packet comes to it again, though it may send.
+    pub(crate) fn abort(&self, sk: &Socket) {
+        if is_icmp(sk) { &ICMP_SOCKETS } else { &RAW_SOCKETS }.expel(sk);
+        self.with_state(|s| {
+            s.peer = None;
+            (s.local, s.source, s.closed) = (ANY, ANY, true);
+        });
+        sk.common.set_error(ECONNABORTED);
+        sk.common.notify();
+    }
+
     /// The state for a deferred release, leaving this one empty.
     pub(crate) fn detach(&mut self) -> Self {
         let state = core::mem::replace(self.state.get_mut(), State::new());
@@ -507,13 +561,13 @@ impl ProtoOps for IcmpSock {
             }),
             SockAddr::Inet { addr, port } => {
                 let dst = destination(*addr);
-                let config = crate::net::config();
                 // `source_for` finds one to a group its interface.
-                if !is_multicast(dst) && config.way(ANY, dst, wish(sk, dst, None, 0)).is_none() {
+                let wish = wish(sk, dst, None, 0);
+                if !is_multicast(dst) && crate::net::with_config(|config| config.way(ANY, dst, wish)).is_none() {
                     return Err(ENETUNREACH);
                 }
                 let local = self.with_state(|s| s.local);
-                let (source, _) = source_for(&config, sk, dst, local, 0, None)?;
+                let (source, _) = source_for(sk, dst, local, 0, None)?;
                 self.identify(sk)?;
                 self.with_state(|s| {
                     s.peer = Some((dst, *port));
@@ -550,9 +604,8 @@ impl ProtoOps for IcmpSock {
             Some(addr) => destination(host(addr)?),
             None => peer.ok_or(EDESTADDRREQ)?.0,
         };
-        let config = crate::net::config();
         let info: Option<&PktInfo> = msg.info.as_ref();
-        let (src, wish) = source_for(&config, sk, dst, local, msg.flags, info)?;
+        let (src, wish) = source_for(sk, dst, local, msg.flags, info)?;
         self.identify(sk)?;
         let request;
         let message = if self.raw {
@@ -616,7 +669,7 @@ impl ProtoOps for IcmpSock {
     fn try_local_name(&self, sk: &Socket) -> Result<SockAddr, i32> {
         Ok(self.with_state(|s| SockAddr::Inet {
             addr: s.local_ip(),
-            port: if self.raw { sk.protocol } else { s.ident.unwrap_or(0) },
+            port: if self.raw && !s.closed { sk.protocol } else { s.ident.unwrap_or(0) },
         }))
     }
 

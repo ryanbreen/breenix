@@ -4,15 +4,15 @@
 //! A change takes the right that its ioctl does. The tables' locks are taken
 //! one at a time and released before an answer is written.
 //!
-//! Not done, and refused in words: other tables than the main one, more than one
-//! gateway for a route, a route's own source address and metrics, and links that
-//! are made, but for one bond (`bond.rs`). Only that and a tunnel device can be removed.
+//! Not done, and refused in words: rules and other tables than the main one for IPv6, more
+//! than one gateway for a route, a route's metrics but for its MTU, and links that are
+//! made, but for one bond (`bond.rs`). Only that and a tunnel device can be removed.
 //! `notices.rs` tells who listens of changes.
 
 use alloc::vec::Vec;
 
 use super::bonding::{self, Shown};
-use super::interface::{self, Link, Names, Present, Table, Toward};
+use super::interface::{self, Link, Names, Present, Rule, Table, Toward, Wish};
 use super::link_layer::ARPHRD_ETHER;
 use super::ip::Ip;
 use super::ipv6;
@@ -20,10 +20,12 @@ use super::netdevice::{self, IFREQ_SIZE};
 use super::netlink::*;
 use super::own6::{self, Lifetimes, Manual, Mode};
 use super::router6::{self, Hop};
-use super::{arp, bond, control, inet6, ndisc, notices, ports, tunnel};
+use super::proxies::{self, Proxy};
+use super::{arp, bond, control, inet6, ndisc, notices, ports, tcp, tunnel};
 use crate::process::privilege::{require, Operation};
 use crate::syscall::errno::{
-    EEXIST, EHOSTUNREACH, EINVAL, ENETUNREACH, ENOBUFS, ENODEV, ENOENT, ENOMEM, EOPNOTSUPP,
+    EADDRNOTAVAIL, EAFNOSUPPORT, EBUSY, EDOM, EEXIST, EHOSTUNREACH, EINVAL, ENETUNREACH, ENOBUFS, ENODEV, ENOENT, ENOMEM,
+    EOPNOTSUPP,
 };
 
 /// The flag of a link whose carrier is there, which 16 bits do not hold.
@@ -65,6 +67,10 @@ fn carry_out(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
         GET_NEIGHBOR => neighbors(request, answer),
         NEW_NEIGHBOR => new_neighbor(request),
         DELETE_NEIGHBOR => delete_neighbor(request),
+        GET_RULE if request.dumps() => rules(request, answer),
+        NEW_RULE => new_rule(request),
+        DELETE_RULE => delete_rule(request),
+        GET_STATISTICS => statistics(request, answer),
         _ => Err(EOPNOTSUPP.into()),
     }
 }
@@ -107,6 +113,15 @@ fn left(until: u64, now: u64) -> u32 {
     u32::try_from(until.saturating_sub(now).div_ceil(1_000)).unwrap_or(FOREVER).min(FOREVER - 1)
 }
 
+/// The addresses or the ways to other hosts are others now: have what follows from them
+/// follow.
+fn settle() {
+    if with_table(|table| table.narrows()) {
+        tcp::limit_to_ways();
+    }
+    inet6::pump();
+}
+
 /// `seconds` as milliseconds.
 fn lasts(seconds: u32) -> u64 {
     if seconds == FOREVER { own6::FOREVER } else { u64::from(seconds) * 1_000 }
@@ -128,6 +143,7 @@ pub fn everything() -> Result<Vec<Row>, i32> {
     list_addresses(0, 0, 0, &mut |row| add(Row::Address(row)));
     list_routes(0, 0, &mut |row| add(Row::Route(row)))?;
     list_neighbors(0, &mut |row| if row.mac.is_some() { add(Row::Neighbor(row)) })?;
+    list_rules(&mut |row| add(Row::Rule(row)));
     if failed { Err(ENOBUFS) } else { Ok(rows) }
 }
 
@@ -307,12 +323,8 @@ fn set(ask: &LinkRequest, link: Link) -> Result<(), Refusal> {
 // Addresses
 
 const IFA_F_SECONDARY: u32 = 0x01;
+const IFA_F_DEPRECATED: u32 = 0x20;
 const IFA_F_PERMANENT: u32 = 0x80;
-
-/// The scope of an IPv4 address: 127.0.0.0/8 does not leave the host.
-fn scope4(ip: [u8; 4]) -> u8 {
-    if ip[0] == 127 { SCOPE_HOST } else { SCOPE_GLOBAL }
-}
 
 fn scope6(ip: &ipv6::Addr) -> u8 {
     match ip {
@@ -334,10 +346,8 @@ fn addresses(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
 fn list_addresses(family: u8, index: i32, now: u64, each: &mut dyn FnMut(AddressRow)) {
     let wanted = |of: u8, link: Link| (family == 0 || family == of) && (index == 0 || index == link.index());
     let devices = control::devices();
-    let ends = |lease: interface::Lease| match lease.expires_at {
-        u64::MAX => own6::FOREVER,
-        at => at / 1_000_000,
-    };
+    let ends = |at: u64| if at == interface::NEVER { own6::FOREVER } else { at / 1_000_000 };
+    let present = inet6::now_ms();
     let (list, leases) = with_table(|table| {
         let lease = |port: usize| table.lease(Link::Ethernet(port as u8));
         (table.address_list(), core::array::from_fn::<_, { interface::MAX_PORTS }, _>(lease))
@@ -348,7 +358,8 @@ fn list_addresses(family: u8, index: i32, now: u64, each: &mut dyn FnMut(Address
             continue;
         }
         let lease = address.link.port().filter(|_| address.leased()).and_then(|port| leases[port]);
-        let until = lease.map_or(own6::FOREVER, ends);
+        let leased = lease.map_or(interface::NEVER, |lease| lease.expires_at);
+        let [preferred, valid] = [address.preferred_until, address.valid_until].map(|until| ends(until.min(leased)));
         let network = address.network();
         let second = network.is_some() && table[..at].iter().any(|before| before.network() == network);
         each(AddressRow {
@@ -356,12 +367,14 @@ fn list_addresses(family: u8, index: i32, now: u64, each: &mut dyn FnMut(Address
             ip: address.ip.into(),
             peer: address.peer.into(),
             prefix: u32::from_be_bytes(address.mask).count_ones() as u8,
-            scope: scope4(address.ip),
-            flags: if until == own6::FOREVER { IFA_F_PERMANENT } else { 0 } | if second { IFA_F_SECONDARY } else { 0 },
+            scope: address.scope,
+            flags: if valid == own6::FOREVER { IFA_F_PERMANENT } else { 0 }
+                | if preferred <= present { IFA_F_DEPRECATED } else { 0 }
+                | if second { IFA_F_SECONDARY } else { 0 },
             label: Some(address.label),
             broadcast: Some(Ip::from(address.broadcast)).filter(|broadcast| !broadcast.is_any()),
-            preferred: left(until, now),
-            valid: left(until, now),
+            preferred: left(preferred, now),
+            valid: left(valid, now),
         });
     }
     let six = |(ip, peer): (ipv6::Addr, Option<ipv6::Addr>), link: Link, prefix, flags, preferred, valid| AddressRow {
@@ -379,8 +392,7 @@ fn list_addresses(family: u8, index: i32, now: u64, each: &mut dyn FnMut(Address
     if wanted(AF_INET6, Link::Loopback) && super::config().loops6() {
         each(six((ipv6::LOOPBACK, None), Link::Loopback, 128, IFA_F_PERMANENT, FOREVER, FOREVER));
     }
-    let present = inet6::now_ms();
-    for link in control::names().links().filter(|link| *link != Link::Loopback && wanted(AF_INET6, *link)) {
+    for link in control::names().links().filter(|link| wanted(AF_INET6, *link)) {
         let own = inet6::own(link);
         // The widest scope first.
         for own in own[1..].iter().chain(&own[..1]).flatten() {
@@ -404,6 +416,18 @@ fn address4(ask: &AddressRequest, link: Link, ip: [u8; 4]) -> interface::Address
         mask: ask.prefix.map(netmask),
         broadcast: ask.broadcast.and_then(|ip| ip.as_v4()),
         label: ask.label,
+        scope: Some(ask.scope),
+        preferred_until: until(ask.preferred),
+        valid_until: until(ask.valid),
+    }
+}
+
+/// The monotonic nanosecond that is so many seconds from now: none for no time.
+fn until(seconds: u32) -> u64 {
+    match seconds {
+        0 => 0,
+        FOREVER => interface::NEVER,
+        seconds => super::monotonic_ns() + u64::from(seconds) * 1_000_000_000,
     }
 }
 
@@ -411,21 +435,28 @@ fn new_address(request: &Request) -> Result<(), Refusal> {
     let ask = AddressRequest::read(request)?;
     let (link, mode) = (link(ask.index)?, mode(request.flags));
     if let Some(ip) = ask.ip.as_v4() {
-        if ask.scope != scope4(ip) || ask.flags & IFA_F_NOPREFIXROUTE != 0 || (ask.preferred, ask.valid) != (FOREVER, FOREVER) {
-            return Err(unsupported("An IPv4 address has the scope of its kind, its network's route, and no end here"));
+        if ask.flags & IFA_F_NOPREFIXROUTE != 0 {
+            return Err(unsupported("An IPv4 address has the route to its network here"));
+        }
+        if ask.valid == 0 || ask.preferred > ask.valid {
+            return Err(Refusal { errno: EINVAL, why: "An address is valid for a time, and preferred for no longer" });
         }
         let address = address4(&ask, link, ip);
         let result = with_table(|table| match table.add_address(&address) {
             Err(EEXIST) if mode.replace && !mode.exclusive => table.replace_address(&address),
             result => result,
         });
+        settle();
         return result.map_err(|errno| match errno {
             EOPNOTSUPP => unsupported("An address keeps its label here"),
+            EBUSY => unsupported("DHCP says how long this address is valid"),
+            EDOM => Refusal { errno: EINVAL, why: "An address of the same network has another scope" },
             errno => already(errno, "The address is there already"),
         });
     }
-    if link == Link::Loopback {
-        return Err(unsupported("The loopback interface has ::1 alone"));
+    let alone = ask.prefix.is_none_or(|prefix| prefix == 128) && ask.peer.is_none_or(|peer| peer == ask.ip);
+    if link == Link::Loopback && (!alone || ipv6::is_link_local(&ask.ip.as_v6())) {
+        return Err(unsupported("An IPv6 address of the loopback interface is one host's, and not its link's alone, here"));
     }
     let new = Manual {
         addr: ask.ip.as_v6(),
@@ -451,7 +482,7 @@ fn delete_address(request: &Request) -> Result<(), Refusal> {
         errno => errno.into(),
     };
     let Some(ip) = ask.ip.as_v4() else {
-        if link == Link::Loopback {
+        if ask.ip.as_v6() == ipv6::LOOPBACK {
             return Err(kept(EOPNOTSUPP));
         }
         return inet6::remove_address(link, &ask.ip.as_v6(), ask.prefix.unwrap_or(128)).map_err(kept);
@@ -468,7 +499,8 @@ fn routes(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
     if !matches!(family, 0 | AF_INET | AF_INET6) {
         return Err(unsupported("The address family has no routes here"));
     }
-    if !matches!(table, 0 | TABLE_MAIN | TABLE_LOCAL) {
+    let there = |table: u32| family != AF_INET6 && with_table(|all| all.has_table(table));
+    if !matches!(table, 0 | TABLE_MAIN | TABLE_LOCAL) && !there(table) {
         return Err(Refusal { errno: ENOENT, why: "There is no such routing table" });
     }
     if wants_cached(request) {
@@ -512,6 +544,7 @@ fn routes4(write: &mut dyn FnMut(RouteRow)) {
         index: None,
         metric: None,
         source: None,
+        mtu: 0,
         expires: None,
         preference: None,
         on_link: false,
@@ -525,14 +558,17 @@ fn routes4(write: &mut dyn FnMut(RouteRow)) {
             address.network().is_some_and(|(link, dst, mask)| (Some(link), dst, mask) == (route.link, route.dst, route.mask))
         };
         let source = addresses.iter().find(connects).filter(|_| route.protocol == interface::BY_KERNEL);
+        let source = Some(route.source).filter(|source| *source != [0; 4]).or(source.map(|address| address.ip));
         write(RouteRow {
             kind: if route.link.is_some() { RTN_UNICAST } else { RTN_UNREACHABLE },
+            table: route.table,
+            mtu: route.mtu,
             protocol: route.protocol,
             scope: if gateway.is_none() && route.link.is_some() { SCOPE_LINK } else { SCOPE_GLOBAL },
             gateway,
             index: route.link.map(Link::index),
             metric: Some(route.metric).filter(|metric| *metric != 0),
-            source: source.map(|address| address.ip.into()),
+            source: source.map(Ip::from),
             on_link: route.on_link,
             ..row(route.dst, len)
         });
@@ -540,8 +576,11 @@ fn routes4(write: &mut dyn FnMut(RouteRow)) {
     for address in addresses.iter().filter(|address| there(Some(address.link))) {
         let (index, source) = (Some(address.link.index()), Some(address.ip.into()));
         let own = RouteRow { table: TABLE_LOCAL, kind: RTN_LOCAL, scope: SCOPE_HOST, index, source, ..row(address.ip, 32) };
-        if address.link == Link::Loopback && address.ip[0] == 127 {
-            write(RouteRow { to: [127, 0, 0, 0].into(), len: 8, ..own });
+        // `lo` has each address of its networks, and of 127.0.0.0/8 whatever it is set to.
+        let mask = if address.ip[0] == 127 { [255, 0, 0, 0] } else { address.mask };
+        if address.link == Link::Loopback && mask != [255; 4] {
+            let (ip, mask) = (u32::from_be_bytes(address.ip), u32::from_be_bytes(mask));
+            write(RouteRow { to: (ip & mask).to_be_bytes().into(), len: mask.count_ones() as u8, ..own });
         }
         write(own);
         let broadcast = Ip::from(address.broadcast);
@@ -570,7 +609,8 @@ fn row6(listed: &inet6::ListedRoute, now: u64) -> RouteRow {
         gateway: if let Hop::Via(via) = route.to { Some(via.into()) } else { None },
         index: Some(listed.link.index()),
         metric: Some(route.metric),
-        source: None,
+        source: route.source.map(Ip::from),
+        mtu: route.mtu.into(),
         expires: ends.map(|until| left(until, now)),
         preference: Some(listed.preference),
         on_link: route.on_link,
@@ -585,6 +625,7 @@ fn look_up(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
         return Err(Refusal { errno: EINVAL, why: "One destination is looked up, not a prefix" });
     }
     let by = ask.index.filter(|index| *index != 0).map(link).transpose()?;
+    let wish = Wish { mark: ask.mark, ..by.into() };
     let ours = |ip: &Ip| match ip.as_v4() {
         Some(ip) => super::config().is_local(ip),
         None => inet6::here(ask.source.map(|source| source.as_v6()).as_ref(), &ip.as_v6(), by).is_some(),
@@ -592,10 +633,12 @@ fn look_up(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
     if ask.source.is_some_and(|source| !ours(&source)) {
         return Err(Refusal { errno: EINVAL, why: "The source is no address of this host's" });
     }
+    let (mut table, mut mtu) = (TABLE_MAIN, 0);
     let (kind, link, hop, source) = match ask.to.as_v4() {
         Some(to) => {
             let from = ask.source.map_or([0; 4], |source| source.v4_part());
-            let way = super::config().way(from, to, by).ok_or(ENETUNREACH)?;
+            let way = super::config().way(from, to, wish).ok_or(ENETUNREACH)?;
+            (table, mtu) = (way.table, way.mtu);
             let (kind, hop) = match way.toward {
                 Toward::Here => (RTN_LOCAL, to),
                 Toward::All => (RTN_BROADCAST, to),
@@ -613,6 +656,7 @@ fn look_up(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
                 (RTN_MULTICAST, link, ask.to, source.into())
             } else {
                 let (link, hop) = inet6::next_hop(&to, Some(link)).ok_or(ENETUNREACH)?;
+                mtu = inet6::route_mtu(link, &to);
                 (RTN_UNICAST, link, hop.into(), source.into())
             }
         }
@@ -624,13 +668,14 @@ fn look_up(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
         to: ask.to,
         len: ask.len,
         kind,
-        table: if matches!(kind, RTN_LOCAL | RTN_BROADCAST) { TABLE_LOCAL } else { TABLE_MAIN },
+        table: if matches!(kind, RTN_LOCAL | RTN_BROADCAST) { TABLE_LOCAL } else { table },
         protocol: 0,
         scope: SCOPE_GLOBAL,
         gateway: Some(hop).filter(|hop| *hop != ask.to),
         index: Some(link.index()),
         metric: None,
         source: Some(ask.source.unwrap_or(source)),
+        mtu: mtu.into(),
         expires: None,
         preference: None,
         on_link: false,
@@ -653,20 +698,32 @@ fn route4(ask: &RouteRequest, to: [u8; 4]) -> Result<interface::RouteRequest, Re
         link: ask.index.map(link).transpose()?,
         protocol: ask.protocol,
         on_link: ask.on_link,
+        table: ask.table,
+        source: ask.source.map_or([0; 4], |source| source.v4_part()),
+        mtu: ask.mtu,
     })
 }
 
-/// Only the main table's routes are set by hand.
-fn main_table(ask: &RouteRequest) -> Result<(), Refusal> {
-    if matches!(ask.table, 0 | TABLE_MAIN) { Ok(()) } else { Err(unsupported("Only the main routing table can be changed here")) }
+/// IPv6 has the main table alone, and the routes to this host come with its addresses.
+fn settable(ask: &RouteRequest) -> Result<(), Refusal> {
+    match ask.table {
+        0 | TABLE_MAIN => Ok(()),
+        TABLE_LOCAL => Err(unsupported("The routes of the local table come with the addresses here")),
+        _ if ask.to.is_v4() => Ok(()),
+        _ => Err(unsupported("IPv6 has the main routing table alone here")),
+    }
 }
+
+/// The refusal of a route from an address of another host's.
+const NOT_OURS: Refusal = Refusal { errno: EINVAL, why: "The source is no address of this host's" };
 
 fn new_route(request: &Request) -> Result<(), Refusal> {
     let ask = RouteRequest::read(request)?;
-    main_table(&ask)?;
+    settable(&ask)?;
     let mode = mode(request.flags);
     let explain = |errno: i32| match errno {
         EHOSTUNREACH => Refusal { errno, why: "The gateway is no neighbor" },
+        EADDRNOTAVAIL => NOT_OURS,
         errno => already(errno, "There is a route to the destination with this metric"),
     };
     if let Some(to) = ask.to.as_v4() {
@@ -680,7 +737,13 @@ fn new_route(request: &Request) -> Result<(), Refusal> {
             _ => return Err(ENOENT.into()),
         };
         let request = route4(&ask, to)?;
-        return with_table(|table| table.set_route(&request, present)).map_err(explain);
+        let result = with_table(|table| table.set_route(&request, present)).map_err(explain);
+        settle();
+        return result;
+    }
+    let source = ask.source.as_ref().and_then(six);
+    if source.as_ref().is_some_and(|source| !inet6::is_own(source)) {
+        return Err(NOT_OURS);
     }
     if ask.on_link && ask.index.is_none() {
         return Err(Refusal { errno: ENODEV, why: "A gateway without a route to it needs a device" });
@@ -708,16 +771,24 @@ fn new_route(request: &Request) -> Result<(), Refusal> {
         protocol: if ask.protocol == 0 { interface::BY_HAND } else { ask.protocol },
         until: ask.expires.map_or(own6::FOREVER, |seconds| inet6::now_ms() + lasts(seconds)),
         on_link: ask.on_link,
+        source,
+        mtu: ask.mtu.map_or(0, |mtu| u16::try_from(mtu).unwrap_or(u16::MAX)),
     };
-    inet6::set_route(link, route, mode).map_err(explain)
+    inet6::set_route(link, route, mode).map_err(explain)?;
+    if route.mtu != 0 {
+        tcp::limit_to_ways();
+    }
+    Ok(())
 }
 
 fn delete_route(request: &Request) -> Result<(), Refusal> {
     let ask = RouteRequest::read(request)?;
-    main_table(&ask)?;
+    settable(&ask)?;
     if let Some(to) = ask.to.as_v4() {
         let request = route4(&ask, to)?;
-        return Ok(with_table(|table| table.delete_route(&request))?);
+        with_table(|table| table.delete_route(&request))?;
+        settle();
+        return Ok(());
     }
     let to = match (ask.refuses, ask.gateway.as_ref().and_then(six)) {
         (Some(true), _) => Some(Hop::Refused),
@@ -731,8 +802,88 @@ fn delete_route(request: &Request) -> Result<(), Refusal> {
         to,
         metric: ask.metric.filter(|metric| *metric != 0),
         protocol: Some(ask.protocol).filter(|protocol| *protocol != 0),
+        source: ask.source.as_ref().and_then(six),
+        mtu: ask.mtu.map(|mtu| u16::try_from(mtu).unwrap_or(u16::MAX)),
     };
     Ok(inet6::remove_route(link, &which)?)
+}
+
+// ---------------------------------------------------------------------------
+// Rules
+
+fn rules(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
+    let family = family(request);
+    if !matches!(family, 0 | AF_INET | AF_INET6) {
+        return Err(EAFNOSUPPORT.into());
+    }
+    list_rules(&mut |row| {
+        if family == 0 || row.v6 == (family == AF_INET6) {
+            row.write(answer, request);
+        }
+    });
+    Ok(())
+}
+
+/// The rules, with the first ones, which nobody changes: IPv6 has only such.
+fn list_rules(each: &mut dyn FnMut(RuleRow)) {
+    let (list, names) = with_table(|table| (table.rule_list(), *table.names()));
+    let own = Rule { table: Some(TABLE_LOCAL), protocol: interface::BY_KERNEL, ..Rule::ALL };
+    let main = Rule { table: Some(TABLE_MAIN), priority: 32766, ..own };
+    let there = |name: Option<interface::Name>| name.is_none_or(|name| names.exactly(&name).is_ok());
+    let row = |v6: bool, rule: Rule| RuleRow { v6, rule, comes: there(rule.came), leaves: there(rule.leaves) };
+    each(row(false, own));
+    list.as_slice().iter().for_each(|rule| each(row(false, *rule)));
+    each(row(true, own));
+    each(row(true, main));
+}
+
+fn new_rule(request: &Request) -> Result<(), Refusal> {
+    let ask = rule(request)?;
+    let new = Rule {
+        priority: 0,
+        not: ask.not,
+        from: ask.from.unwrap_or(Rule::ALL.from),
+        to: ask.to.unwrap_or(Rule::ALL.to),
+        came: ask.came,
+        leaves: ask.leaves,
+        mark: ask.mark.unwrap_or(0),
+        mask: ask.mask.unwrap_or(0),
+        table: ask.table.ok_or(Refusal { errno: EINVAL, why: "A rule has to name a table" })?,
+        suppress: ask.suppress,
+        protocol: ask.protocol,
+    };
+    let once = mode(request.flags).exclusive;
+    with_table(|table| table.add_rule(&new, ask.priority, once)).map_err(|errno| already(errno, "The rule is there already"))?;
+    settle();
+    Ok(())
+}
+
+fn delete_rule(request: &Request) -> Result<(), Refusal> {
+    let which = rule(request)?;
+    with_table(|table| table.delete_rule(&which)).map_err(|errno| match errno {
+        EOPNOTSUPP => unsupported("The rule for this host's own addresses stays here"),
+        errno => errno.into(),
+    })?;
+    settle();
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Counters
+
+fn statistics(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
+    let (index, mask) = super::netlink::statistics(request)?;
+    let one = match index {
+        _ if request.dumps() => None,
+        0 => return Err(Refusal { errno: EINVAL, why: "The request names no link" }),
+        index => Some(link(index)?),
+    };
+    list_links(true, &mut |row| {
+        if one.is_none_or(|one| one.index() == row.index) {
+            row.write_statistics(answer, request, mask);
+        }
+    });
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -740,12 +891,22 @@ fn delete_route(request: &Request) -> Result<(), Refusal> {
 
 fn neighbors(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
     if request.dumps() {
-        if !wants_proxies(request) {
-            list_neighbors(family(request), &mut |row| row.write(answer, request))?;
+        let (family, write) = (family(request), &mut |row: NeighborRow| row.write(answer, request));
+        if wants_proxies(request) {
+            let wanted = |proxy: &Proxy| family == 0 || proxy.ip.is_v4() == (family == AF_INET);
+            proxies::list().into_iter().flatten().filter(wanted).map(NeighborRow::from).for_each(write);
+        } else {
+            list_neighbors(family, write)?;
         }
         return Ok(());
     }
     let ask = NeighborRequest::read(request)?;
+    if ask.proxy {
+        let asked = proxy(&ask)?;
+        let found = proxies::list().into_iter().flatten().find(|proxy| *proxy == asked).ok_or(ENOENT)?;
+        NeighborRow::from(found).write(answer, request);
+        return Ok(());
+    }
     let link = link(ask.index)?;
     let found = match ask.ip.as_v4() {
         Some(ip) => arp::entry(link, &ip).map(NeighborRow::from),
@@ -758,14 +919,30 @@ fn neighbors(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
 impl From<arp::Entry> for NeighborRow {
     fn from(entry: arp::Entry) -> Self {
         let state = ndisc::nud(entry.state);
-        Self { index: entry.link.index(), ip: entry.ip.into(), mac: entry.mac, state, router: false }
+        Self { index: entry.link.index(), ip: entry.ip.into(), mac: entry.mac, state, router: false, proxy: false }
     }
+}
+
+impl From<Proxy> for NeighborRow {
+    fn from(Proxy { ip, link }: Proxy) -> Self {
+        Self { index: link.map_or(0, Link::index), ip, mac: None, state: 0, router: false, proxy: true }
+    }
+}
+
+/// The one that `ask` is about, on each link without one. What asks for an IPv6 address is a
+/// group's message, and a link has its own groups.
+fn proxy(ask: &NeighborRequest) -> Result<Proxy, Refusal> {
+    let link = if ask.index == 0 { None } else { Some(outward(ask.index)?) };
+    if link.is_none() && !ask.ip.is_v4() {
+        return Err(Refusal { errno: EINVAL, why: "A proxy for an IPv6 address needs a device" });
+    }
+    Ok(Proxy { ip: ask.ip, link })
 }
 
 /// `entry`, a neighbor of `link`'s.
 fn listed6(link: Link, entry: ndisc::Listed) -> NeighborRow {
     let ndisc::Listed { addr, mac, state, router } = entry;
-    NeighborRow { index: link.index(), ip: addr.into(), mac, state, router }
+    NeighborRow { index: link.index(), ip: addr.into(), mac, state, router, proxy: false }
 }
 
 /// The neighbors of `family`, 0 for each.
@@ -781,9 +958,20 @@ fn list_neighbors(family: u8, each: &mut dyn FnMut(NeighborRow)) -> Result<(), i
 
 fn new_neighbor(request: &Request) -> Result<(), Refusal> {
     let ask = NeighborRequest::read(request)?;
+    let points = |link: Link| super::config().points(link);
+    const POINTS: &str = "The device has one other end, and no neighbors";
+    if ask.proxy {
+        let proxy = proxy(&ask)?;
+        let host = ask.ip.as_v4().map_or_else(|| router6::is_host(&ask.ip.as_v6()), |ip| (1..224).contains(&ip[0]));
+        return match proxy.link {
+            _ if !host => Err(Refusal { errno: EINVAL, why: "The address is no other host's" }),
+            Some(link) if points(link) => Err(unsupported(POINTS)),
+            _ => Ok(proxies::add(proxy)?),
+        };
+    }
     let link = outward(ask.index)?;
-    if super::config().points(link) {
-        return Err(unsupported("The device has one other end, and no neighbors"));
+    if points(link) {
+        return Err(unsupported(POINTS));
     }
     let mac = ask.mac.ok_or(Refusal { errno: EINVAL, why: "A neighbor needs a hardware address" })?;
     let mode = mode(request.flags);
@@ -806,6 +994,9 @@ fn new_neighbor(request: &Request) -> Result<(), Refusal> {
 
 fn delete_neighbor(request: &Request) -> Result<(), Refusal> {
     let ask = NeighborRequest::read(request)?;
+    if ask.proxy {
+        return Ok(proxies::remove(&proxy(&ask)?)?);
+    }
     let link = outward(ask.index)?;
     match ask.ip.as_v4() {
         Some(ip) if arp::remove(link, &ip) => Ok(()),

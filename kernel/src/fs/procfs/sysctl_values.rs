@@ -114,7 +114,11 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         | Sys::RedirectsAll
         | Sys::RedirectsDefault
         | Sys::RedirectsEthernet
-        | Sys::RedirectsLoopback => {
+        | Sys::RedirectsLoopback
+        | Sys::ProxyNdpAll
+        | Sys::ProxyNdpDefault
+        | Sys::ProxyNdpEthernet
+        | Sys::ProxyNdpLoopback => {
             let (setting, place) = node.forwards().ok_or(crate::syscall::errno::EIO)?;
             line!(crate::net::forward::get(setting, place))
         }

@@ -399,7 +399,7 @@ fn the_return_of_loopback_leaves_room_for_a_lease() {
 #[test]
 fn addresses_are_added_beside_the_lease() {
     let table = &mut leased();
-    let ask = |ip, mask: [u8; 4]| AddressRequest { link: Link::Ethernet(0), ip, mask: Some(mask), peer: None, broadcast: None, label: None };
+    let ask = |ip, mask: [u8; 4]| AddressRequest::new(Link::Ethernet(0), ip, Some(mask));
     let slash24 = [255, 255, 255, 0];
     let first = ask([192, 0, 2, 7], slash24);
     table.add_address(&first).unwrap();
@@ -559,7 +559,7 @@ fn proc_rows_match_the_observed_bytes() {
     );
 
     let mut arp = String::new();
-    config_rows::arp_row(&mut arp, [198, 51, 100, 1], MAC, 6, "eth0").unwrap();
+    config_rows::arp_row(&mut arp, [198, 51, 100, 1], MAC, 6, Some("eth0")).unwrap();
     assert_eq!(
         arp,
         "198.51.100.1     0x1         0x6         02:00:00:00:00:01     *        eth0\n"
@@ -588,7 +588,7 @@ fn flow(table: &Table, dst: [u8; 4]) -> Option<(Link, [u8; 4], [u8; 4])> {
 /// The same of a packet from `src`, by `by`.
 fn leads(table: &Table, src: [u8; 4], dst: [u8; 4], by: impl Into<Wish>) -> Option<(Link, [u8; 4], [u8; 4])> {
     match config(table).way(src, dst, by)? {
-        Way { link, source, toward: Toward::Next(next) } => Some((link, next, source)),
+        Way { link, source, toward: Toward::Next(next), .. } => Some((link, next, source)),
         Way { link, source, .. } => Some((link, dst, source)),
     }
 }
@@ -647,7 +647,7 @@ fn a_wish_is_met_by_its_own_port_or_not_at_all() {
         (third, Lease { ip: [192, 0, 2, 9], gateway: [192, 0, 2, 1], ..LEASE }),
     ];
     let any = [0; 4];
-    let only_near = |by| Wish { by, near: true, foreign: false };
+    let only_near = |by| Wish { by, near: true, ..Wish::default() };
     for ports in 1..=3 {
         let mut table = Table::new();
         table.set_ports(ports);
@@ -697,7 +697,7 @@ fn only_a_port_stands_in_for_one_without_a_link() {
     table.set_lease(FIRST, LEASE, false).unwrap();
     let asker = Asker { file: 1, root: true, user: 0, in_group: &|_| false };
     let (tunnel, _) = table.attach(&name("tn"), IFF_TUN | IFF_NO_PI, MAC, &asker).unwrap();
-    let address = AddressRequest { link: tunnel, ip: [10, 9, 0, 1], mask: Some([255, 255, 255, 0]), peer: None, broadcast: None, label: None };
+    let address = AddressRequest::new(tunnel, [10, 9, 0, 1], Some([255, 255, 255, 0]));
     table.add_address(&address).unwrap();
     set_flags(&mut table, "tn", IFF_UP).unwrap();
     table.add_route(&RouteRequest { link: Some(tunnel), metric: Some(500), ..route([0; 4], [0; 4]) }).unwrap();

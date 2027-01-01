@@ -165,6 +165,9 @@ pub const ECONNREFUSED: i32 = 111;
 /// Operation now in progress (used for non-blocking connect)
 pub const EINPROGRESS: i32 = 115;
 
+/// What names a thing is of an earlier one.
+pub const ESTALE: i32 = 116;
+
 /// The descriptor is not in a state for the request (a tunnel's without a device).
 pub const EBADFD: i32 = 77;
 

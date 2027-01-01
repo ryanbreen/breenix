@@ -60,8 +60,11 @@ pub fn joins() -> bool {
     false
 }
 
+/// Whether this host says that it sends packets on.
+pub static FORWARDS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 pub fn forwards(_v6: bool) -> bool {
-    false
+    FORWARDS.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn set_forwards(_v6: bool, _on: bool) {}

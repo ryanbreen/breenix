@@ -45,6 +45,7 @@ use super::filter::{self, Filter};
 use super::object::{OptBuf, ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::opts::{int_value, SOL_SOCKET, SO_DETACH_FILTER, SO_LOCK_FILTER};
 use super::wait::wait_until;
+use crate::net::diag::{self, PacketRow};
 use crate::net::ethernet::{ETHERTYPE_IPV4, ETHERTYPE_IPV6};
 use crate::net::interface::{Kind, Link, Tunnel, MAX_PORTS};
 use crate::net::link_layer::{
@@ -231,6 +232,16 @@ fn with_registry<R>(f: impl FnOnce(&mut Vec<Weak<Socket>>) -> R) -> R {
     result
 }
 
+/// The open sockets, or ENOMEM without memory for the list.
+pub fn sockets() -> Result<Vec<Weak<Socket>>, i32> {
+    with_registry(|entries| {
+        let mut list = Vec::new();
+        list.try_reserve_exact(entries.len()).map_err(|_| ENOMEM)?;
+        list.extend(entries.iter().cloned());
+        Ok(list)
+    })
+}
+
 /// Whether any packet socket is open, so that a frame is worth tapping.
 pub fn any_open() -> bool {
     ENTRIES.load(Ordering::Acquire) != 0
@@ -366,6 +377,32 @@ fn offer(frame: &Frame, ifindex: i32, sender: Option<*const Socket>) {
 impl PacketSock {
     fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
         f(&mut self.state.lock())
+    }
+
+    /// What /proc/net/packet and sock_diag(7) tell of it.
+    pub(crate) fn row(&self, sk: &Socket) -> Result<PacketRow, i32> {
+        let mut memberships: Vec<diag::Membership> = Vec::new();
+        memberships.try_reserve_exact(Membership::MAX).map_err(|_| ENOMEM)?;
+        self.with_state(|s| {
+            for &Membership { ifindex, kind, len, addr: address } in &s.memberships {
+                let index = ifindex as u32;
+                match memberships.iter_mut().find(|m| (m.index, m.kind, m.len, m.address) == (index, kind, len, address)) {
+                    Some(same) => same.count += 1,
+                    None => memberships.push(diag::Membership { index, count: 1, kind, len, address }),
+                }
+            }
+            Ok(PacketRow {
+                kind: sk.kind as u8,
+                protocol: s.protocol,
+                ino: sk.common.ino(),
+                index: s.ifindex as u32,
+                running: s.protocol != 0,
+                rx: s.bytes,
+                memberships,
+                filter: s.filter.as_ref().map(Filter::program).transpose()?,
+                ..PacketRow::default()
+            })
+        })
     }
 
     /// The state for a deferred release, leaving this one empty.
