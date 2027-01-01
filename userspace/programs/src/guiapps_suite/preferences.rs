@@ -144,7 +144,8 @@ fn database() -> Result<ac::Database, String> {
 }
 
 fn hash_of(login: &str) -> Result<String, String> {
-    let db = database()?;
+    // libbreenix's reader knows no yescrypt.
+    let db = bu_accounts::Database::read(Path::new("/"))?;
     let shadow = db.shadow(login).ok_or_else(|| format!("{login} has no shadow line"))?;
     String::from_utf8(shadow.fields[1].to_vec()).map_err(|e| e.to_string())
 }

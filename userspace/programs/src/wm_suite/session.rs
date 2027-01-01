@@ -949,7 +949,7 @@ pub fn admin_lock_kept() -> CaseResult {
     set_password(BOX, "box account password")?;
     command(&[b"/usr/bin/passwd\0", b"passwd\0", b"-l\0", b"uf\0"], b"")?;
     let locked = shadow_field(BOX)?;
-    check(locked.starts_with(b"!$6$"), &format!("passwd -l left {:?}", String::from_utf8_lossy(&locked)))?;
+    check(locked.starts_with(b"!$y$"), &format!("passwd -l left {:?}", String::from_utf8_lossy(&locked)))?;
     let mut greeter = Greeter::start()?;
     let tree = greeter.wait("the login screen", 2000, |t| root(t)["screen"].is_string())?;
     check(root(&tree)["screen"] == "login", &format!("a locked box account brought {}", root(&tree)))?;
