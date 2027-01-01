@@ -390,7 +390,11 @@ fn info(fd: HeldFd, pids: &PidNs) -> Result<Vec<u8>, u64> {
         DevfsDirectory | DevptsDirectory => fd.namespace_node.map_or((cookie, 0, 0), |n| (cookie, n.mount, n.ino)),
         _ => match NamespaceFile::of(&fd.kind) {
             Some(namespace) => (0, 0, namespace.inode()),
-            None => fd.namespace_node.map_or((0, 0, 0), |n| (0, n.mount, n.ino)),
+            // A node has the mount that its file system began with, and a bind is another.
+            None => {
+                let mount = fd.mount().map(|held| held.id());
+                fd.namespace_node.map_or((0, 0, 0), |n| (0, mount.unwrap_or(n.mount), n.ino))
+            }
         },
     };
     rendered(format_args!("pos:\t{pos}\nflags:\t0{flags:o}\nmnt_id:\t{mount}\nino:\t{ino}\n{}", OwnLines(own, pids)))
