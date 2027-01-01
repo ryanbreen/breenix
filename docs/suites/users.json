@@ -529,6 +529,14 @@
           "title": "A new mount namespace starts as a copy; a mount or an unmount on one side is not seen on the other, nor in the other's /proc/<pid>/mounts and mountinfo, and /proc/<pid>/root leads into it"
         },
         {
+          "id": "mount-calls",
+          "title": "fsopen, fspick, fsconfig, and fsmount make and change a filesystem by descriptor, open_tree copies a tree of mounts, move_mount gives it a place, and mount_setattr changes all of a tree or nothing, with the answers of Linux"
+        },
+        {
+          "id": "mount-spread",
+          "title": "A mount or an unmount on a shared mount reaches its peers, their slaves, and the peers in other namespaces, and never a private mount or the master of a slave"
+        },
+        {
           "id": "ns-pivot-root",
           "title": "pivot_root puts a mount at / and the old root below it or, given `. .`, on top of it, for the one namespace; the old root can be detached, and the restrictions of the page are EINVAL, EBUSY, ENOTDIR, and ENOENT"
         },

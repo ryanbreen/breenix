@@ -448,8 +448,8 @@ fn root_volume_unmount_releases_staging_custody() {
     // Defect: with the first mount gone the bind ended nothing, and the slot was never free.
     let beside = dir(paired, b"beside", 0o040755);
     let place = crate::mount_ops::Place {
-        path: b"/run/breenix/paired/beside".to_vec(), cover: (run_id, beside), parent: (run_id, paired),
-        custody: run.open(beside).unwrap(), claim: None, on: None,
+        path: b"/run/breenix/paired/beside".to_vec(), cover: Some((run_id, beside)), parent: Some((run_id, paired)),
+        custody: Some(run.open(beside).unwrap()), claim: None, on: None,
     };
     crate::mount_ops::bind(id, draft.open(staged_root).unwrap(), place, false).unwrap();
     let bound = mount::find_mount("/run/breenix/paired/beside").unwrap();

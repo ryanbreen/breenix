@@ -6,6 +6,15 @@ what Breenix adds on top of that interface. Each addition is additive: a
 program written for the Linux-shaped interface runs unchanged, and only code
 that reads the addition depends on it.
 
+## Breenix's own system calls: 500 to 503
+
+Linux has no calls of these numbers: 500 (CowStats), 501 (SimulateOom), 502 (TakeOverDisplay), and 503
+(GiveBackDisplay). They are for Breenix's own programs alone.
+
+**Changed January 1, 2027.** TakeOverDisplay and GiveBackDisplay had the numbers 431 and 432, which are fsconfig(2)
+and fsmount(2) on Linux and now here. A program that takes the display (the window manager, and the suites with a
+screen of their own) and the kernel are of one side of that change, or the program does not get the display.
+
 ## AArch64: TPIDRRO_EL0 holds the thread ID
 
 Added December 2, 2026 (ruling DEV-178(1), PR #3468).

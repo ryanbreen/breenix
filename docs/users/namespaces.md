@@ -150,8 +150,9 @@ the user one the caller needs CAP_SYS_ADMIN (EPERM), which a user namespace that
 unsupported kind is EINVAL before that. A refusal changes nothing.
 
 - **Mount.** The new namespace starts with a copy of each mount, with an ID and flags of its own, that shows the same
-  filesystem. The caller's root and working directories move to the copies. Each mount is private, so no mount or
-  unmount on one side is seen on the other. `CLONE_NEWNS` implies `CLONE_FS` in unshare, and with `CLONE_FS` it is
+  filesystem. The caller's root and working directories move to the copies. A mount that is private, as each is that
+  nobody has changed, has nothing to do with its copy: no mount or unmount on one side is seen on the other. That of a
+  shared one is its peer. In a mount namespace of another user namespace it is a slave. `CLONE_NEWNS` implies `CLONE_FS` in unshare, and with `CLONE_FS` it is
   EINVAL in clone.
 - **UTS.** The host and domain names start as a copy.
 - **IPC.** The System V queues, sets, and segments and the POSIX queue names start empty. `CLONE_NEWIPC` implies
@@ -162,10 +163,27 @@ unsupported kind is EINVAL before that. A refusal changes nothing.
   `CLONE_VM`, `CLONE_SIGHAND`, and `CLONE_THREAD`, which change nothing there.
 
 mount(2) takes `MS_SHARED`, `MS_PRIVATE`, `MS_SLAVE`, and `MS_UNBINDABLE`, with or without `MS_REC`, on any mount, and
-`/proc/<pid>/mountinfo` shows the type. An unbindable mount is EINVAL to bind and is left out of a recursive bind. What
-is mounted on a shared mount is shared, a mount on a shared one cannot be moved, and pivot_root(2) refuses a shared parent.
-**Mounts do not spread.** On Linux a bind or a namespace's copy of a shared mount is its peer, and what is mounted on one
-appears on the other. Here each gets a peer group of its own, and its own `shared:` number, so nothing appears elsewhere.
+`/proc/<pid>/mountinfo` shows the type: `shared:N` and `master:N` with the number of the peer group, and `unbindable`. An
+unbindable mount is EINVAL to bind and is left out of a recursive bind. What is mounted on a shared mount is shared, a
+mount on a shared one cannot be moved, and pivot_root(2) refuses a shared parent.
+
+**Mounts spread as mount_namespaces(7) says.** What is mounted on a shared mount, moved there, or unmounted from it
+appears on its peers and their slaves, and goes there, in each namespace. A bind shows a part of the filesystem, and gets
+only what is mounted in that part. Every mount here is private until somebody makes it shared, and the system's own
+programs share none. With 16,384 mounts in all namespaces together, one more is ENOSPC.
+
+**Mounts by descriptor.** fsopen(2), fspick(2), fsconfig(2), and fsmount(2) make and change a filesystem, open_tree(2)
+copies a mount or a tree of them, move_mount(2) gives one its place, and mount_setattr(2) changes the flags and the type of
+one mount or, all or nothing, of a whole tree. A mount without a place goes with its last descriptor and the files that
+are open on it. What they do not have, each EINVAL: ID-mapped mounts, `MOUNT_ATTR_NOSYMFOLLOW`, `MOUNT_ATTR_STRICTATIME`,
+`MOVE_MOUNT_SET_GROUP`, and `MOVE_MOUNT_BENEATH`. Three more differ from Linux:
+
+- The descriptor of fsopen and of fspick has no messages to read (ENODATA).
+- After FSCONFIG_CMD_RECONFIGURE the filesystem is still read-only or not as it was told, for the next one. Linux forgets it.
+- Once the mount that fspick was given is unmounted, FSCONFIG_CMD_RECONFIGURE is EINVAL.
+
+`MS_NOATIME` and `MS_NODIRATIME`, and the attributes of the same names, are flags of one mount, on every filesystem.
+A remount that says nothing of access times leaves them as they are.
 
 ## Mounts of another namespace
 

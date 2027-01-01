@@ -13,7 +13,7 @@ pub mod path;
 pub mod table;
 
 use crate::fs::attrs::MountFlags;
-use crate::fs::vfs::{disk_mount, mount_ops, mount_request, mount_table::copy_bytes};
+use crate::fs::vfs::{mount_ops, mount_request, mount_table::copy_bytes, new_mount};
 use crate::ipc::object::{Deliver, IpcFile};
 use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
 use crate::process::privilege::{require, Operation};
@@ -459,29 +459,19 @@ fn mount(source: u64, target: u64, fstype: u64, flags: u64, data: u64) -> Result
     }
     let fstype = userptr::copy_path_bytes_from_user(fstype)?;
     let flags = request.flags;
-    // What a user namespace's own capability mounts, and what takes the first one's: a
-    // filesystem that reads a disk, or a daemon's (user_namespaces(7), "Restrictions").
-    match &fstype[..] {
-        b"tmpfs" if disk == 0 => return mount_ops::tmpfs(source, target, flags, data, &cred),
-        b"proc" if disk == 0 => return mount_ops::procfs(source, target, flags, data, &cred),
-        b"tmpfs" | b"proc" => return Err(EINVAL as u64),
-        b"breenfs" | b"ufs" => require(Operation::Administer)?,
-        kind if disk_mount::kind(kind).is_some() => require(Operation::Administer)?,
-        _ => {}
+    if let Some(kind) = new_mount::kind(&fstype) {
+        let text = |at: u64| if at == 0 { Ok(None) } else { userptr::copy_path_bytes_from_user(at).map(Some) };
+        let (data, source) = (text(data)?, text(source)?);
+        let onto = mount_ops::At::of(target)?;
+        return new_mount::mount(kind, source, &mount_ops::Onto::At(&onto), flags, &words, data, &cred).map(|_| ());
     }
-    if let Some(kind) = disk_mount::kind(&fstype) {
-        return disk_mount::mount(kind, source, target, flags, &words, data, &cred);
+    // mount(2): "filesystemtype not configured in the kernel".
+    if &fstype[..] != b"ufs" {
+        return Err(if disk != 0 { EINVAL } else { ENODEV } as u64);
     }
-    if &fstype[..] == b"breenfs" {
-        return crate::fs::breenfs::mount::mount(source, target, flags, &words, data, &cred);
-    }
+    require(Operation::Administer)?;
     if disk != 0 {
         return Err(EINVAL as u64);
-    }
-    match &fstype[..] {
-        b"ufs" => {}
-        // mount(2): "filesystemtype not configured in the kernel".
-        _ => return Err(ENODEV as u64),
     }
     // Validate the flags before touching the filesystem-specific pointer. A
     // mount can be read-only, and has no other option.

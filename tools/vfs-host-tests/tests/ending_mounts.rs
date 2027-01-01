@@ -205,15 +205,15 @@ fn nothing_is_put_on_a_mount_that_is_ending() {
     let other = tree.tmpfs(b"b", RW, b"");
     let (_, node) = root_of(other);
     let on = registry::root_inode(id).map(|ino| (id, ino)).unwrap();
-    let place = move || Place { path: b"/a".to_vec(), cover: on, parent: on, custody: Arc::new(()), claim: None, on: None };
+    let place = move || Place { path: b"/a".to_vec(), cover: Some(on), parent: Some(on), custody: Some(Arc::new(())), claim: None, on: None };
     *gate.0.lock().unwrap() = 1;
     let ending = std::thread::spawn(move || unmount(id, 0));
     until_it_ends(&gate, id);
     let (tell, said) = channel();
     let putting = std::thread::spawn(move || {
         tell.send(mount_ops::move_mount(other, place())).unwrap();
-        tell.send(mount_ops::bind(other, node, place(), false)).unwrap();
-        tell.send(mount_ops::new_tmpfs(place(), b"t".to_vec(), RW, b"", &Credentials::kernel())).unwrap();
+        tell.send(mount_ops::bind(other, node, place(), false).map(drop)).unwrap();
+        tell.send(mount_ops::new_tmpfs(place(), b"t".to_vec(), RW, b"", &Credentials::kernel()).map(drop)).unwrap();
     });
     let answers = [(); 3].map(|()| said.recv_timeout(LONG));
     go(&gate, 0);
@@ -330,7 +330,7 @@ fn a_mount_that_has_gone_does_not_use_its_filesystem() {
         std::thread::spawn(move || tell.send(unmount(id, 0)));
         assert_eq!(said.lock().unwrap().recv_timeout(LONG), Ok(Ok(())));
     };
-    let place = Place { custody: Arc::new(Then(Box::new(last))), ..tree.at_root(b"b") };
+    let place = Place { custody: Some(Arc::new(Then(Box::new(last)))), ..tree.at_root(b"b") };
     mount_ops::bind(id, node, place, false).unwrap();
     assert_eq!(unmount(at(b"/b"), 0), Ok(()));
     assert_eq!(on_disk(&disk).as_deref(), Some(&b"some bytes"[..]));

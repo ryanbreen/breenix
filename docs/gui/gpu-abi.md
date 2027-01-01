@@ -426,7 +426,7 @@ source's, and whose present fence and source pixels at that origin are checked s
 reinterprets nor destroys a previously drawn target.
 
 <!-- claim-lint:ok: Proposed G7 requirements implementing the ownership stack in gpu.md section 1.7. -->
-Syscalls 431 and 432 retain their argument-free interface. TAKE_DISPLAY of the current owner
+Syscalls 502 and 503 retain their argument-free interface. TAKE_DISPLAY of the current owner
 is idempotent; taking again as an owner already lower in the stack is a cycle and returns
 EBUSY. Direct take-over requires uid 0. A new owner pushes, up to four userspace owners; a
 fifth returns EBUSY without a change. GIVE_DISPLAY from anyone other than the current owner returns

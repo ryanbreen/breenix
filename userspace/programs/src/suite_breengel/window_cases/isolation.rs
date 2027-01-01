@@ -393,7 +393,7 @@ fn isolation_composite_denied() -> CaseResult {
         errno_is(submit,EPERM,"root claimant without display","gpu-display: COMPOSITE")
     }))?;
     // SAFETY: TAKE has no argument; current-owner TAKE is idempotent.
-    want_ok(unsafe { raw::syscall0(431) as i64 },"18","gpu-display: display owner fixture")?;
+    want_ok(unsafe { raw::syscall0(libbreenix::syscall::nr::TAKE_OVER_DISPLAY) as i64 },"18","gpu-display: display owner fixture")?;
     let mut snapshot=[0u64;12];
     want_errno(super::handoff::wire(29,&mut snapshot),EPERM,"17.4","gpu-window: display owner without claim snapshot")?;
     let _w = shown(16, 16, 12, b"composite-denied")?;

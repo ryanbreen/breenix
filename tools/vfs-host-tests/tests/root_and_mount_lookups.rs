@@ -427,7 +427,7 @@ fn a_mount_on_a_mount_is_what_a_pathname_finds_until_it_goes() {
     let root = tree.fs.root().unwrap();
     let caller = Caller::new();
     let on = |(id, ino): (usize, u64)| mount_ops::Place {
-        path: b"/a".to_vec(), cover: (id, ino), parent: (id, ino), custody: Arc::new(()), claim: None, on: None,
+        path: b"/a".to_vec(), cover: Some((id, ino)), parent: Some((id, ino)), custody: Some(Arc::new(())), claim: None, on: None,
     };
     let filled = |name: &[u8]| {
         let (id, ino) = opened(b"/a", &own()).unwrap();

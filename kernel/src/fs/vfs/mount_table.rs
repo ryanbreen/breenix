@@ -4,6 +4,10 @@ use crate::syscall::errno::{EAGAIN, EBUSY, EINVAL, ELOOP, ENOENT, ENOMEM, ENOSPC
 use alloc::{sync::{Arc, Weak}, vec::Vec};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
+#[path = "spread.rs"]
+mod spread;
+pub use spread::{Kind, Places, Propagation, Spot};
+
 pub type InodeKey = (usize, u64);
 
 /// A mount's live flags and its regular files open for writing. The table
@@ -139,8 +143,11 @@ impl MountState {
     }
 
     fn pack(flags: MountFlags) -> u8 {
-        flags.statvfs_bits() as u8
+        flags.statvfs_bits() as u8 | (flags.noatime as u8) << 4 | (flags.nodiratime as u8) << 5
     }
+
+    /// The access-time flags of `pack`.
+    const TIMES: u8 = 0x30;
 
     fn flags(&self) -> MountFlags {
         let bits = self.flags.load(Ordering::Acquire);
@@ -149,6 +156,8 @@ impl MountState {
             nosuid: bits & 2 != 0,
             nodev: bits & 4 != 0,
             noexec: bits & 8 != 0,
+            noatime: bits & 16 != 0,
+            nodiratime: bits & 32 != 0,
         }
     }
 }
@@ -215,23 +224,15 @@ impl Drop for MountHold {
 /// namespace, with a number of its own (`MountTable::copy_space`).
 pub const INITIAL: usize = 0;
 
-/// Whether mounts and unmounts on a mount would spread (mount_namespaces(7)). No mount has a
-/// peer here, a copy of a shared one either, so that nothing spreads yet: a shared mount
-/// is a peer group of its own.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Propagation {
-    #[default]
-    Private,
-    /// The number of its peer group.
-    Shared(u32),
-    /// Private, and no bind copies it.
-    Unbindable,
-}
 
 /// The file that a mount shows, and holds.
 pub trait OneFile: Send + Sync {
     /// Its pathname in its filesystem, as proc_pid_mountinfo(5) has it as the mount's root.
     fn path(&self) -> Result<Vec<u8>, Errno>;
+    /// The directory it is in, and its name there.
+    fn place(&self) -> Result<(u64, Vec<u8>), Errno> {
+        Err(Errno(ENOENT))
+    }
 }
 
 /// The table's hold on a mount.
@@ -277,6 +278,13 @@ pub struct Entry<B> {
     /// Such a mount below the root, which "may not be separated" from what it is on:
     /// it would show what it covers.
     pub tied: bool,
+    /// Its namespace is as privileged as those with the same number here. What spreads to
+    /// another is `kept` there, and `tied` below its first mount.
+    pub realm: usize,
+    /// The first mount of a tree that has no place (open_tree(2), fsmount(2)), and that is a
+    /// namespace of its own until move_mount(2) puts it in one. It is detached, so that it ends
+    /// with its last user, and the others of the tree with it (`MountTable::let_loose`).
+    pub loose: bool,
     pub propagation: Propagation,
     /// Namespace custody is released after removal, outside the table lock.
     pub custody: Option<Arc<dyn Send + Sync>>,
@@ -326,7 +334,9 @@ impl<B> Entry<B> {
             generation: Vec::new(),
             kept: None,
             tied: false,
-            propagation: Propagation::Private,
+            realm: INITIAL,
+            loose: false,
+            propagation: Propagation::default(),
             custody: None,
             state: Held::Named(Arc::try_new(state).map_err(|_| Errno(ENOMEM))?),
             filesystem: Arc::try_new(filesystem).map_err(|_| Errno(ENOMEM))?,
@@ -463,6 +473,8 @@ impl<B> Entry<B> {
             generation: copy_bytes(&self.generation)?,
             kept: self.kept,
             tied: self.tied,
+            realm: self.realm,
+            loose: false,
             propagation: self.propagation,
             custody: self.custody.clone(),
             state: Held::Named(Arc::try_new(state).map_err(|_| Errno(ENOMEM))?),
@@ -481,12 +493,19 @@ impl<B> Entry<B> {
     }
 }
 
-/// Where pivot_root(2) puts the old root.
+/// Where pivot_root(2) puts the old root, and move_mount(2) a mount.
 pub struct PutOld {
     pub path: Vec<u8>,
     pub cover: InodeKey,
     pub parent: InodeKey,
     pub custody: Option<Arc<dyn Send + Sync>>,
+}
+
+impl PutOld {
+    /// The name of the place in its directory.
+    pub fn name(&self) -> &[u8] {
+        self.path.rsplit(|byte| *byte == b'/').next().unwrap_or_default()
+    }
 }
 
 /// What a system call under way will do to a directory it has claimed.
@@ -569,11 +588,11 @@ impl<B> MountTable<B> {
             filesystem.unused = self.unused;
         }
         if let Some((on, _)) = entry.cover {
-            entry.space = match self.get(on) {
+            (entry.space, entry.realm) = match self.get(on) {
                 Some(covering) if !covering.takes_mounts() => return Err(Errno(ENOENT)),
-                Some(covering) => covering.space,
+                Some(covering) => (covering.space, covering.realm),
                 None if entry.space != INITIAL => return Err(Errno(ENOENT)),
-                None => INITIAL,
+                None => (INITIAL, INITIAL),
             };
         }
         if self.entries.iter().any(|m| m.id == entry.id)
@@ -583,16 +602,16 @@ impl<B> MountTable<B> {
         }
         self.entries.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
         self.next_id = self.next_id.max(entry.id.checked_add(1).ok_or(Errno(ENOSPC))?);
-        // On a shared mount a new one is shared too.
-        if self.on_shared(&entry) {
-            entry.propagation = Propagation::Shared(0);
-        }
-        entry.propagation = self.grouped(entry.propagation);
         let storage = entry.storage();
         if let Some(other) = self.entries.iter().find(|m| m.storage() == storage) {
             entry.filesystem = other.filesystem.clone();
         }
+        // On a shared mount a new one is shared too.
+        let shared = self.on_shared(&entry);
         self.entries.push(entry);
+        if shared {
+            self.share_mount(self.entries.len() - 1);
+        }
         Ok(())
     }
 
@@ -604,35 +623,7 @@ impl<B> MountTable<B> {
 
     /// Whether the mount that `entry` is on is shared.
     fn on_shared(&self, entry: &Entry<B>) -> bool {
-        let on = entry.parent.or(entry.cover).and_then(|(on, _)| self.get(on));
-        on.is_some_and(|on| matches!(on.propagation, Propagation::Shared(_)))
-    }
-
-    /// `propagation`, with a new peer group for a shared mount.
-    fn grouped(&mut self, propagation: Propagation) -> Propagation {
-        let Propagation::Shared(_) = propagation else { return propagation };
-        self.groups = self.groups.wrapping_add(1).max(1);
-        Propagation::Shared(self.groups)
-    }
-
-    /// Give mount `id`, and with `below` every mount under it, a propagation type
-    /// (mount(2), MS_REC). MS_SLAVE (`None`) makes a shared mount that has no peer
-    /// private, and leaves any other as it is.
-    pub fn set_propagation(&mut self, id: usize, below: bool, to: Option<Propagation>) -> Result<(), Errno> {
-        self.get(id).ok_or(Errno(ENOENT))?;
-        for at in 0..self.entries.len() {
-            let entry = &self.entries[at];
-            if entry.id != id && !(below && self.above(entry.id).any(|on| on == id)) {
-                continue;
-            }
-            let was = entry.propagation;
-            self.entries[at].propagation = match to {
-                Some(Propagation::Shared(_)) if matches!(was, Propagation::Shared(_)) => was,
-                None if was == Propagation::Unbindable => was,
-                to => self.grouped(to.unwrap_or_default()),
-            };
-        }
-        Ok(())
+        entry.parent.or(entry.cover).is_some_and(|(on, _)| self.is_shared_mount(on))
     }
 
     /// `insert` for one more mount of a filesystem that is mounted. EBUSY if its
@@ -642,7 +633,7 @@ impl<B> MountTable<B> {
         self.insert(entry)
     }
 
-    fn goes_on(&self, entry: &Entry<B>) -> Result<(), Errno> {
+    pub fn goes_on(&self, entry: &Entry<B>) -> Result<(), Errno> {
         let shows = |m: &Entry<B>| !m.is_ending() && m.storage() == entry.storage() && (m.staged || !entry.staged);
         if self.entries.iter().any(shows) { Ok(()) } else { Err(Errno(EBUSY)) }
     }
@@ -719,12 +710,14 @@ impl<B> MountTable<B> {
             let Some(backend) = share(entry) else { continue };
             ids.push((entry.id, next_id));
             let mut copy = entry.again(next_id, space, backend)?;
+            copy.propagation.unbindable = false;
             if less {
                 copy.kept = Some(entry.flags());
                 copy.tied |= !entry.is_space_root();
-                // A slave on Linux, and here without a master.
-                if copy.propagation != Propagation::Unbindable {
-                    copy.propagation = Propagation::Private;
+                copy.realm = space;
+                // What is done there does not come back.
+                if copy.propagation.peers != 0 {
+                    copy.propagation = Propagation { master: copy.propagation.peers, ..Propagation::default() };
                 }
             }
             copies.push(copy);
@@ -742,20 +735,21 @@ impl<B> MountTable<B> {
             true
         });
         self.next_id = next_id;
-        copies.iter_mut().for_each(|copy| copy.propagation = self.grouped(copy.propagation));
         self.entries.append(&mut copies);
         Ok((space, ids))
     }
 
     /// Add the bind `top` of a directory of mount `from`, and on it a copy of the
     /// mounts `chosen`, which are below that directory, each with its name from there,
-    /// and of every mount on those (mount(2), MS_REC). All of it or, with an error,
+    /// and of every mount on those (mount(2), MS_REC), and all that once more on each mount that
+    /// gets it (`spread`). All of it or, with an error,
     /// nothing: a mount that is tied is never missing. `share` is `copy_space`'s.
     pub fn insert_tree(
         &mut self,
         top: Entry<B>,
         from: usize,
         chosen: &[(usize, Vec<u8>)],
+        places: &Places,
         share: impl Fn(&Entry<B>) -> Option<B>,
     ) -> Result<(), Errno> {
         if top.bind.is_some() {
@@ -777,12 +771,10 @@ impl<B> MountTable<B> {
                 }
                 let named = chosen.iter().find(|(id, _)| *id == entry.id);
                 let (above, name) = match (named, ids.iter().find(|(id, _)| *id == on)) {
-                    (Some((_, name)), _) if on == from => (&top, name.as_slice()),
+                    (Some((_, name)), _) if on == from => (&top, copy_bytes(name)?),
                     (_, Some((_, Some(copy)))) => {
-                        let was = self.get(on).ok_or(Errno(ENOENT))?;
-                        let name = below(&entry.path, &was.path).filter(|name| *name != b"/");
                         let above = copies.iter().find(|m| m.id == *copy).ok_or(Errno(ENOENT))?;
-                        (above, name.unwrap_or_default())
+                        (above, self.name_on(entry)?)
                     }
                     // On one that the copy leaves out.
                     (_, Some((_, None))) => {
@@ -791,7 +783,7 @@ impl<B> MountTable<B> {
                     }
                     _ => continue,
                 };
-                let Some(backend) = share(entry).filter(|_| entry.propagation != Propagation::Unbindable) else {
+                let Some(backend) = share(entry).filter(|_| !entry.propagation.unbindable) else {
                     // The bind would show what it covers.
                     if entry.tied {
                         return Err(Errno(EINVAL));
@@ -805,7 +797,7 @@ impl<B> MountTable<B> {
                 copy.path.clear();
                 copy.path.try_reserve_exact(stem.len() + name.len() + 1).map_err(|_| Errno(ENOMEM))?;
                 copy.path.extend_from_slice(stem);
-                copy.path.extend_from_slice(name);
+                copy.path.extend_from_slice(&name);
                 if copy.path.is_empty() {
                     copy.path.push(b'/');
                 }
@@ -825,16 +817,112 @@ impl<B> MountTable<B> {
         }
         self.entries.try_reserve(copies.len() + 1).map_err(|_| Errno(ENOMEM))?;
         let id = top.id;
+        let mut made = Vec::new();
+        made.try_reserve_exact(copies.len() + 1).map_err(|_| Errno(ENOMEM))?;
+        made.push(id);
+        made.extend(copies.iter().map(|copy| copy.id));
         self.insert(top)?;
-        let space = self.get(id).map_or(INITIAL, |entry| entry.space);
-        let shared = self.get(id).is_some_and(|top| matches!(top.propagation, Propagation::Shared(_)));
+        let shared = self.get(id).is_some_and(|top| self.on_shared(top));
+        let (space, realm) = self.get(id).map_or((INITIAL, INITIAL), |entry| (entry.space, entry.realm));
         for copy in &mut copies {
-            copy.space = space;
-            copy.propagation = self.grouped(if shared { Propagation::Shared(0) } else { copy.propagation });
+            (copy.space, copy.realm) = (space, realm);
         }
         self.next_id = next_id;
+        let first = self.entries.len();
         self.entries.append(&mut copies);
-        Ok(())
+        for at in first..self.entries.len() {
+            if shared {
+                self.share_mount(at);
+            }
+        }
+        self.spread(id, places, None, share).inspect_err(|_| self.take_back(&made))
+    }
+
+    /// Mount `id`, which was made without a place and is no process's yet, ends with its last
+    /// user from now on. That is the caller, by what this returns.
+    pub fn let_loose(&mut self, id: usize) -> Result<MountPin, Errno> {
+        let pin = self.pin(id)?;
+        let entry = self.get_mut(id).ok_or(Errno(ENOENT))?;
+        entry.loose = true;
+        if let Held::Named(state) = &entry.state {
+            state.detached.store(true, Ordering::Release);
+        }
+        Ok(pin)
+    }
+
+    /// Detach the mounts of each tree without a place whose first mount nobody uses any more.
+    /// Whether there were any, for which the caller calls `let_go`.
+    pub fn dissolve(&mut self) -> bool {
+        let mut any = false;
+        for at in 0..self.entries.len() {
+            let entry = &self.entries[at];
+            let (id, space) = (entry.id, entry.space);
+            let over = |m: &Entry<B>| m.loose && m.unused();
+            if id != space && space != INITIAL && self.get(space).is_some_and(over) {
+                self.lose(at);
+                any = true;
+            }
+        }
+        for entry in self.entries.iter_mut().filter(|entry| entry.is_detached() && !entry.loose) {
+            entry.leave();
+        }
+        any
+    }
+
+    /// Put the tree of the loose mount `id` at `to` (move_mount(2)), and copies on each mount that
+    /// gets them. The caller has a use of it. An error changes nothing.
+    pub fn attach(&mut self, id: usize, to: PutOld, places: &Places, share: impl Fn(&Entry<B>) -> Option<B>) -> Result<(), Errno> {
+        let tree = self.get(id).filter(|entry| entry.loose).ok_or(Errno(EINVAL))?;
+        let state = tree.state().ok_or(Errno(EINVAL))?;
+        let on = self.get(to.cover.0).filter(|on| on.takes_mounts()).ok_or(Errno(ENOENT))?;
+        let (space, realm) = (on.space, on.realm);
+        if self.taken(space, &to.path, Some(to.cover), Some(to.parent)) {
+            return Err(Errno(EBUSY));
+        }
+        let entry = self.get_mut(id).ok_or(Errno(ENOENT))?;
+        entry.loose = false;
+        state.detached.store(false, Ordering::Release);
+        entry.state = Held::Named(state);
+        (entry.path, entry.cover, entry.parent, entry.custody) = (to.path, Some(to.cover), Some(to.parent), to.custody);
+        let was = entry.realm;
+        for m in self.entries.iter_mut().filter(|m| m.space == id) {
+            (m.space, m.realm) = (space, realm);
+        }
+        let spread = self.settle_in(id, places, false, share);
+        if spread.is_err() {
+            let tree = self.detached_by(id).unwrap_or_default();
+            for m in self.entries.iter_mut().filter(|m| tree.contains(&m.id)) {
+                (m.space, m.realm) = (id, was);
+            }
+            let entry = self.get_mut(id).ok_or(Errno(ENOENT))?;
+            entry.leave();
+            (entry.loose, entry.custody) = (true, None);
+            if let Held::Named(state) = &entry.state {
+                state.detached.store(true, Ordering::Release);
+            }
+        }
+        spread
+    }
+
+    /// The tree of mount `id` came to the place that it has now: on a shared mount it is shared,
+    /// and spreads (`spread`).
+    fn settle_in(&mut self, id: usize, places: &Places, there: bool, share: impl Fn(&Entry<B>) -> Option<B>) -> Result<(), Errno> {
+        if !self.get(id).is_some_and(|entry| self.on_shared(entry)) {
+            return Ok(());
+        }
+        let mut shared = Vec::new();
+        shared.try_reserve_exact(self.entries.len()).map_err(|_| Errno(ENOMEM))?;
+        for at in 0..self.entries.len() {
+            if self.entries[at].propagation.peers == 0 && self.above(self.entries[at].id).any(|on| on == id) {
+                shared.push(at);
+                self.share_mount(at);
+            }
+        }
+        self.spread(id, places, there.then_some(&shared[..]), share).inspect_err(|_| {
+            for at in &shared {
+                self.entries[*at].propagation.peers = 0;
+            }
+        })
     }
 
     /// Make mount `new` the root of its namespace, and put the root it had at
@@ -859,8 +947,7 @@ impl<B> MountTable<B> {
         }
         // "The propagation type of the parent mount of new_root ... must not be MS_SHARED;
         // similarly, if put_old is an existing mount point": it is on that mount.
-        let shared = |id| self.get(id).is_some_and(|on| matches!(on.propagation, Propagation::Shared(_)));
-        if self.on_shared(entering) || shared(old.cover.0) {
+        if self.on_shared(entering) || self.is_shared_mount(old.cover.0) {
             return Err(Errno(EINVAL));
         }
         let entry = self.get_mut(new).ok_or(Errno(ENOENT))?;
@@ -891,14 +978,17 @@ impl<B> MountTable<B> {
     /// drops what `let_go` gives.
     pub fn detach(&mut self, id: usize) -> Result<(), Errno> {
         self.get(id).filter(|entry| !entry.is_detached()).ok_or(Errno(ENOENT))?;
+        let going = self.detached_by(id)?;
+        let copies = self.copies_of(&going)?;
         for at in 0..self.entries.len() {
-            if self.above(self.entries[at].id).any(|on| on == id) {
+            if going.contains(&self.entries[at].id) {
                 self.entries[at].detached_with = id;
                 self.lose(at);
             }
         }
+        self.detach_copies(&copies, id);
         // Last, since it is above the others.
-        for entry in self.entries.iter_mut().filter(|entry| entry.is_detached()) {
+        for entry in self.entries.iter_mut().filter(|entry| entry.is_detached() && !entry.loose) {
             entry.leave();
         }
         Ok(())
@@ -911,7 +1001,7 @@ impl<B> MountTable<B> {
                 self.lose(at);
             }
         }
-        for entry in self.entries.iter_mut().filter(|entry| entry.is_detached()) {
+        for entry in self.entries.iter_mut().filter(|entry| entry.is_detached() && !entry.loose) {
             entry.leave();
         }
     }
@@ -920,6 +1010,7 @@ impl<B> MountTable<B> {
         if let Held::Named(state) = &self.entries[at].state {
             state.detached.store(true, Ordering::Release);
         }
+        self.leave_group(at);
     }
 
     /// The covered directory of a detached mount and the table's reference to it, for release
@@ -1042,22 +1133,49 @@ impl<B> MountTable<B> {
         MountHold { on, writer }
     }
 
+    /// Change the flags of mount `id`, and with `below` of every mount under it, all or none, and
+    /// then their propagation type (mount_setattr(2)).
+    pub fn set_attributes(
+        &mut self, id: usize, below: bool, (set, clear): (MountFlags, MountFlags), to: Option<Kind>,
+    ) -> Result<(), Errno> {
+        let chosen = if below { self.detached_by(id)? } else {
+            let mut one = Vec::new();
+            one.try_reserve_exact(1).map_err(|_| Errno(ENOMEM))?;
+            one.push(id);
+            one
+        };
+        let changed = |flags: MountFlags| MountState::pack(flags) & !MountState::pack(clear) | MountState::pack(set);
+        for id in &chosen {
+            let entry = self.get(*id).ok_or(Errno(ENOENT))?;
+            self.may_have(entry, changed(entry.flags()))?;
+        }
+        for state in chosen.iter().filter_map(|id| self.get(*id)?.state()) {
+            state.flags.store(changed(state.flags()), Ordering::Release);
+        }
+        to.map_or(Ok(()), |to| self.set_propagation(id, below, to))
+    }
+
+    /// Whether the mount can have the flags `bits` (`set_flags`).
+    fn may_have(&self, entry: &Entry<B>, bits: u8) -> Result<(), Errno> {
+        // "Mount flags and atime flags become locked when propagated from a more
+        // privileged to a less privileged mount namespace": EPERM to clear one,
+        // and for any change of when a read stamps the access time.
+        let locked = |kept: u8| kept & !bits != 0 || (kept ^ bits) & MountState::TIMES != 0;
+        if entry.kept.is_some_and(|kept| locked(MountState::pack(kept))) {
+            return Err(Errno(EPERM));
+        }
+        let writes = entry.state().is_some_and(|state| state.writers.load(Ordering::Acquire) != 0);
+        if bits & 1 != 0 && writes { Err(Errno(EBUSY)) } else { Ok(()) }
+    }
+
     /// Replace the mount's flags (mount(2), MS_REMOUNT). "source cannot be
     /// remounted read-only, because it still holds files open for writing"
     /// is EBUSY.
     pub fn set_flags(&mut self, id: usize, flags: MountFlags) -> Result<(), Errno> {
         let entry = self.get(id).ok_or(Errno(ENOENT))?;
-        // "Mount flags and atime flags become locked when propagated from a more
-        // privileged to a less privileged mount namespace": EPERM to clear one.
         let bits = MountState::pack(flags);
-        if entry.kept.is_some_and(|kept| MountState::pack(kept) & !bits != 0) {
-            return Err(Errno(EPERM));
-        }
-        let state = entry.state().ok_or(Errno(ENOENT))?;
-        if flags.read_only && state.writers.load(Ordering::Acquire) != 0 {
-            return Err(Errno(EBUSY));
-        }
-        state.flags.store(bits, Ordering::Release);
+        self.may_have(entry, bits)?;
+        entry.state().ok_or(Errno(ENOENT))?.flags.store(bits, Ordering::Release);
         Ok(())
     }
 
@@ -1089,6 +1207,8 @@ impl<B> MountTable<B> {
         cover: InodeKey,
         parent: InodeKey,
         custody: Option<Arc<dyn Send + Sync>>,
+        places: &Places,
+        share: impl Fn(&Entry<B>) -> Option<B>,
     ) -> Result<Option<Arc<dyn Send + Sync>>, Errno> {
         let moving = self.get(id).ok_or(Errno(ENOENT))?;
         // "source was not a mount, or was '/'": only a mount that covers a
@@ -1105,8 +1225,8 @@ impl<B> MountTable<B> {
         }
         // "The parent mount of source mount has propagation type MS_SHARED", or an
         // unbindable mount would come onto a shared one.
-        let to_shared = self.get(cover.0).is_some_and(|to| matches!(to.propagation, Propagation::Shared(_)));
-        let unbindable = |m: &Entry<B>| m.propagation == Propagation::Unbindable && self.above(m.id).any(|at| at == id);
+        let to_shared = self.is_shared_mount(cover.0);
+        let unbindable = |m: &Entry<B>| m.propagation.unbindable && self.above(m.id).any(|at| at == id);
         if self.on_shared(moving) || to_shared && self.entries.iter().any(unbindable) {
             return Err(Errno(EINVAL));
         }
@@ -1119,12 +1239,15 @@ impl<B> MountTable<B> {
             return Err(Errno(EBUSY));
         }
         let entry = self.get_mut(id).ok_or(Errno(ENOENT))?;
-        entry.path = path;
-        entry.cover = Some(cover);
-        entry.parent = Some(parent);
+        let old = (core::mem::replace(&mut entry.path, path), entry.cover, entry.parent);
+        (entry.cover, entry.parent) = (Some(cover), Some(parent));
         let was = core::mem::replace(&mut entry.custody, custody);
-        if to_shared {
-            self.set_propagation(id, true, Some(Propagation::Shared(0)))?;
+        let spread = self.settle_in(id, places, true, share);
+        let entry = self.get_mut(id).ok_or(Errno(ENOENT))?;
+        if let Err(error) = spread {
+            (entry.path, entry.cover, entry.parent) = old;
+            entry.custody = was;
+            return Err(error);
         }
         Ok(was)
     }
@@ -1202,6 +1325,7 @@ impl<B> MountTable<B> {
     /// copies that ended namespaces had, when there is memory to move the others.
     fn taken_out(&mut self, at: usize) -> Entry<B> {
         let entry = self.entries.remove(at);
+        self.left_group(entry.propagation);
         let room = 2 * self.entries.len().max(8);
         if self.entries.capacity() > 2 * room {
             let mut smaller = Vec::new();
@@ -1223,8 +1347,14 @@ impl<B> MountTable<B> {
         if entry.is_ending() {
             return Err(Errno(EAGAIN));
         }
-        let last = !self.is_shared(entry) && ends(entry)?;
-        if self.stopping || self.is_covered(entry) || !entry.unused() {
+        // Those that go with it leave nothing behind.
+        let copies = self.copies_of(&[id])?;
+        let is_shared = |m: &Entry<B>| {
+            m.id != id && !copies.contains(&m.id) && m.filesystem() == entry.filesystem() && (m.staged || !entry.staged)
+        };
+        let last = !self.entries.iter().any(is_shared) && ends(entry)?;
+        let used = copies.iter().filter_map(|id| self.get(*id)).any(|m| !m.unused());
+        if self.stopping || self.is_covered(entry) || !entry.unused() || used {
             return Err(Errno(EBUSY));
         }
         Ok(last)

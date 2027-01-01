@@ -109,8 +109,8 @@ pub const fn numbered(number: u64) -> Answer {
         85 | 213 => Answer::AllocatesFirst,
         // Descriptors: the object is made first and installed last. The set of a
         // signalfd that is there already changes with no request after it.
-        EVENTFD2_SYSCALL_NUMBER | TIMERFD_CREATE_SYSCALL_NUMBER | INOTIFY_INIT1_SYSCALL_NUMBER
-        | SIGNALFD4_SYSCALL_NUMBER | MEMFD_CREATE_SYSCALL_NUMBER => Answer::AllocatesFirst,
+        mount_api::OPEN_TREE | mount_api::FSOPEN | mount_api::FSPICK | EVENTFD2_SYSCALL_NUMBER | TIMERFD_CREATE_SYSCALL_NUMBER
+        | INOTIFY_INIT1_SYSCALL_NUMBER | SIGNALFD4_SYSCALL_NUMBER | MEMFD_CREATE_SYSCALL_NUMBER => Answer::AllocatesFirst,
         #[cfg(target_arch = "x86_64")]
         EVENTFD_SYSCALL_NUMBER | INOTIFY_INIT_SYSCALL_NUMBER | SIGNALFD_SYSCALL_NUMBER => Answer::AllocatesFirst,
         // Data.
@@ -165,6 +165,10 @@ pub const ONCE: &[u64] = &[
     // Names of the whole system.
     CHROOT_SYSCALL_NUMBER,
     PIVOT_ROOT_SYSCALL_NUMBER,
+    mount_api::MOVE_MOUNT,
+    mount_api::FSCONFIG,
+    mount_api::FSMOUNT,
+    mount_api::MOUNT_SETATTR,
     SETNS_SYSCALL_NUMBER,
     UNSHARE_SYSCALL_NUMBER,
     SETHOSTNAME_SYSCALL_NUMBER,

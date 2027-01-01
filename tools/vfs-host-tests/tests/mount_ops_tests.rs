@@ -12,7 +12,7 @@ use crate::{
     statfs_support::{mount as registry, unmount::{self, unmount, MNT_DETACH}, HeldMounts, TEST_MOUNTS},
     syscall_errno::*,
     tmpfs::Tmpfs,
-    mount_table::{MountPin, Propagation},
+    mount_table::{Kind, MountPin},
     vfs::{mount_request::TmpfsOptions, FileSystem, NewNode, Remove, VNode},
 };
 use std::sync::Arc;
@@ -26,7 +26,8 @@ mod file_mounts;
 #[path = "deep_paths.rs"]
 mod deep_paths;
 
-const RW: MountFlags = MountFlags { read_only: false, nosuid: false, nodev: false, noexec: false };
+const RW: MountFlags =
+    MountFlags { read_only: false, nosuid: false, nodev: false, noexec: false, noatime: false, nodiratime: false };
 const RO: MountFlags = MountFlags { read_only: true, ..RW };
 
 /// `/` with the directories a, b, and `a b`, and whatever the test mounts on it.
@@ -67,7 +68,7 @@ impl Tree {
 
     fn try_place(&self, on: usize, parent: u64, node: Arc<VNode>, path: &[u8]) -> Result<Place, Errno> {
         let claim = registry::mounting(on, node.ino)?;
-        Ok(Place { path: path.to_vec(), cover: (on, node.ino), parent: (on, parent), custody: node, claim: Some(claim), on: None })
+        Ok(Place { path: path.to_vec(), cover: Some((on, node.ino)), parent: Some((on, parent)), custody: Some(node), claim: Some(claim), on: None })
     }
 
     fn at_root(&self, name: &[u8]) -> Place {
@@ -244,10 +245,10 @@ fn a_walk_waits_to_see_whether_a_mount_goes() {
 fn on_name(tree: &Tree, name: &[u8], id: usize, fs: Arc<dyn FileSystem>) -> (usize, u64) {
     let Place { path, cover, parent, custody, claim: _claim, .. } = tree.at_root(name);
     let ino = fs.root().unwrap();
-    let mut entry = registry::MountPoint::new(id, path, "vfat", RW, registry::Backend::Fs(fs), ino, Some(cover), Some(parent)).unwrap();
-    entry.custody = Some(custody);
+    let mut entry = registry::MountPoint::new(id, path, "vfat", RW, registry::Backend::Fs(fs), ino, cover, parent).unwrap();
+    entry.custody = custody;
     registry::register(entry).unwrap();
-    cover
+    cover.unwrap()
 }
 
 /// Wait until the disk behind `gate` has stopped in a flush.
@@ -449,7 +450,7 @@ fn a_mount_without_memory_is_an_error_and_gives_its_directory_back() {
         let source = b"proc".to_vec();
         let (made, asked) = sweep_allocation(refused, || mount_ops::new_virtual(place, "proc", RW, source, crate::process::pid_ns::PidNs::FIRST));
         if asked < refused {
-            assert_eq!(made, Ok(()));
+            assert!(made.is_ok());
             assert!(refused > 2, "a state and a filesystem at least");
             break;
         }
@@ -478,8 +479,8 @@ fn daemon_mount(place: Place) -> usize {
     let Place { path, cover, parent, custody, claim: _claim, .. } = place;
     let id = registry::allocate_id().unwrap();
     let user = registry::Backend::User(id as u64);
-    let mut entry = registry::MountPoint::new(id, path, "ufs", RW, user, 1, Some(cover), Some(parent)).unwrap();
-    entry.custody = Some(custody);
+    let mut entry = registry::MountPoint::new(id, path, "ufs", RW, user, 1, cover, parent).unwrap();
+    entry.custody = custody;
     registry::register_user(entry).unwrap();
     id
 }
@@ -598,13 +599,13 @@ fn a_bind_takes_the_mounts_below_when_asked_and_never_uncovers_a_tied_one() {
     assert_eq!(points(0), all);
     // An unbindable mount is left out with what is on it, and is not bound itself.
     let deep_mount = at(b"/a/sub/deep");
-    registry::set_propagation(deep_mount, false, Some(Propagation::Unbindable)).unwrap();
+    registry::set_propagation(deep_mount, false, Kind::Unbindable).unwrap();
     mount_ops::bind(id, fs.open(sub).unwrap(), tree.at_root(b"b"), true).unwrap();
     assert_eq!(points(0), [&all[..], &["/b"]].concat());
     unmount(at(b"/b"), 0).unwrap();
     let (_, unbindable) = root_of(deep_mount);
     assert_eq!(mount_ops::bind(deep_mount, unbindable, tree.at_root(b"b"), true), Err(Errno(EINVAL)));
-    registry::set_propagation(deep_mount, false, Some(Propagation::Private)).unwrap();
+    registry::set_propagation(deep_mount, false, Kind::Private).unwrap();
     // The copy of a less privileged namespace.
     let copy = Copy::made(registry::copy_space(registry::INITIAL, true).unwrap());
     let space = copy.space;
@@ -614,9 +615,9 @@ fn a_bind_takes_the_mounts_below_when_asked_and_never_uncovers_a_tied_one() {
     assert_eq!(bind(deep, b"b", false), Err(Errno(EINVAL)), "a directory that is covered itself");
     assert_eq!(points(space), all);
     let hides = copy.walk(b"/a/sub/deep").unwrap().0;
-    registry::set_propagation(hides, false, Some(Propagation::Unbindable)).unwrap();
+    registry::set_propagation(hides, false, Kind::Unbindable).unwrap();
     assert_eq!(bind(sub, b"b", true), Err(Errno(EINVAL)), "nor does it show that by leaving deep out");
-    registry::set_propagation(hides, false, Some(Propagation::Private)).unwrap();
+    registry::set_propagation(hides, false, Kind::Private).unwrap();
     bind(sub, b"b", true).unwrap();
     assert_eq!(copy.walk(b"/b/deep/in").unwrap().1, b"/b/deep/in");
     let (top, tied) = (copy.walk(b"/b").unwrap().0, copy.walk(b"/b/deep").unwrap().0);

@@ -597,12 +597,9 @@ fn append_write_extends_and_reads_back() {
                 value: &mut value
             }
         ),
-        Err(Errno(EOPNOTSUPP))
+        Err(Errno(ENODATA))
     );
-    assert_eq!(
-        fs.xattr(ino, Xattr::List { names: &mut value }),
-        Err(Errno(EOPNOTSUPP))
-    );
+    assert_eq!(fs.xattr(ino, Xattr::List { names: &mut value }), Ok(0));
     assert_eq!(
         fs.xattr(
             ino,
@@ -612,12 +609,10 @@ fn append_write_extends_and_reads_back() {
                 mode: XattrSet::Upsert
             }
         ),
+        // The image was made without the feature ext_attr.
         Err(Errno(EOPNOTSUPP))
     );
-    assert_eq!(
-        fs.xattr(ino, Xattr::Remove { name: b"user.test" }),
-        Err(Errno(EOPNOTSUPP))
-    );
+    assert_eq!(fs.xattr(ino, Xattr::Remove { name: b"user.test" }), Err(Errno(EOPNOTSUPP)));
 }
 
 #[test]

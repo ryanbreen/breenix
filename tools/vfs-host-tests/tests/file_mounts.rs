@@ -13,7 +13,7 @@ fn bind(tree: &Tree, from: &[u8], to: Place) -> Result<(), Errno> {
     let root = tree.fs.root()?;
     let node = tree.fs.open(tree.fs.lookup(root, from)?)?;
     let name = HeldName::new(tree.root, node.mount, node.ino, root, from)?;
-    mount_ops::bind_file(tree.root, node, name, to)
+    mount_ops::bind_file(tree.root, node, name, to).map(drop)
 }
 
 fn info() -> String {
@@ -65,7 +65,7 @@ fn a_file_is_bound_onto_a_file() {
         // One more goes on top, and has the same name.
         let top = (id, source);
         let claim = registry::pin(id).unwrap();
-        let place = Place { path: b"/covered".to_vec(), cover: top, parent: top, custody: Arc::new(()), claim: None, on: Some(claim) };
+        let place = Place { path: b"/covered".to_vec(), cover: Some(top), parent: Some(top), custody: Some(Arc::new(())), claim: None, on: Some(claim) };
         bind(&tree, b"other", place).unwrap();
         let upper = registry::topmost(id, source);
         assert_eq!(found(&caller, b"/covered"), Ok((upper, other)));
@@ -161,7 +161,7 @@ fn the_boots_devpts_has_its_own_flags() {
 fn inside(on: usize, path: &str) -> Place {
     let key = (on, places::keep(path).unwrap().0);
     let named = [registry::mount_point(on).unwrap().unwrap(), path.strip_prefix("/proc").unwrap().as_bytes().to_vec()].concat();
-    Place { path: named, cover: key, parent: key, custody: Arc::new(()), claim: None, on: Some(registry::pin(on).unwrap()) }
+    Place { path: named, cover: Some(key), parent: Some(key), custody: Some(Arc::new(())), claim: None, on: Some(registry::pin(on).unwrap()) }
 }
 
 // `mount --bind /proc/sys /proc/sys`, and read-only, as a service manager does it for

@@ -52,6 +52,8 @@ pub mod exec;
 pub mod file;
 #[cfg(not(test))]
 pub mod disk_mount;
+#[cfg(not(test))]
+pub mod new_mount;
 pub mod mount_request;
 pub mod mount_table;
 pub mod mountinfo;

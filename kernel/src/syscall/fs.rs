@@ -1022,6 +1022,103 @@ pub(crate) fn regular_file(
     }
 }
 
+/// The mount whose root `fd` is open on.
+pub(crate) fn shows_root(fd: &crate::ipc::fd::FileDescriptor) -> Option<usize> {
+    use crate::fs::vfs::mount as registry;
+    if let FdKind::Directory(directory) = &fd.kind {
+        let (mount, ino) = {
+            let directory = directory.lock();
+            (directory.namespace_mount, directory.open.node.ino)
+        };
+        return (registry::root_inode(mount) == Some(ino)).then_some(mount);
+    }
+    let id = fd.mount()?.id();
+    if let Some(top) = registry::virtual_top(id) {
+        let held = PathOnly::held(&fd.kind).unwrap_or(fd);
+        let path = match &held.kind {
+            FdKind::Ipc(object) => object.as_any().downcast_ref::<PathFile>().map(|file| file.path.as_str()),
+            _ => None,
+        };
+        return (path.or_else(|| held.kind.virtual_directory()) == Some(top)).then_some(id);
+    }
+    if registry::object(id).is_some() {
+        return Some(id);
+    }
+    let node = regular_file(fd).map(|(node, _)| node).or(fd.namespace_node.as_ref())?;
+    (registry::root_inode(id) == Some(node.ino)).then_some(id)
+}
+
+/// A descriptor for O_PATH of what `fd` is open on.
+pub(super) fn reopen_path_only(fd: i32, cloexec: u32, cred: &FileCredentials) -> Result<u64, u64> {
+    let entry = reopen_held(super::metadata::descriptor_entry(fd)?, O_PATH | cloexec, cred)?;
+    installed(sys_open_install(None, entry, &mut Acted::new(notify::ANY)))
+}
+
+/// A descriptor for O_PATH of the directory `at`.
+pub(super) fn open_directory_path(
+    at: &crate::fs::namei::Resolved<alloc::vec::Vec<u8>>, cloexec: u32,
+) -> Result<u64, u64> {
+    use crate::fs::vfs::{file::OpenFile, mount as registry, names};
+    let flags = O_PATH | cloexec;
+    let entry = match at.virtual_path() {
+        Some(path) => {
+            let file = PathFile::lookup(super::exec::copy_string(path)?)?;
+            let file = alloc::sync::Arc::try_new(file).map_err(|_| super::errno::ENOMEM as u64)?;
+            let hold = at.virtual_mount.and_then(|mount| registry::hold(mount, false).ok());
+            crate::ipc::fd::FileDescriptor::try_opened(FdKind::Ipc(file), flags)?.on_mount(hold)
+        }
+        None => {
+            let (fs, node) = names::target(at)?;
+            prepare_open_descriptor(OpenFile::new(fs, node), None, at.mount().map(|mount| mount.0), flags, None)?
+        }
+    };
+    installed(sys_open_install(None, entry, &mut Acted::new(notify::ANY)))
+}
+
+/// A descriptor for O_PATH of what the mount `on` shows.
+pub(super) fn open_mount(on: crate::fs::vfs::mount_table::MountPin, cloexec: u32) -> Result<u64, u64> {
+    use super::errno::{EINVAL, ENOENT, ENOMEM};
+    use crate::fs::vfs::{file::OpenFile, mount as registry, NodeKind};
+    let (id, flags) = (on.id(), O_PATH | cloexec);
+    let hold = MountHold::reading(on);
+    let of = |file: PathFile| {
+        let file = alloc::sync::Arc::try_new(file).map_err(|_| ENOMEM as u64)?;
+        crate::ipc::fd::FileDescriptor::try_opened(FdKind::Ipc(file), flags)
+    };
+    let entry = if let Some(object) = registry::object(id) {
+        let file = object.as_any().downcast_ref::<NamespaceFile>().ok_or(EINVAL as u64)?;
+        let file = NamespaceFile::opened(file.0.clone(), O_RDONLY)?.on_mount(Some(hold));
+        held_open::path_only(file, flags)?
+    } else if let Some(top) = registry::virtual_top(id) {
+        of(PathFile::lookup(super::exec::copy_string(top)?)?)?.on_mount(Some(hold))
+    } else {
+        let fs = registry::filesystem(id)?;
+        let node = fs.open(registry::root_inode(id).ok_or(ENOENT as u64)?)?;
+        let kind = node.filesystem.getattr(node.ino)?.kind;
+        if kind == NodeKind::Directory {
+            prepare_open_descriptor(OpenFile::new(node.filesystem.clone(), node), None, Some(id), flags, None)?
+        } else {
+            let name = match registry::one_file(id).filter(|_| kind == NodeKind::Regular) {
+                Some(file) => {
+                    let (parent, name) = file.place()?;
+                    Some(HeldName::new(id, node.mount, node.ino, parent, &name)?)
+                }
+                None => None,
+            };
+            let file = PathFile { kind: 0, path: String::new(), node: virtual_node::SyntheticNode::Named, name };
+            of(file)?.with_inode(Some((Some(node), hold)))
+        }
+    };
+    installed(sys_open_install(None, entry, &mut Acted::new(notify::ANY)))
+}
+
+fn installed(result: SyscallResult) -> Result<u64, u64> {
+    match result {
+        SyscallResult::Ok(fd) => Ok(fd),
+        SyscallResult::Err(errno) => Err(errno),
+    }
+}
+
 fn install_path(
     file: PathFile, flags: u32, node: Option<crate::ipc::fd::MountedNode>, through: Option<&MountHold>,
     opened: &mut Acted,

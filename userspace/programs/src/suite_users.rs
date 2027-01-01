@@ -33,6 +33,7 @@ mod suite_proc_needs;
 mod suite_sched_needs;
 mod suite_report_needs;
 mod suite_devtime_needs;
+mod suite_mount_calls;
 mod suite_namespace_needs;
 mod suite_own_namespaces;
 mod suite_loop_needs;
@@ -180,6 +181,8 @@ static SUITE: Suite = suite(
             case("ns-uts", "A host name set in a new UTS namespace is seen there, by uname and by /proc/sys/kernel/hostname, and nowhere else, and setns moves a process between the two", suite_namespace_needs::own_uts),
             case("ns-ipc", "A System V queue, semaphore set, and segment and a POSIX queue are found only in the IPC namespace they were made in (ENOENT)", suite_namespace_needs::own_ipc),
             case("ns-mounts", "A new mount namespace starts as a copy; a mount or an unmount on one side is not seen on the other, nor in the other's /proc/<pid>/mounts and mountinfo, and /proc/<pid>/root leads into it", suite_namespace_needs::own_mounts),
+            case("mount-calls", "fsopen, fspick, fsconfig, and fsmount make and change a filesystem by descriptor, open_tree copies a tree of mounts, move_mount gives it a place, and mount_setattr changes all of a tree or nothing, with the answers of Linux", suite_mount_calls::by_descriptor),
+            case("mount-spread", "A mount or an unmount on a shared mount reaches its peers, their slaves, and the peers in other namespaces, and never a private mount or the master of a slave", suite_mount_calls::spreading),
             case("ns-pivot-root", "pivot_root puts a mount at / and the old root below it or, given `. .`, on top of it, for the one namespace; the old root can be detached, and the restrictions of the page are EINVAL, EBUSY, ENOTDIR, and ENOENT", suite_namespace_needs::pivots),
             case("ns-lifetime", "An open namespace file or a bind mount of one keeps a namespace after its processes; its mounts go with the last holder, and killing processes that are making namespaces leaves none behind", suite_namespace_needs::lifetimes),
             case("ns-users", "A user namespace answers as Linux does, as root and as a user: its maps and who may write them, the IDs that files, sockets, signals, and programs show, what its capabilities count over, its mounts, its depth and limit, setns, and ioctl_ns", suite_own_namespaces::users),

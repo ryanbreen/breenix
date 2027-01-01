@@ -13,44 +13,41 @@ use crate::block::cache_kernel::HostWait as SystemWait;
 #[cfg(not(test))]
 use crate::fs::{
     permissions::Credentials,
-    vfs::{mount as registry, mount_ops::cover, MountFlags},
+    vfs::{mount as registry, mount_ops::{cover_on, Onto}, MountFlags},
 };
 #[cfg(test)]
 use crate::statfs_support::mount as registry;
 use crate::fs::vfs::{mount_table::InodeKey, FileSystem};
 use crate::syscall::errno::*;
 #[cfg(not(test))]
-use crate::syscall::userptr;
-#[cfg(not(test))]
 use alloc::boxed::Box;
 use alloc::{sync::Arc, vec::Vec};
 
+/// The number of the mount.
 #[cfg(not(test))]
 pub fn mount(
-    source: u64, target: u64, options: MountFlags, words: &[u8], data: u64, cred: &Credentials,
-) -> Result<(), u64> {
-    let flags = options.statvfs_bits();
+    source: Vec<u8>, onto: &Onto<'_>, options: MountFlags, words: &[u8], data: Option<&[u8]>, cred: &Credentials,
+) -> Result<usize, u64> {
+    // Those of mount(2) that it looks at.
+    let flags = options.statvfs_bits() & 0xf;
     mount_args::validate(cred.has(crate::process::capability::SYS_ADMIN, crate::process::user_ns::Over::First), flags)?;
-    let data = if data == 0 { None } else {
-        Some(userptr::copy_path_bytes_from_user(data)?)
-    };
-    mount_args::parse_root(data.as_deref())?;
-    let source = userptr::copy_path_bytes_from_user(source)?;
-    let raw = userptr::copy_path_bytes_from_user(target)?;
+    mount_args::parse_root(data)?;
     if source == b"root-volume" {
-        let name = mount_args::parse_root(data.as_deref())?.ok_or(EINVAL as u64)?;
+        let name = mount_args::parse_root(data)?.ok_or(EINVAL as u64)?;
         // It has the options of the volume at `/`.
         if !words.is_empty() {
             return Err(EINVAL as u64);
         }
-        let (point, cover, parent, _covering) = cover(raw, cred)?;
-        let path = point.mount_path()?;
-        let custody: Arc<dyn Send + Sync> = Arc::try_new(point).map_err(|_| ENOMEM as u64)?;
-        return mount_root_volume(name, flags, path, cover, parent, custody);
+        let place = cover_on(onto, cred)?;
+        let (Some(cover), Some(parent), Some(custody)) = (place.cover, place.parent, place.custody) else {
+            return Err(EINVAL as u64);
+        };
+        return mount_root_volume(name, flags, place.path, cover, parent, custody);
     }
     // The node's claim lasts until the filesystem has its own.
     let (device, _claim): (Box<dyn BlockDevice>, _) = if source == b"boot" {
-        let path = core::str::from_utf8(&raw).map_err(|_| EINVAL as u64)?;
+        let Onto::At(at) = onto else { return Err(EINVAL as u64) };
+        let path = core::str::from_utf8(&at.path).map_err(|_| EINVAL as u64)?;
         (crate::block::provisioning_device(path).map_err(|_| ENODEV as u64)?, None)
     } else {
         use crate::{block::claims::Claim, fs::devfs::disks};
@@ -70,10 +67,11 @@ pub fn mount(
         return Err(EINVAL as u64);
     }
 
-    let (point, cover, parent, _covering) = cover(raw, cred)?;
+    let place = cover_on(onto, cred)?;
     let id = registry::allocate_id().map_err(|e| e.0 as u64)?;
+    let space = place.space(id)?;
     let cache = crate::block::cache_kernel::system_cache();
-    let fs = BreenFs::mount_named_cached(device, cache, id, data.as_deref(), !options.read_only)
+    let fs = BreenFs::mount_named_cached(device, cache, id, data, !options.read_only)
     .map_err(|e| e.0 as u64)?;
     if !words.is_empty() {
         fs.remount(options.read_only, words).map_err(|e| e.0 as u64)?;
@@ -81,7 +79,7 @@ pub fn mount(
     let root = fs.root().map_err(|e| e.0 as u64)?;
     let mut entry = registry::MountPoint::new(
         id,
-        point.mount_path()?,
+        place.path,
         "breenfs",
         MountFlags {
             read_only: fs.read_only().map_err(|e| e.0 as u64)?,
@@ -89,13 +87,13 @@ pub fn mount(
         },
         registry::Backend::Fs(fs.clone()),
         root,
-        Some(cover),
-        Some(parent),
+        place.cover,
+        place.parent,
     )
     .map_err(|e| e.0 as u64)?;
-    entry.space = cred.space;
+    entry.space = space;
     entry.source = source;
-    entry.custody = Some(Arc::try_new(point).map_err(|_| ENOMEM as u64)?);
+    entry.custody = place.custody;
     // Publish after validating the source, recovery state and mount point.
     // Start before publication: a visible writable mount can receive fsync.
     fs.init_service().map_err(|e| e.0 as u64)?;
@@ -103,7 +101,7 @@ pub fn mount(
         fs.shutdown("mount", u64::MAX).map_err(|e| e.0 as u64)?;
         return Err(error.0 as u64);
     }
-    Ok(())
+    Ok(id)
 }
 
 /// `mount("root-volume", dir, "breenfs", 0, "root=<name>")`: serve writable
@@ -117,7 +115,7 @@ pub fn mount_root_volume(
     cover: InodeKey,
     parent: InodeKey,
     custody: Arc<dyn Send + Sync>,
-) -> Result<(), u64> {
+) -> Result<usize, u64> {
     // GenerationView already gives read-only access to any root.
     if flags != 0 {
         return Err(EINVAL as u64);
@@ -146,14 +144,14 @@ pub fn mount_root_volume(
         entry.custody = Some(custody);
         entry.source.try_reserve_exact(name.len()).map_err(|_| crate::fs::errno::Errno(ENOMEM))?;
         entry.source.extend_from_slice(name);
-        registry::register(entry)
+        registry::register(entry).map(|()| id)
     })();
     if let Err(error) = published {
         // No path reached the tree yet. A refused detach leaves it claimed until reboot.
         writer.detach_staging().map_err(|e| e.0 as u64)?;
         return Err(error.0 as u64);
     }
-    Ok(())
+    Ok(published?)
 }
 
 /// The writable BreenFS writer registered as mount `id`, if it is one.
