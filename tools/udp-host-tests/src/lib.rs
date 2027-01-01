@@ -221,6 +221,8 @@ mod tunnel_checks;
 #[cfg(test)]
 mod udp6_checks;
 #[cfg(test)]
+mod udp_ends_checks;
+#[cfg(test)]
 mod tests {
     use super::*;
     use socket::addr::SockAddr;

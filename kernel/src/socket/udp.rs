@@ -78,9 +78,13 @@ pub struct Returned<'a> {
 
 pub struct UdpState {
     local: Option<(Bound, u16)>,
+    /// The address that its program bound, if not the wildcard. It outlives the port
+    /// (`disconnect`), and each later port is bound with it.
+    address: Option<Ip>,
     peer: Option<(Ip, u16)>,
     /// The peer's `Way::zone`.
     zone: Option<Link>,
+    /// The source connect(2) chose, while there is a peer and the binding names none.
     source: Option<Ip>,
     /// Its port is one that was free, and no program named it.
     chosen: bool,
@@ -97,6 +101,7 @@ impl UdpState {
     const fn new() -> Self {
         Self {
             local: None,
+            address: None,
             peer: None,
             zone: None,
             source: None,
@@ -109,10 +114,10 @@ impl UdpState {
             flushing_cork: false,
         }
     }
-    /// The socket's end: what it is bound to, or the source connect(2) chose
-    /// for a wildcard. `wildcard` is what an unbound socket has.
+    /// The socket's end: the address that its program bound, also without a port, or the
+    /// source connect(2) chose for a wildcard. `wildcard` is what an unbound socket has.
     fn local_ip(&self, wildcard: Ip) -> Ip {
-        let addr = self.local.map_or(wildcard, |(bound, _)| bound.addr);
+        let addr = self.local.map(|(bound, _)| bound.addr).or(self.address).unwrap_or(wildcard);
         self.source.filter(|_| addr.is_any()).unwrap_or(addr)
     }
     /// Whether a packet to `dst` from `src`, whose port `receivers` found this
@@ -192,8 +197,9 @@ impl UdpSock {
     }
     /// Bind to `addr` and `port`, or to a free port when it is 0, and return
     /// the port. `automatic` is the bind a send or connect makes for a socket
-    /// that has none: it takes the port another thread has bound meanwhile,
-    /// where bind() itself fails with EINVAL (POSIX bind).
+    /// that has none: it keeps an address that the program bound before, and takes
+    /// the port another thread has bound meanwhile, where bind() itself fails with
+    /// EINVAL (POSIX bind).
     fn reserve(
         &self,
         sk: &Arc<Socket>,
@@ -215,6 +221,8 @@ impl UdpSock {
                 if let Some((_, port)) = state.local {
                     return if automatic { Ok(port) } else { Err(EINVAL) };
                 }
+                let addr = state.address.filter(|_| automatic).unwrap_or(bound.addr);
+                let bound = Bound { addr, ..bound };
                 let port = if port == 0 {
                     // A random start keeps it hard to guess (RFC 6056 section 3.3.1).
                     let first = ephemeral_candidates(start).next();
@@ -228,8 +236,7 @@ impl UdpSock {
                 registry.add(Binding { bound, port, number, reuse, group, owner: owner.clone() })?;
                 state.local = Some((bound, port));
                 if !automatic {
-                    // `disconnect` can have left one.
-                    state.source = None;
+                    state.address = Some(addr).filter(|addr| !addr.is_any());
                 }
                 state.number = number;
                 state.group = group;
@@ -250,22 +257,17 @@ impl UdpSock {
         chosen
     }
     /// Forget the peer, and the port unless a program named it: as on Linux, one that
-    /// bind(2) found for port 0 goes like one that came with the peer. The address that it
-    /// was bound to is then what the next port is bound with. One hold for all of it:
-    /// another thread can bind the socket right after.
+    /// bind(2) found for port 0 goes like one that came with the peer, and the address that
+    /// the program bound stays. One hold for all of it: another thread can bind the socket
+    /// right after.
     fn disconnect(&self) {
         with_registry(|registry| {
             with_locked_masked(self, |s| {
-                s.peer = None;
-                // Without a port it has the address that stayed the last time.
-                let Some((bound, port)) = s.local else { return };
-                s.source = None;
-                if s.chosen {
-                    registry.remove(port, s.number);
-                    s.local = None;
-                    s.source = Some(bound.addr).filter(|addr| !addr.is_any());
-                    s.cork = None;
-                }
+                (s.peer, s.source) = (None, None);
+                let Some((_, port)) = s.local.filter(|_| s.chosen) else { return };
+                registry.remove(port, s.number);
+                s.local = None;
+                s.cork = None;
             });
         });
     }
@@ -636,9 +638,16 @@ impl ProtoOps for UdpSock {
             SockAddr::Unspec | SockAddr::UnspecInet { .. } => self.disconnect(),
             _ => {
                 let name = Name::of(sk, addr)?;
-                let bound = with_locked_masked(self, |s| s.local.map(|(bound, _)| bound.addr));
-                let local = bound.unwrap_or(Ip::any(sk.family == AF_INET6));
-                let way = connect_way(sk, &name, local)?;
+                let wildcard = Ip::any(sk.family == AF_INET6);
+                let (local, named) = with_locked_masked(self, |s| {
+                    (s.local_ip(wildcard), s.address.is_some())
+                });
+                // As on Linux, the source that an earlier connect found stays. Where it leads
+                // nowhere, this one finds another.
+                let way = match connect_way(sk, &name, local) {
+                    Err(_) if !named => connect_way(sk, &name, wildcard)?,
+                    way => way?,
+                };
                 self.ensure_bound(sk)?;
                 crate::socket::udp::with_locked_masked(self, |s| {
                     s.peer = Some((way.dst, name.port));
@@ -837,8 +846,7 @@ impl ProtoOps for UdpSock {
                 if let Some((_, port)) = s.local.take() {
                     registry.remove(port, s.number);
                 }
-                s.peer = None;
-                s.source = None;
+                (s.address, s.peer, s.source) = (None, None, None);
                 s.cork = None;
                 s.rx.clear();
                 s.errors.clear();
