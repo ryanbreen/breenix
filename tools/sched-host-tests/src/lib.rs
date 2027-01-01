@@ -69,7 +69,9 @@ mod queue;
 /// No thread of the fixture is stalled.
 #[cfg(test)]
 mod pressure {
-    pub fn queued(_: usize, _: u64, _: u64) {}
+    pub fn queued(_: usize, publish: impl FnOnce() -> (u64, u64)) -> (u64, u64) {
+        publish()
+    }
     pub fn watched() -> bool {
         false
     }

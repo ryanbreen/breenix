@@ -266,7 +266,7 @@ impl Word {
 
 /// The delays (`ThreadUsage`) are not under test here.
 #[derive(Default)]
-pub struct Delays { pub ready_at: AtomicU64 }
+pub struct Delays;
 impl Delays { fn dispatched(&self, _: u64) {} }
 
 #[derive(Default)]

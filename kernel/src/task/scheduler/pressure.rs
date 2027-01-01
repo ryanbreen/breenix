@@ -7,10 +7,11 @@
 //! the event that makes it true or false. A thread waits for a processor while a run queue holds
 //! it. It waits for a disk or for memory inside a [`Stall`], which only a program's thread has.
 
+use super::span::{self, Part, Span};
 use super::{rq, MAX_CPUS, QUEUED_CPUS};
 use crate::signal::types::ThreadUsage;
 use crate::task::accounting::{Pressure, Trend};
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::*};
+use core::sync::atomic::{AtomicU64, AtomicU8, Ordering::*};
 
 /// What a thread can be stalled on, by its place in `WAITING` and by its bit in `ThreadUsage::stall`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,50 +28,6 @@ impl Resource {
     }
 }
 
-/// The time in which something held, in ticks of the counter. While it holds, `total` lacks the
-/// moment at which it will have ended, so that a beginning and an end that two processors
-/// report in either order give the same sum.
-struct Span {
-    holds: AtomicBool,
-    total: AtomicU64,
-}
-impl Span {
-    const fn new() -> Self {
-        Self { holds: AtomicBool::new(false), total: AtomicU64::new(0) }
-    }
-
-    /// Say whether it holds now.
-    fn set(&self, holds: bool) {
-        if self.holds.load(Relaxed) != holds && self.holds.swap(holds, AcqRel) != holds {
-            self.total.fetch_add(turned(holds), Relaxed);
-        }
-    }
-}
-
-/// What the sum of a `Span` changes by when it begins to hold, or no longer does.
-#[inline]
-fn turned(holds: bool) -> u64 {
-    let now = crate::time::tsc::read_tsc();
-    if holds { now.wrapping_neg() } else { now }
-}
-
-/// The ticks of a span up to now, and the counter's value, if `holds` and `sum` go together:
-/// another processor can be between the two, and the result is then far outside of
-/// `[last, last + passed]`.
-fn read(holds: impl Fn() -> bool, sum: impl Fn() -> u64, (last, at): (u64, u64)) -> (u64, u64) {
-    for _ in 0..64 {
-        let held = holds();
-        let sum = sum();
-        let now = crate::time::tsc::read_tsc().max(at);
-        let ticks = if held { sum.wrapping_add(now) } else { sum };
-        if holds() == held && ticks.wrapping_sub(last) <= now - at {
-            return (ticks, now);
-        }
-        core::hint::spin_loop();
-    }
-    (last, at)
-}
-
 /// Threads stalled for a disk, and in the upper half for memory. Every pass of the scheduler
 /// reads it, and it is written only when a thread stalls.
 #[repr(align(128))]
@@ -78,23 +35,17 @@ struct Waiting(AtomicU64);
 static WAITING: Waiting = Waiting(AtomicU64::new(0));
 
 /// The sum of the span in which `QUEUED_CPUS` is not 0, in a part for each run queue, which the
-/// holder of its lock adds to. So a switch of threads writes no memory that processors share.
-#[repr(align(128))]
-struct Part(AtomicU64);
-static QUEUED: [Part; MAX_CPUS] = [const { Part(AtomicU64::new(0)) }; MAX_CPUS];
+/// holder of its lock changes.
+static QUEUED: [Part; MAX_CPUS] = [const { Part::new() }; MAX_CPUS];
 /// `some` and `full` of each `Resource`.
 static STALLS: [[Span; 2]; 2] = [const { [const { Span::new() }; 2] }; 2];
 /// What the thread that a processor runs is stalled on (`ThreadUsage::stall`).
 static RUNS_STALLED: [AtomicU8; MAX_CPUS] = [const { AtomicU8::new(0) }; MAX_CPUS];
 
-/// The processors with a thread in their run queue were `was`, and are `is`, by what the holder of
-/// run queue `cpu` published.
+/// The holder of run queue `cpu` has `publish` change `QUEUED_CPUS`, and say what it was and is.
 #[inline]
-pub(super) fn queued(cpu: usize, was: u64, is: u64) {
-    if (was == 0) != (is == 0) {
-        let part = &QUEUED[cpu].0;
-        part.store(part.load(Relaxed).wrapping_add(turned(is != 0)), Release);
-    }
+pub(super) fn queued(cpu: usize, publish: impl FnOnce() -> (u64, u64)) -> (u64, u64) {
+    QUEUED[cpu].change(publish)
 }
 
 /// Whether any thread is stalled, and a change of what a processor does is of interest.
@@ -231,15 +182,8 @@ fn fold() -> [Pressure; 5] {
     core::array::from_fn(|line| {
         let last = readings.spans[line];
         let read = match line.checked_sub(1) {
-            None => read(
-                || QUEUED_CPUS.load(Acquire) != 0,
-                || QUEUED.iter().fold(0, |sum, part| sum.wrapping_add(part.0.load(Acquire))),
-                last,
-            ),
-            Some(at) => {
-                let span = &STALLS[at / 2][at % 2];
-                read(|| span.holds.load(Acquire), || span.total.load(Acquire), last)
-            }
+            None => span::read(&QUEUED, || QUEUED_CPUS.load(Acquire) != 0, last),
+            Some(at) => STALLS[at / 2][at % 2].read(last),
         };
         readings.spans[line] = read;
         readings.trends[line].fold(nanos(read.1), nanos(read.0))

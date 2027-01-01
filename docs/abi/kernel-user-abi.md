@@ -68,7 +68,8 @@ The family `TASKSTATS` of generic netlink answers with version 14 of `struct tas
 the network. `kernel/src/process/taskstats.rs` has the figures:
 
 - **The delays** for a processor, for a disk's request, for a page from swap, and for memory to be freed, each with
-  how often and how long. They are always counted, so there is no kernel.task_delayacct to turn on. Field 42 of
+  how often and how long. The one for a processor begins when the thread becomes ready, so no other wait is part of
+  it. They are always counted, so there is no kernel.task_delayacct to turn on. Field 42 of
   /proc/PID/stat is the delay for a disk.
 - **The rest** of a thread's record: its times, switches, faults, peaks of memory, bytes and calls of I/O, numbers, name,
   nice value, and exit status.

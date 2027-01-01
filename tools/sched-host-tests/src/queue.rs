@@ -118,7 +118,7 @@ pub(super) struct Thread {
     signals: Signals,
 }
 impl Thread {
-    fn set_load(&self, _: bool) {}
+    fn await_processor(&self) {}
 }
 
 struct TimerPopRecord {

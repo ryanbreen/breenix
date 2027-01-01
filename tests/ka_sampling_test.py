@@ -47,7 +47,7 @@ mod time {
 }
 mod signal { pub mod types {
     #[derive(Default)]
-    pub struct ThreadUsage { pub load: std::sync::atomic::AtomicU64, pub ready_at: std::sync::atomic::AtomicU64 }
+    pub struct ThreadUsage { pub load: std::sync::atomic::AtomicU64 }
     pub fn monotonic_nanos() -> u64 { crate::time::read() }
 } }
 mod thread {

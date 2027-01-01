@@ -399,17 +399,23 @@ impl Held {
         CURRENT[cpu].store(current, Ordering::Release);
         let bit = 1u64 << cpu;
         let seen = super::QUEUED_CPUS.load(Ordering::Relaxed);
-        // Only the holder of this lock changes the bit. x86_64 gets its barrier from the write.
-        let (was, is) = if cfg!(target_arch = "aarch64") && (seen & bit != 0) == (len != 0) {
-            (seen, seen)
-        } else if len != 0 {
-            let was = super::QUEUED_CPUS.fetch_or(bit, Ordering::Release);
-            (was, was | bit)
-        } else {
-            let was = super::QUEUED_CPUS.fetch_and(!bit, Ordering::Release);
-            (was, was & !bit)
+        let publish = || {
+            if len != 0 {
+                let was = super::QUEUED_CPUS.fetch_or(bit, Ordering::Release);
+                (was, was | bit)
+            } else {
+                let was = super::QUEUED_CPUS.fetch_and(!bit, Ordering::Release);
+                (was, was & !bit)
+            }
         };
-        super::pressure::queued(cpu, was, is);
+        // Only the holder of this lock changes the bit. x86_64 gets its barrier from the write.
+        let (was, is) = if (seen & bit != 0) != (len != 0) {
+            super::pressure::queued(cpu, publish)
+        } else if cfg!(target_arch = "aarch64") {
+            (seen, seen)
+        } else {
+            publish()
+        };
         if super::pressure::watched() {
             let runs = self.state().pending_next.or(self.state().current_thread);
             let stall = runs.and_then(|tid| self.thread(tid)).map_or(0, |thread| thread.signals.usage.stall.load(Ordering::Relaxed));
@@ -1091,7 +1097,7 @@ fn expire_heap(local: &mut Held, mut source: Option<&mut Held>, now: u64, work: 
         thread.state = ThreadState::Ready;
         WAKE_SITE_TIMER.fetch_add(1, Ordering::Relaxed);
         record_ready_site(tid, READY_SITE_TIMER);
-        thread.set_load(true);
+        thread.await_processor();
         thread.wake_time_ns = None;
         if !was_blocked_on_io {
             thread.blocked_in_syscall = false;

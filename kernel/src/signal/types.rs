@@ -357,7 +357,8 @@ pub struct ThreadUsage {
     /// How often, and for how many ticks of the counter, it waited for a processor, and then by
     /// `scheduler::pressure::Delay`.
     pub delays: [[AtomicU64; 2]; 4],
-    /// The counter when the thread began to wait for a processor, or 0.
+    /// The counter when the thread became ready (`Thread::await_processor`), or 0 once it runs or
+    /// is blocked.
     pub ready_at: AtomicU64,
 }
 impl ThreadUsage {
@@ -1292,10 +1293,6 @@ impl ThreadSignals {
             let kernel = self.kernel_ticks_at(now).saturating_sub(charged).min(ran);
             self.kernel_charged.store(charged + kernel, Ordering::Relaxed);
             self.cpu_clock.store(if stop { 0 } else { (now << 1) | 1 }, Ordering::Release);
-            if stop {
-                // For a thread that is still ready. Another's wait begins when it is woken.
-                self.usage.ready_at.store(now, Ordering::Relaxed);
-            }
             let hz = crate::time::tsc::frequency_hz();
             // Nanoseconds as differences of whole-count conversions, so
             // rounding is not lost charge by charge.

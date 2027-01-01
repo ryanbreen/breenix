@@ -1408,8 +1408,16 @@ impl Thread {
         super::usage::set_active(&self.signals.usage, active);
     }
 
+    /// A thread that ran, or was blocked, is ready: it waits for a processor from here on.
+    #[inline]
+    pub fn await_processor(&self) {
+        self.signals.usage.ready_at.store(crate::time::tsc::read_tsc(), Ordering::Relaxed);
+        self.set_load(true);
+    }
+
     pub fn block_timer_cpu(&self) {
         self.signals.usage.blocked_out.store(true, Ordering::Relaxed);
+        self.signals.usage.ready_at.store(0, Ordering::Relaxed);
         self.set_load(self.uninterruptible_io);
         self.stop_timer_cpu();
     }
@@ -2502,7 +2510,9 @@ impl Thread {
     pub fn set_ready(&mut self) {
         self.stop_timer_cpu();
         if self.state != ThreadState::Terminated {
-            self.set_load(true);
+            if self.state != ThreadState::Ready {
+                self.await_processor();
+            }
             #[cfg(target_arch = "aarch64")]
             self.wait_site.clear();
             self.state = ThreadState::Ready;

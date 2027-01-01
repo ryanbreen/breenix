@@ -181,11 +181,7 @@ struct Due(AtomicU64);
 pub fn set_active(usage: &crate::signal::types::ThreadUsage, active: bool) {
     let word = usage.load.load(Relaxed);
     if (word & 1 == 1) != active {
-        let now = crate::time::tsc::read_tsc();
-        if active {
-            usage.ready_at.store(now, Relaxed);
-        }
-        let word = if now < DUE.0.load(Relaxed) { word ^ 1 } else { past_due(word, active) };
+        let word = if crate::time::tsc::read_tsc() < DUE.0.load(Relaxed) { word ^ 1 } else { past_due(word, active) };
         usage.load.store(word, Relaxed);
     }
 }
@@ -248,7 +244,11 @@ pub fn switched_out() {
 pub fn admit(t: &super::thread::Thread) {
     if !t.signals.usage.idle.load(Relaxed) && !t.signals.usage.admitted.swap(true, Relaxed) {
         // Its record is of a thread that was no load until now.
-        set_active(&t.signals.usage, !t.state.is_blocked());
+        if t.is_runnable() {
+            t.await_processor();
+        } else {
+            set_active(&t.signals.usage, !t.state.is_blocked());
+        }
         CREATED.increment();
         if let Some(pid) = t.owner_pid {
             LAST.store(pid, Relaxed);

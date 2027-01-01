@@ -4937,6 +4937,7 @@ fn dispatch_thread_locked(
                     trace_dispatch_redirect(thread_id, TRACE_REDIRECT_TTBR_PM_LOCK_BUSY);
                     if let Some(thread) = sched.get_thread_mut(thread_id) {
                         thread.state = ThreadState::Ready;
+                        thread.await_processor();
                     }
                     let current_before = setup_idle_return_locked(sched, frame, cpu_id);
                     record_idle_redirect(
@@ -5183,6 +5184,7 @@ fn dispatch_thread_locked(
                 // drops threads that appear to be running on any CPU.
                 if let Some(thread) = sched.get_thread_mut(thread_id) {
                     thread.state = ThreadState::Ready;
+                    thread.await_processor();
                 }
                 let current_before = setup_idle_return_locked(sched, frame, cpu_id);
                 record_idle_redirect(
