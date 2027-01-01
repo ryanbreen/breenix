@@ -122,10 +122,11 @@ impl BlockDevice for Disk {
 fn at(tick: i64) -> Time { Time { seconds: tick, nanos: 5 } }
 
 /// The bytes of page `page` where the file has it: one page in 61 is not 00,
-/// so that the images stay small.
+/// and past the first 100,000 extents only in two runs of 128, so that
+/// the images stay small on a host that fills short holes.
 fn content(page: u64) -> [u8; BLOCK_SIZE] {
     let mut bytes = [0; BLOCK_SIZE];
-    if page % 61 == 0 {
+    if page % 61 == 0 && (page < 200_000 || matches!(page / RUN % 128, 5 | 66)) {
         for (n, chunk) in bytes.chunks_mut(8).enumerate() {
             chunk.copy_from_slice(&(page * 512 + n as u64 + 1).to_le_bytes());
         }
