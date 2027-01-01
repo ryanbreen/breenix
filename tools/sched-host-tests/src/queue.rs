@@ -58,6 +58,8 @@ thread_local! {
     static DISPATCH_DURING_REMOTE_LOCK: Cell<bool> = const { Cell::new(false) };
     static DISPATCHES_OWED_ON_A: Cell<usize> = const { Cell::new(0) };
     static NOW_NS: Cell<u64> = const { Cell::new(0) };
+    /// The CPU's own timer as last set, and the locks held then.
+    static ARMED: Cell<Option<(usize, u64)>> = const { Cell::new(None) };
     static ACQUISITIONS: Cell<usize> = const { Cell::new(0) };
     /// Bit `n`: CPU `n` has stopped entering the scheduler.
     static STALLED: Cell<u64> = const { Cell::new(0) };
@@ -216,6 +218,12 @@ fn idle_looks_again(_: usize) -> bool {
 
 fn send_elidable_resched_outside_scheduler_lock(cpu: usize) {
     send_sgi_outside_scheduler_lock(crate::arch_impl::aarch64::constants::SGI_RESCHEDULE, cpu);
+}
+
+/// `scheduler::arm_own_deadline`: the timer is set with no lock held.
+fn arm_own_deadline(cpu: usize) {
+    assert!(cpu == current_cpu_id_raw() && !RQ_LOCKS[cpu].is_locked());
+    ARMED.set(Some((cpu, next_deadline(cpu))));
 }
 
 fn online_cpus() -> usize {
@@ -487,6 +495,51 @@ fn idle_steal_leaves_lone_runner_alone_and_real_wake_kicks_once() {
         apply_isr_wakeups(&mut runner.0);
         assert_eq!(runner.0.queue().front(), Some(&TID));
         assert_eq!(idle_traffic, (0, 0), "(reschedule SGIs, owed dispatches) on CPU A");
+    });
+}
+
+/// A CPU sets its timer when its earliest deadline becomes another one, and when it
+/// leaves idle, and not at every release. An entry that times out nothing any more does
+/// not become the earliest.
+#[test]
+fn a_cpu_sets_its_timer_for_another_earliest_deadline() {
+    fixture(|| {
+        let armed = || ARMED.take();
+        let mut held = Dispatch::try_local(0).unwrap();
+        held.0.heap().reserve_total(4).unwrap();
+        drop(held);
+        assert_eq!(armed(), None, "set for no deadline");
+        let sleep = |at: u64| {
+            let mut held = Dispatch::try_local(0).unwrap();
+            held.0.state().current_thread = Some(TID);
+            let thread = held.0.thread(TID).unwrap();
+            thread.state = ThreadState::BlockedOnTimer;
+            thread.wake_time_ns = Some(at);
+            held.0.heap().push(Reverse((at, TID)), |_, _| true);
+        };
+        sleep(3_000);
+        assert_eq!(armed(), Some((0, 3_000)));
+        drop(Dispatch::try_local(0).unwrap());
+        assert_eq!(armed(), None, "set again for the same deadline");
+        // Woken before its time, the thread sleeps to a later one each time.
+        sleep(4_000);
+        sleep(5_000);
+        assert_eq!(armed(), None);
+        CPU.set(1);
+        drop(try_remote(0).unwrap());
+        assert_eq!(armed(), None, "set by another CPU");
+        CPU.set(0);
+        NOW_NS.set(3_000);
+        let mut held = Dispatch::try_local(0).unwrap();
+        expire_timers(&mut held.0);
+        drop(held);
+        assert_eq!(armed(), Some((0, 5_000)), "set for a wait that had ended");
+        for idle in [true, false] {
+            let mut held = Dispatch::try_local(0).unwrap();
+            held.0.state().idle_thread = if idle { TID } else { OTHER_TID };
+            drop(held);
+            assert_eq!(armed(), (!idle).then_some((0, 5_000)));
+        }
     });
 }
 

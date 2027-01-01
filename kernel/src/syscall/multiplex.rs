@@ -429,11 +429,6 @@ impl WaitSet {
         let already_ready = !self.still_registered()
             || asked.wall_clock.as_ref().is_some_and(WallClockWait::moved)
             || signaled();
-        // A descriptor deadline must not wait for the regular scheduler tick.
-        // Preemption is disabled until the blocked state and one-shot are armed.
-        if !already_ready && wake != u64::MAX {
-            crate::time::wakeup::arm(wake);
-        }
         let mut interrupted = false;
         // The thread ends its wait itself, with nobody having made it runnable.
         let mut awake = already_ready;

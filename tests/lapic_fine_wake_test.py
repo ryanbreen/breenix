@@ -57,6 +57,18 @@ fn main(){
  assert_eq!(apic::COUNT.load(Ordering::Relaxed),2750); // No waiter cleanup is required.
  NOW.with(|n|n.set(13_000_000));wakeup::fire();assert_eq!(TICKS.load(Ordering::Relaxed),1);assert_eq!(apic::LVT.load(Ordering::Relaxed),(1<<17)|32);assert_eq!(apic::COUNT.load(Ordering::Relaxed),5000);
  assert_eq!(IPIS.load(Ordering::Relaxed),2,"regular tick lost its scheduling epilogue");
+ // The scheduler's deadline on a busy CPU: an interrupt of its own, and no tick.
+ CPU.with(|c|c.set(1));NOW.with(|n|n.set(20_000_000));
+ wakeup::wake_scheduler(20_400_000);
+ assert_eq!(apic::COUNT.load(Ordering::Relaxed),400);assert_eq!(apic::LVT.load(Ordering::Relaxed),0x50);
+ NOW.with(|n|n.set(20_400_000));wakeup::fire();assert_eq!(FINE.load(Ordering::Relaxed),1);assert_eq!(TICKS.load(Ordering::Relaxed),1);assert_eq!(IPIS.load(Ordering::Relaxed),3);
+ assert_eq!(apic::COUNT.load(Ordering::Relaxed),2600);
+ // On an idle CPU the tick moves there, later or sooner, and gives back the time.
+ wakeup::idle_wait(24_000_000);assert_eq!(apic::COUNT.load(Ordering::Relaxed),3600);
+ NOW.with(|n|n.set(24_000_000));wakeup::fire();assert_eq!(TICKS.load(Ordering::Relaxed),2);assert_eq!(apic::COUNT.load(Ordering::Relaxed),5000);
+ wakeup::idle_wait(25_000_000);assert_eq!(apic::COUNT.load(Ordering::Relaxed),1000);assert!(!wakeup::idle_is_regular());
+ NOW.with(|n|n.set(25_000_000));wakeup::fire();assert_eq!(TICKS.load(Ordering::Relaxed),3);assert_eq!(apic::LVT.load(Ordering::Relaxed),(1<<17)|32);
+ wakeup::idle_wait(u64::MAX);assert_eq!(apic::COUNT.load(Ordering::Relaxed),5000);assert!(wakeup::idle_is_regular());
 }
 '''.replace('DEADLINES', str(ROOT / 'kernel/src/time/deadlines.rs')).replace('CLOCKEVENT', str(ROOT / 'kernel/src/arch_impl/x86_64/apic/clockevent.rs')).replace('DRIVER', driver)
         with tempfile.TemporaryDirectory(prefix='lapic-fine-') as directory:

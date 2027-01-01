@@ -215,6 +215,11 @@ pub trait SyscallFrame {
 pub trait TimerOps {
     /// Advance this CPU's next interrupt to service a monotonic sleep deadline.
     fn request_wakeup(deadline_ns: u64) -> bool;
+
+    /// Interrupt this CPU by `deadline_ns`, the scheduler's earliest deadline
+    /// here, which is before the next regular tick. It is not kept: after
+    /// another interrupt of the timer the scheduler asks again.
+    fn wake_scheduler(deadline_ns: u64);
     /// Read the current timestamp counter value.
     fn read_timestamp() -> u64;
 
