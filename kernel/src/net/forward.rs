@@ -19,7 +19,7 @@ use super::icmpv6;
 use super::ip::Ip;
 use super::ipv4::{self, Ipv4Packet, IPV4_HEADER_MIN_SIZE};
 use super::ipv6::{self, Ipv6Packet};
-use super::{inet6, NetConfig, Toward, TxError, Way};
+use super::{inet6, NetConfig, Toward, TxError, Way, Wish};
 use crate::sync::IrqSpinLock;
 
 /// Network unreachable, and too big to go on whole (RFC 792).
@@ -33,6 +33,8 @@ pub enum Setting {
     Forwards4,
     Forwards6,
     Redirects,
+    /// Whether this host answers for the neighbors that `proxies` has for IPv6.
+    ProxyNdp,
 }
 
 /// Whose setting it is: of all interfaces, of new ones, or of one.
@@ -44,7 +46,7 @@ pub enum Place {
     Loopback,
 }
 
-static SETTINGS: IrqSpinLock<[[i32; 4]; 3]> = IrqSpinLock::new([[0; 4], [0; 4], [1; 4]]);
+static SETTINGS: IrqSpinLock<[[i32; 4]; 4]> = IrqSpinLock::new([[0; 4], [0; 4], [1; 4], [0; 4]]);
 
 pub fn get(setting: Setting, place: Place) -> i32 {
     SETTINGS.lock()[setting as usize][place as usize]
@@ -60,7 +62,7 @@ pub fn set(setting: Setting, place: Place, value: i32) {
         let spreads = match setting {
             Setting::Forwards4 => before != value,
             Setting::Forwards6 => true,
-            Setting::Redirects => false,
+            Setting::Redirects | Setting::ProxyNdp => false,
         };
         if place == Place::All && spreads {
             *row = [value; 4];
@@ -179,7 +181,8 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
             options => options,
         }
     };
-    let Some(Way { link, source, toward: Toward::Next(next_hop) }) = cfg.way([0; 4], to, None) else {
+    let wish = Wish { came: Some((ip.link, from)), ..Wish::default() };
+    let Some(way @ Way { link, source, toward: Toward::Next(next_hop), .. }) = cfg.way([0; 4], to, wish) else {
         tell(came, (ICMP_DEST_UNREACHABLE, NO_ROUTE), 0, pass.answer());
         return Mib::IpOutNoRoutes;
     };
@@ -188,7 +191,7 @@ pub fn forward4(cfg: &NetConfig, ip: &Ipv4Packet, pass: &mut Pass, journey: &mut
         return Mib::IpInHdrErrors;
     }
     // One that came in fragments may leave in as many.
-    let mtu = cfg.mtu_by(link);
+    let mtu = cfg.mtu_of(&way);
     let most = pass.joined.map_or(mtu, |longest| longest.min(mtu));
     if pass.joined.is_none() && ip.bytes.len() > usize::from(most) && ip.flags_fragment & DONT_FRAGMENT != 0 {
         tell(came, (ICMP_DEST_UNREACHABLE, FRAGMENTATION_NEEDED), most.into(), pass.answer());
@@ -257,7 +260,7 @@ pub fn forward6(ip: &Ipv6Packet, pass: &mut Pass, journey: &mut Journey) -> Mib 
         tell((icmpv6::TIME_EXCEEDED, 0), 0, pass.answer());
         return Mib::IpInHdrErrors;
     }
-    let mtu = inet6::link_mtu(link);
+    let mtu = inet6::mtu_toward(None, &ip.dst, link.into());
     if pass.joined.is_none() && ip.bytes.len() > usize::from(mtu) {
         tell((icmpv6::PACKET_TOO_BIG, 0), mtu.into(), pass.answer());
         return Mib::IpFragFails;

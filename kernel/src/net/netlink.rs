@@ -9,7 +9,7 @@
 use alloc::vec::Vec;
 
 use super::bonding::{Change, Shown};
-use super::interface::{self, Kind, Link, Name, Tunnel, IFNAMSIZ};
+use super::interface::{self, Kind, Link, Name, Rule, Tunnel, WhichRule, IFNAMSIZ};
 use super::ip::Ip;
 use super::ipv6;
 use super::link_layer::{ARPHRD_ETHER, ARPHRD_LOOPBACK, ARPHRD_NONE};
@@ -37,6 +37,11 @@ pub const GET_ROUTE: u16 = 26;
 pub const NEW_NEIGHBOR: u16 = 28;
 pub const DELETE_NEIGHBOR: u16 = 29;
 pub const GET_NEIGHBOR: u16 = 30;
+pub const NEW_RULE: u16 = 32;
+pub const DELETE_RULE: u16 = 33;
+pub const GET_RULE: u16 = 34;
+const NEW_STATISTICS: u16 = 92;
+pub const GET_STATISTICS: u16 = 94;
 
 // Flags of a request, and of an answer.
 const REQUEST: u16 = 0x1;
@@ -66,6 +71,7 @@ const GROUP_LINK: u32 = 1;
 const GROUP_NEIGHBOR: u32 = 3;
 const GROUP_IPV4_ADDRESS: u32 = 5;
 const GROUP_IPV4_ROUTE: u32 = 7;
+const GROUP_IPV4_RULE: u32 = 8;
 const GROUP_IPV6_ADDRESS: u32 = 9;
 const GROUP_IPV6_ROUTE: u32 = 11;
 pub const GROUPS: u32 = 39;
@@ -751,14 +757,46 @@ impl LinkRow {
             if let Some(bond) = &self.bond {
                 m.nested(IFLA_LINKINFO, |m| bond_info(m, bond));
             }
-            if let Some(counts) = self.statistics {
-                let mut bytes = [0; 25 * 8];
-                for (to, count) in bytes.chunks_mut(8).zip(counts) {
-                    to.copy_from_slice(&count.to_ne_bytes());
-                }
-                m.attribute(IFLA_STATS64, &bytes);
+            if let Some(counts) = &self.statistics {
+                m.attribute(IFLA_STATS64, &link_stats(counts));
             }
         });
+    }
+
+    /// The same counters, by a request for them alone.
+    pub fn write_statistics(&self, answer: &mut Answer, to: impl Into<To>, mask: u32) {
+        answer.message(to, NEW_STATISTICS, 0, |m| {
+            for part in [0, self.index as u32, mask] {
+                m.put(&part.to_ne_bytes());
+            }
+            if let Some(counts) = self.statistics.as_ref().filter(|_| mask & STATISTICS_OF_LINK != 0) {
+                m.attribute(IFLA_STATS_LINK_64, &link_stats(counts));
+            }
+        });
+    }
+}
+
+/// `struct if_stats_msg`, the first of what it can ask for, and the attribute that has
+/// that.
+const STATISTICS_HEADER: usize = 12;
+const STATISTICS_OF_LINK: u32 = 1;
+const IFLA_STATS_LINK_64: u16 = 1;
+
+/// `struct rtnl_link_stats64`.
+fn link_stats(counts: &[u64; 18]) -> [u8; 25 * 8] {
+    let mut bytes = [0; 25 * 8];
+    for (to, count) in bytes.chunks_mut(8).zip(counts) {
+        to.copy_from_slice(&count.to_ne_bytes());
+    }
+    bytes
+}
+
+/// Whose counters a request is for, and which.
+pub fn statistics(request: &Request) -> Result<(i32, u32), Refusal> {
+    let (fixed, _) = Attributes::after(request.body(), STATISTICS_HEADER)?;
+    match (word(fixed, 4) as i32, word(fixed, 8)) {
+        (_, 0) => Err(malformed("The request names no counters")),
+        asked => Ok(asked),
     }
 }
 
@@ -989,6 +1027,7 @@ const RTA_OIF: u16 = 4;
 const RTA_GATEWAY: u16 = 5;
 const RTA_PRIORITY: u16 = 6;
 const RTA_PREFSRC: u16 = 7;
+const RTA_METRICS: u16 = 8;
 const RTA_CACHEINFO: u16 = 12;
 const RTA_TABLE: u16 = 15;
 const RTA_MARK: u16 = 16;
@@ -999,10 +1038,19 @@ const RTA_IP_PROTO: u16 = 27;
 const RTA_SPORT: u16 = 28;
 const RTA_DPORT: u16 = 29;
 
+// What is in RTA_METRICS: what the path's own MTU does not change, and the MTU.
+const RTAX_LOCK: u16 = 1;
+const RTAX_MTU: u16 = 2;
+
 /// rtnetlink(7)'s routing tables: the one of routes, and the one of this host's
 /// own addresses.
-pub const TABLE_MAIN: u32 = 254;
-pub const TABLE_LOCAL: u32 = 255;
+pub const TABLE_MAIN: u32 = interface::MAIN;
+pub const TABLE_LOCAL: u32 = interface::LOCAL;
+
+/// The byte for a table whose number may not fit one (`RT_TABLE_COMPAT`).
+fn short_table(table: u32) -> u8 {
+    u8::try_from(table).unwrap_or(252)
+}
 
 // Kinds of routes.
 const RTN_UNSPEC: u8 = 0;
@@ -1032,10 +1080,30 @@ pub struct RouteRequest {
     pub metric: Option<u32>,
     /// The address to send from.
     pub source: Option<Ip>,
+    /// The longest packet, 0 for the link's.
+    pub mtu: Option<u32>,
+    /// The mark of a packet whose way is looked up.
+    pub mark: u32,
     /// In seconds.
     pub expires: Option<u32>,
     /// Whether the gateway counts as a neighbor though no route says so.
     pub on_link: bool,
+}
+
+/// The MTU in a route's metrics.
+fn route_mtu(metrics: Attributes, least: u32) -> Result<Option<u32>, Refusal> {
+    for (kind, data) in metrics.iter() {
+        let value = data.first_chunk::<4>().ok_or(malformed("A number is cut short"))?;
+        match (kind, u32::from_ne_bytes(*value)) {
+            (0 | RTAX_MTU, _) | (RTAX_LOCK, 0) => {}
+            (RTAX_LOCK, _) => return Err(unsupported("A route's MTU takes what a router says of the path here")),
+            _ => return Err(unsupported("A route has an MTU here, and no other metrics")),
+        }
+    }
+    match metrics.number(RTAX_MTU)? {
+        Some(mtu) if mtu != 0 && mtu < least => Err(unsupported("The MTU is less than each link has to take")),
+        mtu => Ok(mtu),
+    }
 }
 
 impl RouteRequest {
@@ -1046,17 +1114,20 @@ impl RouteRequest {
         };
         let set = request.kind == NEW_ROUTE;
         let known: &[u16] = match request.kind {
-            NEW_ROUTE => &[RTA_DST, RTA_OIF, RTA_GATEWAY, RTA_PRIORITY, RTA_TABLE, RTA_PREF, RTA_EXPIRES, RTA_CACHEINFO],
-            DELETE_ROUTE => &[
+            NEW_ROUTE | DELETE_ROUTE => &[
                 RTA_DST, RTA_OIF, RTA_GATEWAY, RTA_PRIORITY, RTA_TABLE, RTA_PREF, RTA_EXPIRES, RTA_CACHEINFO, RTA_PREFSRC,
+                RTA_METRICS,
             ],
-            // No rule here looks at a packet's mark, user, or ports.
+            // No rule here looks at a packet's user or ports.
             _ => &[RTA_DST, RTA_SRC, RTA_OIF, RTA_TABLE, RTA_MARK, RTA_UID, RTA_IP_PROTO, RTA_SPORT, RTA_DPORT],
         };
         if attributes.get(RTA_IIF).is_some() {
             return Err(unsupported("The way of a packet that another host sent is not told here"));
         }
-        attributes.only(known, "A route has a destination, a gateway, a device, a metric, and an end here, and no more")?;
+        attributes.only(
+            known,
+            "A route has a destination, a gateway, a device, a source, a metric, an MTU, and an end here, and no more",
+        )?;
         let any = if family == AF_INET6 { Ip::ANY_V6 } else { Ip::ANY_V4 };
         if !matches!(family, AF_INET | AF_INET6) {
             return Err(unsupported("The address family has no routes here"));
@@ -1096,7 +1167,12 @@ impl RouteRequest {
             gateway: gateway.filter(|gateway| !gateway.is_any()),
             index: attributes.number(RTA_OIF)?.map(|index| index as i32),
             metric: attributes.number(RTA_PRIORITY)?,
-            source,
+            source: source.filter(|source| request.kind == GET_ROUTE || !source.is_any()),
+            mtu: match attributes.nest(RTA_METRICS)? {
+                Some(metrics) => route_mtu(metrics, if family == AF_INET6 { ipv6::MIN_MTU as u32 } else { interface::MIN_MTU })?,
+                None => None,
+            },
+            mark: attributes.number(RTA_MARK)?.unwrap_or(0),
             expires: attributes.number(RTA_EXPIRES)?.filter(|seconds| *seconds != 0),
             on_link: word(fixed, 8) & RTNH_F_ONLINK != 0,
         })
@@ -1132,6 +1208,8 @@ pub struct RouteRow {
     pub index: Option<i32>,
     pub metric: Option<u32>,
     pub source: Option<Ip>,
+    /// The longest packet, 0 for the link's.
+    pub mtu: u32,
     /// The seconds left.
     pub expires: Option<u32>,
     /// RFC 4191's: 1 is high, 0 medium, and -1 low.
@@ -1146,7 +1224,7 @@ impl RouteRow {
     pub fn write(&self, answer: &mut Answer, to: impl Into<To>) {
         answer.message(to, NEW_ROUTE, 0, |m| {
             let (_, _, family) = octets(&self.to);
-            m.put(&[family, self.len, 0, 0, self.table as u8, self.protocol, self.scope, self.kind]);
+            m.put(&[family, self.len, 0, 0, short_table(self.table), self.protocol, self.scope, self.kind]);
             let flags = [(self.looked_up, RTM_F_CLONED), (self.on_link, RTNH_F_ONLINK)];
             m.put(&flags.iter().filter(|(on, _)| *on).fold(0, |all, (_, flag)| all | flag).to_ne_bytes());
             m.number(RTA_TABLE, self.table);
@@ -1155,6 +1233,9 @@ impl RouteRow {
             }
             if let Some(metric) = self.metric {
                 m.number(RTA_PRIORITY, metric);
+            }
+            if self.mtu != 0 {
+                m.nested(RTA_METRICS, |m| m.number(RTAX_MTU, self.mtu));
             }
             for (kind, ip) in [(RTA_GATEWAY, &self.gateway), (RTA_PREFSRC, &self.source)] {
                 if let Some(ip) = ip {
@@ -1179,6 +1260,127 @@ impl RouteRow {
 }
 
 // ---------------------------------------------------------------------------
+// Rules
+
+/// `struct fib_rule_hdr`.
+const RULE_HEADER: usize = 12;
+const FRA_DST: u16 = 1;
+const FRA_SRC: u16 = 2;
+const FRA_IIFNAME: u16 = 3;
+const FRA_PRIORITY: u16 = 6;
+const FRA_FWMARK: u16 = 10;
+const FRA_SUPPRESS_PREFIXLEN: u16 = 14;
+const FRA_TABLE: u16 = 15;
+const FRA_FWMASK: u16 = 16;
+const FRA_OIFNAME: u16 = 17;
+const FRA_PROTOCOL: u16 = 21;
+// What a rule does: look in its table, or refuse the packet.
+const FR_ACT_UNSPEC: u8 = 0;
+const FR_ACT_TO_TBL: u8 = 1;
+const FR_ACT_UNREACHABLE: u8 = 7;
+// Its flags: it takes what the rest of it does not name, and its interface is not there.
+const FIB_RULE_INVERT: u32 = 2;
+const FIB_RULE_IIF_DETACHED: u32 = 8;
+const FIB_RULE_OIF_DETACHED: u32 = 0x10;
+/// The value of an attribute that says nothing.
+const NOTHING: u32 = u32::MAX;
+
+/// A rule to set or to take away, as the request has it: what is left out is absent.
+pub fn rule(request: &Request) -> Result<WhichRule, Refusal> {
+    let (fixed, attributes) = Attributes::after(request.body(), RULE_HEADER)?;
+    let [family, to_len, from_len, tos, table, _, _, action, ..] = *fixed else { return Err(EINVAL.into()) };
+    if family != AF_INET {
+        return Err(unsupported("IPv4 alone has rules here"));
+    }
+    attributes.only(
+        &[
+            FRA_DST, FRA_SRC, FRA_IIFNAME, FRA_PRIORITY, FRA_FWMARK, FRA_SUPPRESS_PREFIXLEN, FRA_TABLE, FRA_FWMASK,
+            FRA_OIFNAME, FRA_PROTOCOL,
+        ],
+        "A rule looks at addresses, interfaces, and marks here, and names a table, and no more",
+    )?;
+    if tos != 0 {
+        return Err(unsupported("A rule does not look at the type of service here"));
+    }
+    let net = |kind: u16, bits: u8| match attributes.address(kind, family)?.and_then(|ip| ip.as_v4()) {
+        _ if bits > 32 => Err(malformed("The prefix is longer than the address")),
+        None if bits != 0 => Err(malformed("An address is missing")),
+        ip => Ok(ip.map(|ip| (ip, bits))),
+    };
+    let named = |name: Option<Name>| name.filter(|name| !interface::text(name).is_empty());
+    let mark = attributes.number(FRA_FWMARK)?;
+    let number = attributes.number(FRA_TABLE)?.unwrap_or(table.into());
+    Ok(WhichRule {
+        priority: attributes.number(FRA_PRIORITY)?,
+        not: word(fixed, 8) & FIB_RULE_INVERT != 0,
+        from: net(FRA_SRC, from_len)?,
+        to: net(FRA_DST, to_len)?,
+        came: named(attributes.name(FRA_IIFNAME)?),
+        leaves: named(attributes.name(FRA_OIFNAME)?),
+        mark,
+        // A mark without a mask is the whole one.
+        mask: attributes.number(FRA_FWMASK)?.or(mark.filter(|mark| *mark != 0).map(|_| u32::MAX)),
+        table: match action {
+            FR_ACT_TO_TBL | FR_ACT_UNSPEC if number != 0 => Some(Some(number)),
+            FR_ACT_UNSPEC => None,
+            FR_ACT_TO_TBL if request.kind == DELETE_RULE => None,
+            FR_ACT_TO_TBL => return Err(malformed("A rule has to name a table")),
+            FR_ACT_UNREACHABLE => Some(None),
+            _ => return Err(unsupported("A rule names a table or is unreachable here")),
+        },
+        suppress: attributes.number(FRA_SUPPRESS_PREFIXLEN)?.filter(|most| *most != NOTHING),
+        protocol: attributes.byte(FRA_PROTOCOL)?.unwrap_or(0),
+    })
+}
+
+/// A rule as it is listed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuleRow {
+    pub v6: bool,
+    pub rule: Rule,
+    /// Whether the interfaces that it names are there.
+    pub comes: bool,
+    pub leaves: bool,
+}
+
+impl RuleRow {
+    pub fn write(&self, answer: &mut Answer, to: impl Into<To>) {
+        let rule = &self.rule;
+        answer.message(to, NEW_RULE, 0, |m| {
+            let family = if self.v6 { AF_INET6 } else { AF_INET };
+            let action = if rule.table.is_some() { FR_ACT_TO_TBL } else { FR_ACT_UNREACHABLE };
+            m.put(&[family, rule.to.1, rule.from.1, 0, short_table(rule.table.unwrap_or(0)), 0, 0, action]);
+            let flags = [
+                (rule.not, FIB_RULE_INVERT),
+                (!self.comes, FIB_RULE_IIF_DETACHED),
+                (!self.leaves, FIB_RULE_OIF_DETACHED),
+            ];
+            m.put(&flags.iter().filter(|(on, _)| *on).fold(0, |all, (_, flag)| all | flag).to_ne_bytes());
+            m.number(FRA_TABLE, rule.table.unwrap_or(0));
+            m.number(FRA_SUPPRESS_PREFIXLEN, rule.suppress.unwrap_or(NOTHING));
+            m.attribute(FRA_PROTOCOL, &[rule.protocol]);
+            for (kind, name) in [(FRA_IIFNAME, &rule.came), (FRA_OIFNAME, &rule.leaves)] {
+                if let Some(name) = name {
+                    m.text(kind, interface::text(name));
+                }
+            }
+            if rule.priority != 0 {
+                m.number(FRA_PRIORITY, rule.priority);
+            }
+            if (rule.mark, rule.mask) != (0, 0) {
+                m.number(FRA_FWMARK, rule.mark);
+                m.number(FRA_FWMASK, rule.mask);
+            }
+            for (kind, (ip, bits)) in [(FRA_DST, rule.to), (FRA_SRC, rule.from)] {
+                if bits != 0 {
+                    m.ip(kind, &ip.into());
+                }
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Neighbors
 
 /// `struct ndmsg`.
@@ -1197,24 +1399,25 @@ pub struct NeighborRequest {
     /// One of `ndisc`'s NUD_* states.
     pub state: u16,
     pub mac: Option<[u8; 6]>,
+    /// It is one that this host answers for.
+    pub proxy: bool,
 }
 
 impl NeighborRequest {
     pub fn read(request: &Request) -> Result<Self, Refusal> {
         let (fixed, attributes) = Attributes::after(request.body(), NEIGHBOR_HEADER)?;
         // One to take away has what a list said of it.
-        if request.kind == NEW_NEIGHBOR && fixed[10] != 0 {
+        if request.kind == NEW_NEIGHBOR && fixed[10] & !NTF_PROXY != 0 {
             return Err(unsupported("A neighbor has no flags to set here"));
         }
         attributes.only(&[NDA_DST, NDA_LLADDR], "A neighbor has an address and a hardware address here, and no more")?;
         let ip = attributes.address(NDA_DST, fixed[0])?.ok_or(malformed("An address is missing"))?;
         let mac = attributes.get(NDA_LLADDR).map(hardware).transpose()?;
-        Ok(Self { index: word(fixed, 4) as i32, ip, state: half(fixed, 8), mac })
+        Ok(Self { index: word(fixed, 4) as i32, ip, state: half(fixed, 8), mac, proxy: fixed[10] & NTF_PROXY != 0 })
     }
 }
 
-/// Whether a list is to have the neighbors this host answers for: it does for
-/// none.
+/// Whether a list is to have the neighbors this host answers for, and no others.
 pub fn wants_proxies(request: &Request) -> bool {
     request.body().get(10).is_some_and(|flags| flags & NTF_PROXY != 0)
 }
@@ -1227,6 +1430,8 @@ pub struct NeighborRow {
     pub mac: Option<[u8; 6]>,
     pub state: u16,
     pub router: bool,
+    /// This host answers for it: on each link for the index 0.
+    pub proxy: bool,
 }
 
 impl NeighborRow {
@@ -1236,7 +1441,8 @@ impl NeighborRow {
             m.put(&[family, 0, 0, 0]);
             m.put(&self.index.to_ne_bytes());
             m.put(&self.state.to_ne_bytes());
-            m.put(&[if self.router { NTF_ROUTER } else { 0 }, RTN_UNICAST]);
+            let flags = if self.router { NTF_ROUTER } else { 0 } | if self.proxy { NTF_PROXY } else { 0 };
+            m.put(&[flags, RTN_UNICAST]);
             m.ip(NDA_DST, &self.ip);
             if let Some(mac) = &self.mac {
                 m.attribute(NDA_LLADDR, mac);
@@ -1256,6 +1462,7 @@ pub enum Row {
     Address(AddressRow),
     Route(RouteRow),
     Neighbor(NeighborRow),
+    Rule(RuleRow),
 }
 
 impl Row {
@@ -1267,6 +1474,7 @@ impl Row {
             Self::Address(row) => of(&row.ip, GROUP_IPV4_ADDRESS, GROUP_IPV6_ADDRESS),
             Self::Route(row) => of(&row.to, GROUP_IPV4_ROUTE, GROUP_IPV6_ROUTE),
             Self::Neighbor(_) => GROUP_NEIGHBOR,
+            Self::Rule(_) => GROUP_IPV4_RULE,
         }
     }
 
@@ -1281,6 +1489,7 @@ impl Row {
                     && (a.kind, a.gateway, a.index, a.protocol) == (b.kind, b.gateway, b.index, b.protocol)
             }
             (Self::Neighbor(a), Self::Neighbor(b)) => (a.index, a.ip) == (b.index, b.ip),
+            (Self::Rule(a), Self::Rule(b)) => a.rule == b.rule,
             _ => false,
         }
     }
@@ -1313,6 +1522,7 @@ impl Row {
             Self::Address(row) => row.write(&mut answer, to),
             Self::Route(row) => row.write(&mut answer, to),
             Self::Neighbor(row) => row.write(&mut answer, to),
+            Self::Rule(row) => row.write(&mut answer, to),
         }
         answer.finish()?.pop().ok_or(ENOBUFS)
     }
@@ -1322,8 +1532,16 @@ impl Row {
 /// times count from 0, at `now`: a group, and the message for it. The kinds
 /// come in the order of `Row`, and what is gone before what is new.
 pub fn differences(before: &[Row], after: &[Row], now: u32, mut tell: impl FnMut(u32, Result<Vec<u8>, i32>)) {
-    for kind in [0, 1, 2, 3] {
-        let of = |row: &&Row| kind == match row { Row::Link(_) => 0, Row::Address(_) => 1, Row::Route(_) => 2, Row::Neighbor(_) => 3 };
+    for kind in 0..5 {
+        let of = |row: &&Row| {
+            kind == match row {
+                Row::Link(_) => 0,
+                Row::Address(_) => 1,
+                Row::Route(_) => 2,
+                Row::Neighbor(_) => 3,
+                Row::Rule(_) => 4,
+            }
+        };
         for old in before.iter().filter(of).filter(|old| !after.iter().any(|new| new.is(old))) {
             tell(old.group(), old.notice(now, true));
         }

@@ -177,6 +177,53 @@ there, nor under `/proc/sys/net/ipv4/conf/`. ifup(8) sets them.
 | `autoconf` | 1 makes addresses under routers' prefixes, and 0 makes none |
 | `use_tempaddr` | 0 makes no temporary addresses, 1 makes them, and 2 sends from them too |
 
+An IPv4 address by hand can have a scope and an end (`ip address add … scope link valid_lft 600
+preferred_lft 300`). One of scope `host` is a source for its own network alone, and one of scope
+`link` for what no router sends on. When the preferred time is over, new flows are from another
+address of the network, if it has one. When the valid time is over, the address goes, and the
+routes from it do. Two addresses of one network have the same scope. The ends of an address that
+DHCP gave are DHCP's: netlink does not change them.
+
+`lo` takes more addresses. Of an IPv4 network each host is this one, as with 127.0.0.0/8, and
+neighbors that ask for one on any port are answered. An IPv6 address there is that one host
+(`/128`) and not of the link alone. What an interface without an address sends is from another
+one's global address, which may be `lo`'s.
+
+## Routes, rules, and neighbors of others
+
+A route can say the address that its flows are from (`src`), the longest packet by it (`mtu`), and
+with IPv4 a table that is not the main one. When an address goes, so do the routes from it. TCP
+connections that are open send no longer packets than a new route takes.
+
+Rules (`ip rule`, `rule_table.rs`) say in which tables the way of an IPv4 packet is sought, and in
+which order. A rule looks at where the packet is from and to, the interface that it came by
+(`iif`, which is `lo` for what this host sends), the one that its socket is bound to (`oif`), and
+the socket's mark (`fwmark`, SO_MARK), or at all but those (`not`). It names a table, perhaps
+without the shortest prefixes of that (`suppress_prefixlength`), or refuses the packet
+(`unreachable`). While there are only the rules from the start, a look-up is one in the main
+table, as it would be without them.
+
+A socket without an address of its own looks for its way as from none, so a rule `from` an
+address takes what a program bound to that address, and the answers of a connection to it.
+
+`ip neighbor add proxy` names an address that this host answers for when somebody asks who has it
+(`proxies.rs`), so that it can send on what is to it. That takes `forwarding`. For IPv4 the way to the
+address must lead out by another interface than the question came by, and for IPv6 the setting
+`proxy_ndp` beside `accept_ra` must be 1. `arp -s ADDRESS MAC pub` names one too.
+
+What the kernel cannot obey it refuses, and says why:
+
+| Refused | Since |
+| --- | --- |
+| IPv6 rules, and IPv6 routes in another table | IPv6 has the main table alone |
+| Rules by type of service, port, protocol, or user, and `goto`, `blackhole`, and `prohibit` | A rule looks at none of these, and has one way to refuse |
+| Deleting the first rule, which is for this host's own addresses | They always go first |
+| `mtu lock`, and metrics other than the MTU | A route's MTU is lowered by what routers say of the path |
+| A route's MTU under 68 bytes, or 1,280 with IPv6 | Each link takes those |
+| Deleting 127.0.0.1 or `::1` | `lo` keeps them while it is up |
+
+There are at most 12 rules and 32 proxies, and the tables share the room for routes.
+
 ## Name servers and search domains
 
 `/proc/net/pnp` lists the name servers and the search domains that DHCP, DHCPv6,
@@ -257,6 +304,25 @@ kernel refuses one that could run past its end, go back, or read what it did not
 write, so a run ends after at most 4,096 steps. Other sockets take no program.
 There is no ring that a program shares with the kernel (`PACKET_RX_RING`): each
 packet is one call to recvmsg(2).
+
+## Lists of sockets
+
+sock_diag(7) lists the TCP, UDP, raw, UNIX, and packet sockets, and `ss`, `lsof`, and `fuser`
+ask it (`sock_diag.rs` finds them, and `diag.rs` has the messages). It tells of each socket's
+state, queues, memory, and owner, of a TCP one's figures, and of a UNIX one's peer and the
+inode of its path. `/proc/net/raw`, `/proc/net/raw6`, and `/proc/net/packet` are the older lists.
+
+A request can have a filter of addresses, ports, interfaces, marks, and states. It is a program, and
+the kernel checks it before it runs it: each step has to be whole, and may only lead further on, so a
+run takes no more steps than the program has. A user without CAP_NET_ADMIN sees every socket, as in
+`/proc/net/tcp`, but not the marks and the filters of packet sockets, and cannot ask by mark.
+One with it can close another's TCP, UDP, or raw socket (`ss -K`): its program gets ECONNABORTED.
+
+A list takes a few sockets at a time out of each table, and asks each for itself with no table
+held, so no sender waits for a long one.
+
+These differ from Linux: a TCP socket that is bound, and neither listens nor is connected, is not
+listed, and a UNIX datagram socket says 0 for what it sent and nobody read yet.
 
 ## Tunnel devices
 
@@ -346,8 +412,8 @@ the one that it is to looks at that header (RFC 8200). One to this host is never
 is taken when no segments are left, and otherwise its sender is told that this host does
 not know the header.
 
-Groups are not forwarded, and there are no routing tables but the one, no reverse path
-filter (`rp_filter`), and no answers for others (`proxy_arp`). Forwarded packets wait for
+Groups are not forwarded, and there are no reverse path filter (`rp_filter`) and no answers
+for all others (`proxy_arp`): each is named (see above). Forwarded packets wait for
 at most 64 unknown neighbors on an interface, and three for each.
 
 ## The firewall
@@ -466,7 +532,7 @@ The kernel keeps no rules over a restart, and nothing loads `/etc/nftables.conf`
 
 ## Notices of changes
 
-A netlink(7) socket that joins the groups for links, addresses, routes, or
+A netlink(7) socket that joins the groups for links, addresses, routes, rules, or
 neighbors is told of changes, whoever made them: a program, DHCP, a router, or a
 timer. `ip monitor` shows them. The kernel compares what there is with what there
 was after something changed, so what came and went at once is not told of, and a

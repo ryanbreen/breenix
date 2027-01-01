@@ -38,6 +38,15 @@ fn every_address_of_the_interface_is_answered_for_and_asked_from() {
     assert_eq!(sent[28..32], ALIAS_IP, "the reply is the alias's");
     receive(ARP_OP_REQUEST, (PEER_MAC, PEER_IP), [10, 0, 2, 99]);
     assert_eq!(transmitted().0, count, "answered for another host");
+    // But for one that it is to answer for, with its own hardware address.
+    *super::proxies::FOR.lock() = [10, 0, 2, 99];
+    receive(ARP_OP_REQUEST, (PEER_MAC, PEER_IP), [10, 0, 2, 99]);
+    let (count, sent) = transmitted();
+    assert_eq!((count, &sent[22..28], &sent[28..32]), (before + 2, &HOST_MAC[..], &[10, 0, 2, 99][..]));
+    // An answer about it is another host's.
+    receive(ARP_OP_REPLY, (PEER_MAC, PEER_IP), [10, 0, 2, 99]);
+    assert_eq!(transmitted().0, count);
+    *super::proxies::FOR.lock() = [0; 4];
 
     arp::request(Link::Ethernet(0), &[198, 51, 100, 9]).unwrap();
     assert_eq!(transmitted().1[28..32], ALIAS_IP, "asked from the address on that network");

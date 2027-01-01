@@ -168,6 +168,10 @@ pub mod control {
     pub fn tunnels() -> List<Tunnel, MAX_TUNNELS> {
         super::table().tunnel_list()
     }
+    /// No address here has an end.
+    pub fn end_addresses() -> Option<u64> {
+        None
+    }
 }
 /// The interface with this index.
 pub fn link_of(index: i32) -> Option<interface::Link> {
@@ -326,6 +330,9 @@ pub mod diag;
 pub mod own6;
 #[path = "../../../kernel/src/net/router6.rs"]
 pub mod router6;
+#[allow(dead_code)] // The ioctls and netlink use the rest.
+#[path = "../../../kernel/src/net/proxies.rs"]
+pub mod proxies;
 /// `kndiscd`'s part, played by the checks' clock: discovery runs again only at
 /// a deadline it was told of.
 pub mod nd_timer {

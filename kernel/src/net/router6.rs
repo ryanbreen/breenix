@@ -116,6 +116,10 @@ pub struct Route {
     pub until: u64,
     /// Its gateway is taken for a neighbor though no route says so.
     pub on_link: bool,
+    /// The address that its flows are from, while that is this host's.
+    pub source: Option<Addr>,
+    /// The longest packet by it, 0 for the interface's.
+    pub mtu: u16,
 }
 
 /// Where the packets of a route go first.
@@ -150,6 +154,9 @@ pub struct Which {
     pub metric: Option<u32>,
     /// Who set it, as `Route::protocol` has it.
     pub protocol: Option<u8>,
+    /// A source or an MTU is that of one set by hand.
+    pub source: Option<Addr>,
+    pub mtu: Option<u16>,
 }
 
 /// A router this host may send through.
@@ -286,6 +293,8 @@ pub struct Routes {
     prefixes: [Option<Prefix>; PREFIXES],
     redirects: [Option<Redirect>; REDIRECTS],
     manual: [Option<Route>; MANUAL],
+    /// One of those has an MTU.
+    narrow: bool,
     servers: [Option<Told<Addr>>; SERVERS],
     domains: [Option<Told<Domain>>; DOMAINS],
     /// The hop limit of a packet whose sender did not choose one, and the
@@ -314,6 +323,7 @@ impl Routes {
             prefixes: [None; PREFIXES],
             redirects: [None; REDIRECTS],
             manual: [None; MANUAL],
+            narrow: false,
             servers: [None; SERVERS],
             domains: [None; DOMAINS],
             hop_limit: None,
@@ -326,7 +336,7 @@ impl Routes {
     /// The link is gone, and with it all that routers told. The routes set by
     /// hand wait for the next.
     pub fn stop(&mut self) {
-        *self = Self { manual: self.manual, ..Self::new() };
+        *self = Self { manual: self.manual, narrow: self.narrow, ..Self::new() };
     }
 
     pub fn routers(&self, now: u64) -> impl Iterator<Item = &Router> {
@@ -381,8 +391,19 @@ impl Routes {
             None => self.manual.iter_mut().find(|slot| slot.is_none()).ok_or(ENOBUFS)?,
         };
         *slot = Some(route);
-        self.redirects = [None; REDIRECTS];
+        self.changed();
         Ok(())
+    }
+
+    fn changed(&mut self) {
+        self.redirects = [None; REDIRECTS];
+        self.narrow = self.manual.iter().flatten().any(|route| route.mtu != 0);
+    }
+
+    /// Forget the routes from `addr`, which is this host's no more.
+    pub fn forget_source(&mut self, addr: &Addr) {
+        self.manual.iter_mut().filter(|slot| slot.is_some_and(|route| route.source == Some(*addr))).for_each(|slot| *slot = None);
+        self.changed();
     }
 
     /// Take away the first route that `which` describes. Unless it says who set
@@ -395,13 +416,21 @@ impl Routes {
                 && which.protocol.is_none_or(|wanted| wanted == protocol)
         };
         let by_hand = |route: Route| {
-            (route.dst, route.len) == (dst, which.len) && wants(route.to, route.metric, route.protocol)
+            (route.dst, route.len) == (dst, which.len)
+                && wants(route.to, route.metric, route.protocol)
+                && (which.source.is_none() || which.source == route.source)
+                && which.mtu.is_none_or(|mtu| mtu == route.mtu)
         };
+        let plain = which.source.is_none() && which.mtu.is_none();
         let connects = |prefix: Prefix| {
-            prefix.len == which.len && under(&dst, &prefix.addr, prefix.len) && wants(Hop::Link, LINK_METRIC, BY_ROUTER)
+            plain
+                && prefix.len == which.len
+                && under(&dst, &prefix.addr, prefix.len)
+                && wants(Hop::Link, LINK_METRIC, BY_ROUTER)
         };
         let leads = |router: Router| {
-            (dst, which.len) == (ipv6::UNSPECIFIED, 0)
+            plain
+                && (dst, which.len) == (ipv6::UNSPECIFIED, 0)
                 && now < router.until
                 && wants(Hop::Via(router.addr), ROUTER_METRIC, BY_ROUTER)
         };
@@ -414,7 +443,7 @@ impl Routes {
         } else {
             return Err(ESRCH);
         }
-        self.redirects = [None; REDIRECTS];
+        self.changed();
         Ok(())
     }
 
@@ -554,7 +583,7 @@ impl Routes {
         }
         let told = self.prefixes(now).filter(|prefix| under(dst, &prefix.addr, prefix.len)).map(|prefix| prefix.len);
         let on_link = told.chain(connected).max().map(|len| (len, core::cmp::Reverse(LINK_METRIC)));
-        let to = self.manual(now).filter(|route| under(dst, &route.dst, route.len)).max_by_key(|route| route.rank());
+        let to = self.by_hand(dst, now);
         if on_link.is_some() && to.is_none_or(|route| on_link >= Some(route.rank())) {
             return Some(*dst);
         }
@@ -570,6 +599,26 @@ impl Routes {
             },
             _ => router.map(|router| router.addr),
         }
+    }
+
+    /// The best of the routes set by hand to `dst`.
+    fn by_hand(&self, dst: &Addr, now: u64) -> Option<&Route> {
+        self.manual(now).filter(|route| under(dst, &route.dst, route.len)).max_by_key(|route| route.rank())
+    }
+
+    /// The same, when `dst` is reached by it and not by another's. `connected` is
+    /// `next_hop`'s.
+    pub fn taken(&self, dst: &Addr, now: u64, connected: Option<u8>) -> Option<&Route> {
+        let route = self.by_hand(dst, now).filter(|_| !ipv6::is_link_local(dst))?;
+        (Some(route.rank()) == self.rank(dst, now, connected)).then_some(route)
+    }
+
+    /// The longest packet that the route to `dst` takes, if it has an MTU of its own.
+    pub fn mtu_to(&self, dst: &Addr, now: u64, connected: Option<u8>) -> Option<u16> {
+        if !self.narrow {
+            return None;
+        }
+        self.taken(dst, now, connected).map(|route| route.mtu).filter(|mtu| *mtu != 0)
     }
 
     /// How well the best route to the unicast address `dst` fits it, by which one of

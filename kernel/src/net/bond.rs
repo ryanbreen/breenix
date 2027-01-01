@@ -17,7 +17,7 @@ use super::ethtool::Settings;
 use super::interface::{Link, Name, Table};
 use super::lacp::{Mac, ETHERTYPE_SLOW};
 use super::packet::Fragments;
-use super::{arp, control, dhcp, igmp, inet6, nd_timer, ports, rx_poll};
+use super::{arp, control, dhcp, igmp, inet6, nd_timer, ports, proxies, rx_poll};
 use crate::drivers::virtio::net_offload::{OffloadError, TxOffload};
 use crate::sync::{IrqSpinLock, SleepLock};
 use crate::syscall::errno::{EBUSY, EEXIST, EINVAL, ENODEV, ENOMEM, EOPNOTSUPP};
@@ -302,6 +302,7 @@ pub(super) fn remove(link: Link) -> Result<(), Refused> {
     dhcp::hold_static(link);
     dhcp::forget_lease(link);
     arp::flush(link);
+    proxies::forget(link);
     inet6::forget_set(link);
     inet6::refresh();
     *BOND.lock() = None;
@@ -334,6 +335,7 @@ pub(super) fn set_master(port: Link, bond: Option<Link>) -> Result<(), Refused> 
     dhcp::hold_static(port);
     dhcp::forget_lease(port);
     arp::flush(port);
+    proxies::forget(port);
     inet6::forget_set(port);
     with_table(|table| table.join(port));
     ports::set_bonded(port, true);

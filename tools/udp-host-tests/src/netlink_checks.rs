@@ -3,10 +3,11 @@
 
 use crate::net::ip::Ip;
 use crate::net::ipv6::Addr;
-use crate::net::netlink::*;
+use crate::net::netlink::{rule as rule_of, *};
 
 use super::tests::serial;
-use crate::errno::EINVAL;
+use crate::errno::{EINVAL, EOPNOTSUPP};
+use crate::net::interface::Rule;
 use crate::net::notices::LISTENERS;
 use crate::socket::addr::SockAddr;
 use crate::socket::netlink;
@@ -85,6 +86,7 @@ fn read(data: &[u8]) {
         let _ = AddressRequest::read(&request);
         let _ = RouteRequest::read(&request);
         let _ = NeighborRequest::read(&request);
+        let _ = (rule_of(&request), statistics(&request));
         let _ = (family(&request), address_index(&request), route_table(&request));
         let _ = (wants_cached(&request), wants_proxies(&request));
         let _ = answers(data, Options { cap_ack: false, ext_ack: true }, |_, _| Err(unsupported("no")));
@@ -110,6 +112,9 @@ fn cut_long_and_random_requests_are_read_without_harm() {
         message(NEW_ADDRESS, REQUEST, &[10, 64, 0, 0, 2, 0, 0, 0], &[(1, &six), (2, &six), (6, &[9; 16]), (8, &[0; 4])]),
         message(NEW_ROUTE, REQUEST, &[10, 64, 0, 0, 254, 3, 0, 1, 0, 0, 0, 0], &[(1, &six), (5, &six), (4, &[2, 0, 0, 0])]),
         message(NEW_NEIGHBOR, REQUEST, &[10, 0, 0, 0, 2, 0, 0, 0, 128, 0, 0, 0], &[(1, &six), (2, &[1; 6])]),
+        message(NEW_ROUTE, REQUEST, &[10, 64, 0, 0, 254, 3, 0, 1, 0, 0, 0, 0], &[(1, &six), (8, &[8, 0, 2, 0, 0x14, 5, 0, 0])]),
+        message(NEW_RULE, REQUEST, &[2, 24, 24, 0, 100, 0, 0, 1, 0, 0, 0, 0], &[(1, &six[..4]), (2, &six[..4]), (3, b"eth0\0"), (10, &[5; 4])]),
+        message(GET_STATISTICS, REQUEST, &[0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0], &[]),
     ];
     for message in &whole {
         for len in 0..=message.len() {
@@ -168,7 +173,8 @@ fn a_listed_route_is_read_back_as_the_one_to_delete() {
         gateway: Some(addr("fe80::2").into()),
         index: Some(2),
         metric: Some(77),
-        source: None,
+        source: Some(addr("2001:db8::7").into()),
+        mtu: 1400,
         expires: Some(30),
         preference: Some(-1),
         on_link: true,
@@ -188,6 +194,7 @@ fn a_listed_route_is_read_back_as_the_one_to_delete() {
     assert_eq!((ask.to, ask.len, ask.gateway), (row.to, row.len, row.gateway));
     assert_eq!((ask.index, ask.metric, ask.table), (row.index, row.metric, row.table));
     assert_eq!((ask.refuses, ask.protocol, ask.on_link), (Some(false), 3, true));
+    assert_eq!((ask.source, ask.mtu), (row.source, Some(row.mtu)));
     // The list's end follows, with the sequence number and the port.
     let end = &datagram[len..];
     assert_eq!((end.len(), end[4], word(end, 8), word(end, 12) as u32), (20, 3, 7, PORT));
@@ -200,6 +207,73 @@ fn a_listed_route_is_read_back_as_the_one_to_delete() {
     let mut back = told[0][..word(&told[0], 0) as usize].to_vec();
     back[6..8].copy_from_slice(&REQUEST.to_ne_bytes());
     assert_eq!(RouteRequest::read(&only(&back)).unwrap_err().errno, 95);
+}
+
+/// What a route's metrics may say: an MTU that each link takes, and no more.
+#[test]
+fn a_route_has_an_mtu_and_no_other_metrics() {
+    let read = |family: u8, metrics: &[u8]| {
+        let scope = if family == 2 { SCOPE_LINK } else { SCOPE_GLOBAL };
+        let data = message(NEW_ROUTE, REQUEST, &[family, 0, 0, 0, 254, 3, scope, 1, 0, 0, 0, 0], &[(4, &[2, 0, 0, 0]), (8, metrics)]);
+        RouteRequest::read(&only(&data)).map(|ask| ask.mtu).map_err(|refusal| refusal.errno)
+    };
+    let metric = |kind: u16, value: u32| {
+        let mut bytes = [8u16.to_ne_bytes(), kind.to_ne_bytes()].concat();
+        bytes.extend(value.to_ne_bytes());
+        bytes
+    };
+    assert_eq!(read(2, &metric(2, 1300)), Ok(Some(1300)));
+    assert_eq!((read(2, &metric(2, 0)), read(2, &[])), (Ok(Some(0)), Ok(None)));
+    assert_eq!((read(2, &metric(2, 68)), read(2, &metric(2, 67))), (Ok(Some(68)), Err(EOPNOTSUPP)));
+    assert_eq!((read(10, &metric(2, 1280)), read(10, &metric(2, 1279))), (Ok(Some(1280)), Err(EOPNOTSUPP)));
+    // `mtu lock`, and `advmss`.
+    assert_eq!(read(2, &[metric(1, 4), metric(2, 1300)].concat()), Err(EOPNOTSUPP));
+    assert_eq!(read(2, &metric(8, 1000)), Err(EOPNOTSUPP));
+    assert_eq!(read(2, &[6, 0, 2, 0, 1, 2, 0, 0]), Err(EINVAL));
+}
+
+/// `ip rule flush` sends each rule it was told of back as one to delete.
+#[test]
+fn a_listed_rule_is_read_back_as_the_one_to_delete() {
+    let name = |text: &str| Some(crate::net::interface::name(text));
+    let all = Rule { priority: 900, protocol: 4, ..Rule::ALL };
+    for rule in [
+        all,
+        Rule { priority: 0, table: Some(70_000), ..all },
+        Rule { from: ([192, 0, 2, 0], 24), to: ([198, 51, 100, 7], 32), not: true, ..all },
+        Rule { came: name("eth0"), leaves: name("lo"), mark: 0x10, mask: 0xf0, suppress: Some(0), ..all },
+        Rule { table: None, ..all },
+    ] {
+        let dump = message(GET_RULE, REQUEST | DUMP, &[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], &[]);
+        let told = answers(&dump, Options::default(), |request, answer| {
+            RuleRow { v6: false, rule, comes: true, leaves: true }.write(answer, request);
+            Ok(())
+        });
+        let mut back = told[0][..word(&told[0], 0) as usize].to_vec();
+        assert_eq!(back[4..6], NEW_RULE.to_ne_bytes());
+        back[4..6].copy_from_slice(&DELETE_RULE.to_ne_bytes());
+        back[6..8].copy_from_slice(&REQUEST.to_ne_bytes());
+        // A table of rules has it, and then no more.
+        let mut table = crate::net::interface::Table::new();
+        table.add_rule(&rule, Some(rule.priority), true).unwrap();
+        let which = rule_of(&only(&back)).unwrap();
+        table.delete_rule(&which).unwrap();
+        assert!(!table.rule_list().as_slice().contains(&rule), "{rule:?}");
+        assert_eq!(table.rule_list().as_slice().len(), 2);
+    }
+    // What no rule here looks at, or does, is refused.
+    let refused = |fixed: [u8; 12], attributes: &[(u16, &[u8])]| {
+        let data = message(NEW_RULE, REQUEST, &fixed, attributes);
+        rule_of(&only(&data)).unwrap_err().errno
+    };
+    let fixed = |family, tos, table, action| [family, 0, 0, tos, table, 0, 0, action, 0, 0, 0, 0];
+    assert_eq!(refused(fixed(10, 0, 100, 1), &[]), EOPNOTSUPP);
+    assert_eq!(refused(fixed(2, 16, 100, 1), &[]), EOPNOTSUPP);
+    assert_eq!(refused(fixed(2, 0, 100, 6), &[]), EOPNOTSUPP);
+    assert_eq!(refused(fixed(2, 0, 100, 1), &[(20, &[0; 8])]), EOPNOTSUPP);
+    assert_eq!(refused(fixed(2, 0, 0, 1), &[]), EINVAL);
+    assert_eq!(refused([2, 33, 0, 0, 100, 0, 0, 1, 0, 0, 0, 0], &[(1, &[1; 4])]), EINVAL);
+    assert_eq!(refused([2, 24, 0, 0, 100, 0, 0, 1, 0, 0, 0, 0], &[]), EINVAL);
 }
 
 /// rtnetlink(7)'s groups: what is gone, what is new, and what became different,
@@ -220,6 +294,7 @@ fn listeners_hear_the_difference() {
             index: Some(2),
             metric: Some(1024),
             source: None,
+            mtu: 0,
             expires,
             preference: None,
             on_link: false,
@@ -232,7 +307,7 @@ fn listeners_hear_the_difference() {
     };
     let neighbor = |last, state| {
         let ip = Ip::from([192, 0, 2, last]);
-        Row::Neighbor(NeighborRow { index: 2, ip, mac: Some([2; 6]), state, router: false })
+        Row::Neighbor(NeighborRow { index: 2, ip, mac: Some([2; 6]), state, router: false, proxy: false })
     };
     let (four, six) = (Ip::from([192, 0, 2, 9]), Ip::from(addr("2001:db8::9")));
     let told = |before: &[Row], after: &[Row]| {

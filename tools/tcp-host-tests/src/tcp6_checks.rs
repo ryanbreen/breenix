@@ -216,6 +216,14 @@ fn the_mss_leaves_room_for_the_longer_header() {
     assert_eq!(smss(LOCAL6.into(), 16010, PEER6.into()), 1240);
     assert_eq!(smss(LOCAL_IP.into(), 16011, PEER_IP.into()), 1260);
     assert_eq!(smss(LOOPBACK.into(), 16012, LOOPBACK.into()), u32::from(tcp::LOOPBACK_MSS));
+    // A route of its own MTU lowers what goes that way, and what comes after.
+    let route = &crate::net::ROUTE_MTU;
+    route.store(1280, std::sync::atomic::Ordering::Relaxed);
+    tcp::limit_to_ways();
+    let after = connect(PEER_IP.into(), LOCAL_IP.into(), 16013);
+    route.store(u16::MAX, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!((smss(LOCAL6.into(), 16010, PEER6.into()), smss(LOCAL_IP.into(), 16011, PEER_IP.into()), after), (1220, 1240, 1240));
+    assert_eq!(smss(LOOPBACK.into(), 16012, LOOPBACK.into()), u32::from(tcp::LOOPBACK_MSS));
 }
 
 #[test]

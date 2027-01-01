@@ -469,6 +469,21 @@ impl Ndisc {
         self.next_hop(dst, now).is_some_and(|hop| !on_link || hop == *dst)
     }
 
+    /// The longest packet that goes to `dst`, as far as routers and its route say.
+    pub fn mtu_to(&self, dst: &Addr, now: u64) -> Option<u16> {
+        let told = self.routes.mtu.and_then(|mtu| u16::try_from(mtu).ok());
+        told.into_iter().chain(self.routes.mtu_to(dst, now, self.own.connected(dst))).min()
+    }
+
+    /// The address that the route to `dst` is from, if it has one of its own.
+    pub fn route_source(&self, dst: &Addr, now: u64) -> Option<Addr> {
+        self.routes.taken(dst, now, self.own.connected(dst))?.source
+    }
+
+    pub fn forget_source(&mut self, addr: &Addr) {
+        self.routes.forget_source(addr);
+    }
+
     /// The address to send from to `dst`.
     pub fn source_to(&self, dst: &Addr, now: u64) -> Option<Addr> {
         self.own.source_to(dst, self.temporary == Temporary::Preferred, now)
@@ -550,7 +565,9 @@ impl Ndisc {
 
     pub fn remove_route(&mut self, which: &Which, now: u64) -> Result<(), i32> {
         self.routes.remove(which, now).or_else(|error| {
-            let connects = which.to.is_none_or(|to| to == Hop::Link)
+            let connects = which.source.is_none()
+                && which.mtu.is_none()
+                && which.to.is_none_or(|to| to == Hop::Link)
                 && which.metric.is_none_or(|metric| metric == router6::LINK_METRIC)
                 && which.protocol.is_none_or(|protocol| protocol == router6::BY_KERNEL);
             if connects && self.own.disconnect(&which.dst, which.len) { Ok(()) } else { Err(error) }
@@ -719,11 +736,31 @@ impl Ndisc {
 
     /// Handle `message`, a solicitation in `ip`, and give the advertisement it
     /// asks for (sections 7.1.1, 7.2.3, and 7.2.4).
-    pub fn solicited(&mut self, ip: &Ipv6Packet, message: &[u8], now: u64) -> Option<Action> {
+    ///
+    /// One for an address that this host does not have is answered too, when it `answers`
+    /// for who has it: as one whose answer goes before this (section 7.2.8).
+    pub fn solicited(
+        &mut self,
+        ip: &Ipv6Packet,
+        message: &[u8],
+        now: u64,
+        answers: impl FnOnce(&Addr) -> bool,
+    ) -> Option<Action> {
         let (target, options) = parse(ip, message, SOURCE_LINK_ADDRESS)?;
         let maker = self.interface.as_ref()?.maker;
-        let own = self.own.find(&target)?;
         let probing = ip.src == UNSPECIFIED;
+        let Some(own) = self.own.find(&target) else {
+            // Who probes for the address is the one that has it.
+            if probing || self.own.find(&ip.src).is_some() || !answers(&target) {
+                return None;
+            }
+            let to = self.asker(ip, &options, now)?;
+            let option = (TARGET_LINK_ADDRESS, maker.mac);
+            let flags = if self.router { ROUTER } else { 0 } | SOLICITED;
+            let from = self.own.link_local().filter(|own| own.status == Status::Valid)?.addr;
+            let message = Message::new((NEIGHBOR_ADVERTISEMENT, flags), &from, &ip.src, Some(&target), option);
+            return Some(Action::Discover { to, message, probe: None });
+        };
         if probing && (ip.dst != ipv6::solicited_node(&target) || options.link_address.is_some()) {
             return None;
         }
@@ -743,20 +780,25 @@ impl Ndisc {
         if self.own.find(&ip.src).is_some() {
             return None;
         }
+        let to = self.asker(ip, &options, now);
+        let message = self.advertise(&target, &maker, SOLICITED, &ip.src);
+        to.map(|to| Action::Discover { to, message, probe: None })
+    }
+
+    /// The hardware address of who sent the solicitation `ip`, which it may tell.
+    fn asker(&mut self, ip: &Ipv6Packet, options: &Options, now: u64) -> Option<[u8; 6]> {
         if let Some(mac) = options.link_address {
             self.learn(&ip.src, mac, now);
         }
         // A unicast solicitation may leave its sender's address out; without
         // one in the cache the answer has no destination, and the sender asks
         // again by multicast, which has to carry it (section 4.3).
-        let to = options.link_address.or_else(|| {
+        options.link_address.or_else(|| {
             self.neighbors
                 .get(&ip.src)
                 .filter(|neighbor| !neighbor.is_incomplete())
                 .map(|neighbor| neighbor.mac)
-        });
-        let message = self.advertise(&target, &maker, SOLICITED, &ip.src);
-        to.map(|to| Action::Discover { to, message, probe: None })
+        })
     }
 
     /// The advertisement to `dst` that the address `own` is here.

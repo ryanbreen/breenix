@@ -22,7 +22,7 @@ const FAR: Addr = [0x20, 1, 0x0d, 0xb8, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7];
 const ON_LINK: u8 = 0x80;
 const AUTONOMOUS: u8 = 0x40;
 const HOUR: u32 = 3600;
-pub(super) const NEAR: Wish = Wish { by: None, near: true, foreign: false };
+pub(super) const NEAR: Wish = Wish { by: None, near: true, foreign: false, mark: 0, came: None };
 
 /// `prefix` with `last` as its last byte.
 fn host(prefix: Addr, last: u8) -> Addr {
@@ -223,7 +223,7 @@ fn manual(addr: Addr, prefix: u8) -> Manual {
 }
 
 fn way(dst: Addr, len: u8, to: Hop, metric: u32) -> Route {
-    Route { dst, len, to, metric, protocol: 3, until: FOREVER, on_link: false }
+    Route { dst, len, to, metric, protocol: 3, until: FOREVER, on_link: false, source: None, mtu: 0 }
 }
 
 /// An address set by hand is checked, makes neighbors of its prefix, outlives
@@ -320,7 +320,7 @@ fn routes_are_set_and_removed_by_hand() {
     assert_eq!(hop(), Some(FAR));
     inet6::set_route(Link::Ethernet(0), way(far, 48, Hop::Refused, 10), ADD).unwrap();
     assert_eq!((hop(), inet6::reaches(None, &FAR, None)), (None, false));
-    let which = |dst, len, to, metric| Which { dst, len, to, metric, protocol: None };
+    let which = |dst, len, to, metric| Which { dst, len, to, metric, protocol: None, source: None, mtu: None };
     // Of another protocol: `way` has 3, a router 9, and an address 2.
     let of = |dst, len, protocol| Which { protocol: Some(protocol), ..which(dst, len, None, None) };
     for (dst, len, protocol) in [(far, 48, 4), (any, 0, 4), (PREFIX, 64, 2)] {
@@ -359,6 +359,129 @@ fn routes_are_set_and_removed_by_hand() {
     assert_eq!(hop(), Some(SECOND));
     inet6::forget_set(Link::Ethernet(0));
     assert_eq!(hop(), None);
+}
+
+/// A route of its own source and MTU, which goes with that address.
+#[test]
+fn a_route_has_a_source_and_an_mtu() {
+    let _serial = serial();
+    fresh();
+    let [first, second] = [1, 2].map(|last| host(PREFIX, last));
+    for addr in [first, second] {
+        inet6::set_address(Link::FIRST, &Manual { checked: false, ..manual(addr, 64) }, ADD).unwrap();
+    }
+    let far = host([0x20, 1, 0x0d, 0xb8, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0);
+    let mtu = |dst| inet6::mtu_toward(None, &dst, Wish::default());
+    for (source, other) in [(first, second), (second, first)] {
+        let route = Route { source: Some(source), mtu: 1400, ..way(far, 48, Hop::Via(SECOND), 1024) };
+        inet6::set_route(Link::FIRST, route, REPLACE).unwrap();
+        assert_eq!((inet6::source_to(&FAR, None), mtu(FAR), mtu(SECOND)), (Some(source), 1400, 1500));
+        let which = Which { dst: far, len: 48, to: None, metric: None, protocol: None, source: Some(other), mtu: None };
+        assert_eq!(inet6::remove_route(Some(Link::FIRST), &which), Err(ESRCH));
+        assert_eq!(inet6::remove_route(Some(Link::FIRST), &Which { source: None, mtu: Some(1300), ..which }), Err(ESRCH));
+    }
+    inet6::remove_address(Link::FIRST, &second, 64).unwrap();
+    assert_eq!((inet6::next_hop(&FAR, None), mtu(FAR)), (None, 1500));
+    inet6::forget_set(Link::FIRST);
+}
+
+/// An address on `lo` is this host's from every link, and can be a source.
+#[test]
+fn lo_has_addresses_beside_its_own() {
+    let _serial = serial();
+    fresh();
+    let inner = host(FAR, 0x50);
+    let quiet = Manual { lifetimes: Lifetimes { preferred: 30_000, valid: 60_000 }, ..manual(inner, 128) };
+    inet6::set_address(Link::Loopback, &quiet, ADD).unwrap();
+    assert_eq!(inet6::set_address(Link::Loopback, &quiet, ADD), Err(EEXIST));
+    assert!(inet6::is_own(&inner) && !inet6::is_own(&host(FAR, 0x51)));
+    // The next link's neighbors reach it, and it sends to them where no link has a
+    // better one.
+    frames();
+    inet6::set_neighbor(Link::FIRST, &PEER, PEER_MAC, ndisc::NUD_PERMANENT, ADD).unwrap();
+    inet6::set_route(Link::FIRST, way(host(FAR, 0), 64, Hop::Via(PEER), 1024), ADD).unwrap();
+    arrive_icmp(host(FAR, 9), inner, 64, vec![128, 0, 0, 0, 0, 1, 0, 1]);
+    let sent = frames();
+    assert_eq!((sent.len(), sent[0].0, sent[0].1[40]), (1, PEER_MAC, 129));
+    assert_eq!((&sent[0].1[8..24], inet6::source_to(&FAR, None)), (&inner[..], Some(inner)));
+    // It is over at its time.
+    after(60_000);
+    assert!(!inet6::is_own(&inner));
+    assert_eq!(inet6::remove_address(Link::Loopback, &inner, 128), Err(EADDRNOTAVAIL));
+    inet6::forget_set(Link::FIRST);
+}
+
+/// This host answers for another's address when it is to, sends packets on, and has the
+/// setting; and not one that asks whether the address is free.
+#[test]
+fn a_neighbor_is_answered_for_another() {
+    use crate::net::proxies::{self, Proxy};
+    use crate::net::{firewall::FORWARDS, forward::PROXY_NDP};
+    let _serial = serial();
+    fresh();
+    let target = host(PREFIX, 0x77);
+    let proxy = Proxy { ip: target.into(), link: Some(Link::FIRST) };
+    let ask = |src: Addr, options: &[u8]| {
+        frames();
+        arrive_icmp(src, ipv6::solicited_node(&target), 255, neighbor(135, 0, target, options));
+        frames()
+    };
+    let asked = || ask(PEER, &link_option(1, PEER_MAC));
+    FORWARDS.store(true, Ordering::Relaxed);
+    PROXY_NDP.store(1, Ordering::Relaxed);
+    assert!(asked().is_empty());
+    proxies::add(proxy).unwrap();
+    proxies::add(proxy).unwrap();
+    let sent = asked();
+    assert_eq!((sent.len(), sent[0].0, &sent[0].1[24..40]), (1, PEER_MAC, &PEER[..]));
+    // Solicited, and not to take the place of what the one itself says.
+    let message = &sent[0].1[40..];
+    assert_eq!((message[0], message[4] & 0x60, &message[8..24]), (136, 0x40, &target[..]));
+    assert_eq!(message[24..], link_option(2, MAC)[..]);
+    assert!(ask(ipv6::UNSPECIFIED, &[]).is_empty());
+    for setting in [&PROXY_NDP as &dyn Switch, &FORWARDS] {
+        setting.turn(false);
+        assert!(asked().is_empty());
+        setting.turn(true);
+    }
+    proxies::remove(&proxy).unwrap();
+    assert_eq!(proxies::remove(&proxy), Err(ENOENT));
+    assert!(asked().is_empty());
+
+    // IPv4's: for who asks on a link that its way does not lead out by, and has an
+    // address.
+    let config = crate::net::config();
+    let (near, far) = ([10, 0, 2, 77], [8, 8, 8, 8]);
+    for ip in [near, far] {
+        proxies::add(Proxy { ip: ip.into(), link: None }).unwrap();
+    }
+    let answers = |link, who, ip| proxies::answers4(&config, link, who, ip);
+    let (second, who) = (Link::Ethernet(1), [10, 1, 0, 9]);
+    assert!(answers(second, who, near) && answers(second, who, far) && !answers(second, who, [10, 0, 2, 78]));
+    assert!(!answers(Link::FIRST, who, near) && !answers(second, [0; 4], near));
+    FORWARDS.store(false, Ordering::Relaxed);
+    PROXY_NDP.store(0, Ordering::Relaxed);
+    assert!(!answers(second, who, near));
+    for n in 0..2 * proxies::MOST as u8 {
+        let result = proxies::add(Proxy { ip: [10, 9, 9, n].into(), link: None });
+        assert_eq!(result, if usize::from(n) < proxies::MOST - 2 { Ok(()) } else { Err(crate::errno::ENOBUFS) });
+    }
+    proxies::list().iter().flatten().for_each(|proxy| proxies::remove(proxy).unwrap());
+}
+
+/// What a check turns on and off.
+trait Switch {
+    fn turn(&self, on: bool);
+}
+impl Switch for std::sync::atomic::AtomicBool {
+    fn turn(&self, on: bool) {
+        self.store(on, Ordering::Relaxed);
+    }
+}
+impl Switch for std::sync::atomic::AtomicI32 {
+    fn turn(&self, on: bool) {
+        self.store(on.into(), Ordering::Relaxed);
+    }
 }
 
 /// A neighbor set by hand is not asked for, and not learned over.

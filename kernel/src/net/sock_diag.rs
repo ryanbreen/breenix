@@ -275,7 +275,7 @@ fn unix(request: &Request, wanted: &UnixWanted, reader: &Reader, answer: &mut An
         if wanted.ino == 0 {
             return Err(super::netlink::malformed("The request names no socket and asks for no list"));
         }
-        let socket = sockets.find(|socket| socket.common.ino() == u64::from(wanted.ino)).ok_or(ENOENT)?;
+        let socket = sockets.find(|socket| socket.common.ino() == wanted.ino).ok_or(ENOENT)?;
         let row = row(&socket)?;
         if row.ino.is_none() {
             return Err(ENOENT.into());

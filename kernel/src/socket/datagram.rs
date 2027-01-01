@@ -668,7 +668,7 @@ pub fn hears(sk: &Socket, arrival: &Arrival) -> bool {
 
 /// What a send with `flags` wishes of its way, beside the interface `by`.
 pub fn wish_by(sk: &Socket, by: Option<Link>, flags: u32) -> Wish {
-    sk.common.with_opts(|o| Wish { by, near: flags & MSG_DONTROUTE != 0 || o.dontroute, foreign: o.transparent })
+    sk.common.with_opts(|o| Wish { by, near: flags & MSG_DONTROUTE != 0 || o.dontroute, ..o.wish() })
 }
 
 /// What a send with `flags` to the IPv4 address `dst` wishes of its way: the socket's

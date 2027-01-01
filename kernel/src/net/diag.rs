@@ -57,7 +57,7 @@ impl Wanted {
             AF_UNIX => {
                 let (fixed, _) = Attributes::after(body, UnixWanted::LEN)?;
                 let (states, ino, show) = (word(fixed, 4), word(fixed, 8), word(fixed, 12));
-                Ok(Self::Unix(UnixWanted { states, ino, show, cookie: cookie(fixed, 16) }))
+                Ok(Self::Unix(UnixWanted { states, ino: ino.into(), show, cookie: cookie(fixed, 16) }))
             }
             AF_PACKET => {
                 let (fixed, _) = Attributes::after(body, PacketWanted::LEN)?;
@@ -482,7 +482,7 @@ fn is_of(given: &[u8], v6: bool, (ip, port): (Ip, u16)) -> bool {
 pub struct UnixWanted {
     pub states: u32,
     /// The inode of one socket, in a request that is for one.
-    pub ino: u32,
+    pub ino: u64,
     show: u32,
     pub cookie: Option<u64>,
 }
@@ -551,7 +551,7 @@ impl Answer {
                 m.attribute(0, &row.name);
             }
             if let Some((on, ino)) = row.place.filter(|_| wanted.shows(UnixWanted::PLACE)) {
-                m.attribute(1, [ino as u32, device(on)].map(u32::to_ne_bytes).as_flattened());
+                m.attribute(1, [inode(ino), device(on)].map(u32::to_ne_bytes).as_flattened());
             }
             if let Some(peer) = row.peer.filter(|_| wanted.shows(UnixWanted::PEER)) {
                 m.number(2, inode(peer));

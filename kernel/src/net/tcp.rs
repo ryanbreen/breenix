@@ -4740,6 +4740,11 @@ pub(crate) fn limit_mss(link: Link, mtu: u16) {
     limit_connections(|id, wish| wire::mss_limit(link, mtu, id.local_ip, id.remote_ip, wish));
 }
 
+/// The same for the connections with other hosts, once a route or a rule changed.
+pub(crate) fn limit_to_ways() {
+    limit_connections(|id, wish| wire::way_mss_limit(id.local_ip, id.remote_ip, wish));
+}
+
 /// The same for the connections within this host, once `lo`'s MTU is `mtu`.
 pub(crate) fn limit_loopback_mss(mtu: u32) {
     limit_connections(|id, wish| wire::loopback_mss_limit(mtu, id.local_ip, id.remote_ip, wish));
