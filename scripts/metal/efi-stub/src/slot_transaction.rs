@@ -369,8 +369,15 @@ impl Record {
         .then_some(manifest)
     }
 
+    /// The trial becomes CURRENT. PREVIOUS is the kernel that ran when the trial was flashed: the one that was
+    /// CURRENT, unless the flash names PREVIOUS, which then stays. So bad flashes in a row never push out the
+    /// kernel that they were made from.
     pub fn promote_trial(&mut self) {
-        self.previous = self.current;
+        let stays = self.live_trial().zip(self.previous)
+            .is_some_and(|(flash, previous)| flash.names_running(previous.note()));
+        if !stays {
+            self.previous = self.current;
+        }
         self.current = self.trial.take();
     }
 

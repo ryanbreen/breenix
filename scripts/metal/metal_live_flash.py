@@ -33,7 +33,7 @@ DEADLINE = 600
 CHOICE = 150
 UP = 60
 MAX_IMAGE = 512 * 1024 * 1024
-MANIFEST_MAX = {1: 255, 2: 512}
+MANIFEST_MAX = {1: 255, 2: 512, 3: 512}
 RUST = '/opt/breenix/rust'
 TOOLCHAIN_ID = re.compile(r'x86_64-[0-9a-f]{8}-[0-9a-f]{8}')
 
@@ -57,23 +57,32 @@ def manifest(token, entry, version):
             not re.fullmatch(r'[0-9a-f]{64}', entry[field]) for field in ('sha256', 'baseNoteSha256')):
         raise ValueError('invalid live flash commit or digest')
     root = None
-    if version == 2:
+    if version in (2, 3):
         if not BUILD_ID.fullmatch(entry['userland']):
             raise ValueError('invalid paired generation')
         root = 'gen-' + entry['userland']
+    running = entry.get('runningNoteSha256')
     text = encode_manifest(token, entry['commit'], size, entry['sha256'],
-                           entry['baseNoteSha256'], root)
-    if version not in MANIFEST_MAX or len(text) > MANIFEST_MAX[version]:
+                           entry['baseNoteSha256'], root, running)
+    # `prepare` names the running slot only to a version-3 manager.
+    if version not in MANIFEST_MAX or len(text) > MANIFEST_MAX[3 if running else version]:
         raise ValueError('manifest does not fit the installed manager')
     return text
 
 
-def encode_manifest(token, commit, size, digest, base_digest, root=None):
+def encode_manifest(token, commit, size, digest, base_digest, root=None, running=None):
     version = 2 if root is not None else 1
     lines = [f'BREENIX-FLASH {version}', token, commit, str(size), digest, base_digest]
     if root is not None:
         lines.append(root)
+    if running is not None:
+        lines.append('running ' + running)
     return ('\n'.join(lines) + '\n').encode('ascii')
+
+
+def note_digest(slot):
+    import metal_persist
+    return hashlib.sha256(metal_persist.slot_note(slot['commit'], slot['installedBy']).encode()).hexdigest()
 
 
 def record_path(m, token):
@@ -138,7 +147,10 @@ def promoted(m, token, commit):
         if (current.get('commit') != entry['baseCommit']
                 or current.get('installedBy') != entry['baseInstall']):
             raise ValueError('live promotion disagrees with the recorded base slot')
-        slots['previous'] = current
+        # The manager's rule (slot_transaction.rs, promote_trial): PREVIOUS stays when the flash was made while it ran.
+        previous, running = slots.get('previous'), entry.get('runningNoteSha256')
+        if not (running and previous and note_digest(previous) == running):
+            slots['previous'] = current
         slots['current'] = {key: entry[key] for key in
                             ('commit', 'installedBy', 'userland', 'writableRoot', 'liveFlash', 'size', 'sha256')}
         m.write_json(m.STATE / 'disk.json', disk)
@@ -174,13 +186,14 @@ def site(m):
     attempts = unresolved_attempts(m, slots)
     current_root = metal_persist.slot_userland(slots['current'])
     retained = sorted(retained_roots(slots, attempts, 'gen-' + current_root)) if current_root else []
-    return dict(lease=lease['id'], current=slots['current'], retainedRoots=retained,
+    return dict(lease=lease['id'], current=slots['current'], previous=slots.get('previous'), retainedRoots=retained,
                 partition=metal_persist.persistent_partition_guids(layout)[0],
                 manifestVersion=disk['liveManager'].get('manifestVersion', 1),
                 **{key: fields.get(key) for key in keys})
 
 
-def prepare(m, inputs_id, token, commit, lease_id, acknowledged, paired=False):
+def prepare(m, inputs_id, token, commit, lease_id, acknowledged, running='', paired=False):
+    """Record and assemble a flash. `running` is the commit that the running kernel says of itself, or nothing."""
     import metal_image
     import metal_persist
     context = site(m)
@@ -220,10 +233,14 @@ def prepare(m, inputs_id, token, commit, lease_id, acknowledged, paired=False):
                   paired=paired, status='built', lease=lease_id,
                   userland=generation, writableRoot=True, previousRoot='gen-' + previous, baseCommit=current['commit'],
                   baseInstall=current['installedBy'])
+    # Two slots can hold one commit. Then the serial console tells which of them the manager started.
+    before = context.get('previous')
+    if (context.get('manifestVersion', 1) >= 3 and before and running == before['commit']
+            and (running != current['commit'] or session.get('entry') == 'previous')):
+        record['runningNoteSha256'] = note_digest(before)
     metal_persist.store_definition(inputs / 'definition', commit)
     m.write_json(state, record)
-    base = metal_persist.slot_note(current['commit'], current['installedBy']).encode()
-    return dict(record, image=str(slot), baseNoteSha256=hashlib.sha256(base).hexdigest())
+    return dict(record, image=str(slot), baseNoteSha256=note_digest(current))
 
 
 @contextlib.contextmanager
@@ -320,10 +337,14 @@ def running_kernel(guest):
     return lines[0], found and found[1]
 
 
+def running_commit(guest):
+    return (running_kernel(guest) or (None, None))[1] or ''
+
+
 def what_came_up(guest, read_serial, token, commit, previous_boot):
     """Wait for the restarted machine and say which kernel it runs: 'new' or 'old', its commit, and its boot ID. Raises
-    ValueError when there is no answer in time. The serial console tells two slots with one commit apart. Without it,
-    what the kernel says of itself decides."""
+    ValueError when there is no answer in time, or when the serial console and the kernel name different commits. The
+    console tells two slots with one commit apart. Without it, what the kernel says of itself decides."""
     restarted = time.monotonic()
     chosen_at = answered_at = None
     while True:
@@ -333,9 +354,14 @@ def what_came_up(guest, read_serial, token, commit, previous_boot):
         if running and running[0] != previous_boot:
             answered_at = answered_at or now
             result = None
-            if choice and choice[2] == running[0]:
+            this_start = choice and choice[2] == running[0]
+            waited = now - answered_at >= 10
+            if choice and running[1] and choice[1] != running[1] and (this_start or waited):
+                raise ValueError(f'the serial console says that the boot manager started {choice[1]}, and the running '
+                                 f'kernel says that it is {running[1]}')
+            if this_start:
                 result = choice[0], choice[1], running[0]
-            elif running[1] and now - answered_at >= 10:
+            elif running[1] and waited:
                 result = 'new' if running[1] == commit else 'old', running[1], running[0]
             if result:
                 why = f' (the boot manager: {choice[3]})' if choice and choice[3] else ''
@@ -681,7 +707,7 @@ def run_paired(runner, args):
                 ack = receipt.stdout.decode(errors='replace').strip()
                 if receipt.returncode or not TOKEN.fullmatch(ack):
                     ack = ''
-                entry = query('prepare', id, token, commit, lease, ack, '--paired')
+                entry = query('prepare', id, token, commit, lease, ack, running_commit(guest), '--paired')
                 context = query('site')
                 if context['lease'] != lease or guest_facts(guest) != old:
                     raise ValueError('the persistent session changed before paired staging')
@@ -869,7 +895,7 @@ def run(runner, args):
                 acknowledged = receipt.stdout.decode(errors='replace').strip()
                 if receipt.returncode or not TOKEN.fullmatch(acknowledged):
                     acknowledged = ''
-                result = operation('prepare', inputs_id, token, commit, lease, acknowledged,
+                result = operation('prepare', inputs_id, token, commit, lease, acknowledged, running_commit(guest),
                                    capture_output=True, text=True, check=True)
                 entry = json.loads(result.stdout)
                 directory = f'{state}/boots/{lease}'
@@ -937,10 +963,10 @@ def main(m, args):
     if command == 'site' and not words:
         print(json.dumps(site(m)))
     elif command == 'prepare':
-        build_id, token, commit, lease, acknowledged, *options = words
+        build_id, token, commit, lease, acknowledged, running, *options = words
         if options not in ([], ['--paired']):
             raise ValueError('invalid live flash prepare options')
-        print(json.dumps(prepare(m, build_id, token, commit, lease, acknowledged, bool(options))))
+        print(json.dumps(prepare(m, build_id, token, commit, lease, acknowledged, running, bool(options))))
     elif command in ('objects', 'installer') and len(words) == 1 and BUILD_ID.fullmatch(words[0]):
         stage = m.STATE / 'stage' / words[0]
         if command == 'objects':

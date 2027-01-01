@@ -1,7 +1,11 @@
-//! What the manager starts at each answer, and its port in a switch's group.
+//! What the manager starts at each answer, how long it fetches, and its port in a switch's group.
+use core::cell::Cell;
+
 use crate::answer::{parse_answer, Answer, Entry, SlotAction, Start};
 use crate::group::{Member, State, PATIENCE, SILENCE};
+use crate::http::fill;
 use crate::lacp::FRAME;
+use crate::uefi::{DEVICE_ERROR, LOAD_ERROR, TIMEOUT};
 
 #[test]
 fn only_a_wish_of_the_lab_keeps_the_newest_kernel_from_its_start() {
@@ -27,6 +31,35 @@ fn only_a_wish_of_the_lab_keeps_the_newest_kernel_from_its_start() {
     }
     assert_eq!(parse_answer(b"\xff\xfe boot-1").start(true), Start::Newest);
     assert_eq!(Answer::None("DHCP gave no address").start(true), Start::Newest);
+}
+
+#[test]
+fn a_peer_that_gives_a_byte_at_a_time_has_one_time_for_the_whole_image() {
+    let clock = Cell::new(7_000);
+    let mut image = vec![0; 3 << 20];
+    let mut given = 0;
+    let slow = fill(&mut image, 127_000, || clock.get(), |piece| {
+        clock.set(clock.get() + 100);
+        given += 1;
+        piece[0] = 1;
+        Ok(1)
+    });
+    assert_eq!((slow, given, clock.get()), (Err(TIMEOUT), 1_200, 127_000));
+
+    // One that gives what it is asked for, and less now and then, has given all of it long before.
+    let mut pieces = 0;
+    let clock = Cell::new(7_000);
+    let quick = fill(&mut image, 127_000, || clock.get(), |piece| {
+        clock.set(clock.get() + 100);
+        pieces += 1;
+        let got = if pieces == 2 { 5 } else { piece.len() };
+        piece[..got].fill(2);
+        Ok(got)
+    });
+    assert_eq!((quick, pieces), (Ok(()), 4));
+    assert!(image.iter().all(|&byte| byte == 2));
+    assert_eq!(fill(&mut image, 127_000, || 0, |_| Ok(0)), Err(LOAD_ERROR));
+    assert_eq!(fill(&mut image, 127_000, || 0, |_| Err(DEVICE_ERROR)), Err(DEVICE_ERROR));
 }
 
 const PORT: [u8; 6] = [2, 0, 0, 0, 0, 1];

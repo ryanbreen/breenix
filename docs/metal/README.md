@@ -836,8 +836,17 @@ processor. `group.rs` says when to go on. DHCP begins:
 
 The firmware itself does not speak LACP. On a grouped port its HTTP boot has no network after a reset, so there the
 manager fetches the boot image and starts it from memory. The image finds the port, its address, and the boot URL in
-its device path, as after the firmware's own HTTP boot. The manager stays in the group while that image runs, until
+its device path, as after the firmware's own HTTP boot. The whole fetch has 120 s, the address included. A boot
+host that is slower than that, even one that always gives a little more, has lost its request, and the newest
+kernel starts, long before the watchdog's 300 s would restart the machine and have the lab asked again. On a plain
+port the firmware fetches by its own limits, and there the watchdog is the last one. The manager stays in the group while that image runs, until
 the image ends the firmware's services. From then on the kernel speaks for the port, if it groups it.
+
+**Who is trusted.** The boot host and its network are trusted: no answer of the lab is signed, so whoever can forge
+packets on that network can answer as the boot host, and can have the machine start an image of theirs.
+
+If the firmware does not give back the manager's LACP child before a kernel starts, the manager says so and leaves
+that child's memory allocated. The firmware's drivers end with its boot services.
 
 **Slot actions.** `commit` selects the staged installer image as CURRENT and makes the old CURRENT PREVIOUS.
 `rollback` swaps CURRENT and PREVIOUS. A live flash takes no action of the lab: the manager checks the staged image,
@@ -846,7 +855,16 @@ later start finds it there, and takes it no second time. `live flash: trial <tok
 `live flash: promoted <token> <commit>` say so, and the second line comes again at each start from that image. A trial
 that an older manager left unconfirmed becomes CURRENT at the first start of this one. A flash that was made for
 another CURRENT (`stale base`), or that does not pass its checks (`live flash refused`), stays where it is, and
-CURRENT starts. Version 1 manifests name a kernel alone. Version 2 also
+CURRENT starts.
+
+PREVIOUS is the kernel that ran when the new one was flashed. Usually that is the old CURRENT. When the machine runs
+PREVIOUS, because CURRENT is bad, the flash says so with one more line in its manifest, `running <SHA-256 of that
+slot's note>`. PREVIOUS then stays, and the bad kernel gives way. So several bad flashes in a row leave the kernel
+that they were made from. Without that line (CURRENT runs, the running kernel is in neither slot, or the record is
+an older one) the old CURRENT becomes PREVIOUS. `disk.json` follows the same rule, and the line goes only to a
+manager that it records with manifest version 3.
+
+Version 1 manifests name a kernel alone. Version 2 also
 requires the named BreenFS root to exist with flags 0 and the candidate's `ramdisk` to name that same userland.
 
 The manager publishes each transition by overwriting the older record from the beginning and flushing it. The two
@@ -1108,6 +1126,8 @@ SHA-256, reads back the copy on the ESP, and makes it CURRENT before launching i
   lab did not answer.
 - `no answer by SSH`, with the kernel that the manager chose, or that the serial console shows no choice within
   150 s.
+- `the serial console says that the boot manager started <commit>, and the running kernel says that it is <commit>`,
+  an error, when the two do not agree.
 
 Without the serial console, the commit in `/proc/version` tells the two apart. The command leaves the machine as it
 is, and its receipt with the SSH timings is `live-flash.json` under the persistent boot record. It also publishes the
@@ -1120,12 +1140,12 @@ use the network recovery below.
 Installing the paired manager requires an approved, powered-off network installer boot with
 `metal-run install-persistent --kernel-only --recovery --replace-manager`. Confirm the network
 test loop and power control before running it. The replacement build takes both EFI applications
-from the selected commit, which must declare version-2 manager support. The firmware verifies the
+from the selected commit, which must declare version-2 or version-3 manager support. The firmware verifies the
 manager's SHA-256 and CURRENT, checks or creates the BreenFS partition reference, and writes and
 reads back the digest-named EFI file before publishing its boot option ahead of HTTP recovery.
 Earlier managers remain selectable in firmware setup. The host records the source commit and
 manifest version after matching the firmware's digest receipt. A different source commit can
-replace an installed version-2 manager. After shutdown, start the persistent session and check
+replace an installed version-2 or version-3 manager. After shutdown, start the persistent session and check
 the manager's CURRENT and PREVIOUS serial line against the pre-install slot records.
 
 **Network recovery.** Use `metal-run install-persistent --kernel-only --recovery --sha <commit>`

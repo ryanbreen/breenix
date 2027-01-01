@@ -1216,16 +1216,16 @@ class Driver:
             installed = disk.get('liveManager') or {}
             if the_layout['version'] != 3 or not current.get('writableRoot') or slots.get('next'):
                 raise Finish(m.EXIT_CANCELLED, 'manager replacement requires a writable format-3 CURRENT and empty NEXT')
-            if manager_build.get('manifestVersion') != 2 or manager_build.get('sourceCommit') != self.args.commit:
-                raise Finish(m.EXIT_CANCELLED, 'manager replacement requires a version-2 manager built from the requested commit')
+            if manager_build.get('manifestVersion') not in (2, 3) or manager_build.get('sourceCommit') != self.args.commit:
+                raise Finish(m.EXIT_CANCELLED, 'manager replacement requires a version-2 or version-3 manager built from the requested commit')
             installed_version = installed.get('manifestVersion', 1)
-            if installed_version == 2 and installed.get('sourceCommit') == self.args.commit:
+            if installed_version in (2, 3) and installed.get('sourceCommit') == self.args.commit:
                 raise Finish(m.EXIT_CANCELLED, 'the paired live manager from this commit is already installed')
-            if installed_version not in (1, 2) or (installed_version == 1 and manager_build['sha256'] == installed.get('sha256')):
+            if installed_version not in (1, 2, 3) or (installed_version == 1 and manager_build['sha256'] == installed.get('sha256')):
                 raise Finish(m.EXIT_CANCELLED, 'manager replacement requires a different, supported manager build')
             config, request = metal_persist.manager_replacement_request(
                 scratch, the_layout, generation, manager, manager_build['sha256'])
-            self.persist = {'managerReplacement': True, 'sha256': manager_build['sha256'], 'manifestVersion': 2,
+            self.persist = {'managerReplacement': True, 'sha256': manager_build['sha256'], 'manifestVersion': manager_build['manifestVersion'],
                             'sourceCommit': manager_build['sourceCommit'], 'userland': generation}
             m.write_json(self.dir / 'persist.json', self.persist)
             return {'persist.cfg': config, 'persist.dat': request.data}, extracted

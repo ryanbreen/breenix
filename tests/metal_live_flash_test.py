@@ -194,6 +194,53 @@ class PairedFlashTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'supported BreenFS incompatibility mask'):
                         self.prepare_paired(mask)
 
+    def test_the_kernel_that_ran_stays_previous_on_the_host_too(self):
+        import metal_persist
+        good = dict(commit='a' * 40, installedBy='0' * 32, userland=self.current)
+        state = {'disk': {'slots': {'current': good, 'previous': dict(commit='f' * 40, installedBy='9' * 32)}}}
+        m = SimpleNamespace(STATE=Path('/state'), locked=lambda _: contextlib.nullcontext(),
+                            read_json=lambda path: state.get(path.stem),
+                            write_json=lambda path, value: state.update({path.stem: value}))
+        def flashed(digit, commit, running, version=3, entry='current'):
+            # prepare's own part, with the slots of disk.json as they are.
+            token, slots = digit * 32, state['disk']['slots']
+            state['run'] = dict(entry=entry, bootedCommit=running)
+            context = dict(lease=self.current, manifestVersion=version, **slots)
+            build = self.prepared(context, state['run'], token, commit, running)
+            state[token] = {key: value for key, value in build.items() if key not in ('image', 'baseNoteSha256')}
+            lines = self.flash['manifest'](token, build, 1).splitlines()
+            self.flash['promoted'](m, token, commit)
+            self.assertEqual(state['disk']['slots']['current']['installedBy'], token)
+            return lines[6:], state['disk']['slots']['previous']
+        named = [b'running ' + hashlib.sha256(metal_persist.slot_note('a' * 40, '0' * 32).encode()).hexdigest().encode()]
+        with patch.object(metal_persist, 'read_disk', lambda: state['disk']):
+            # N runs and each flash after it is bad: N stays, at the second and the third time too.
+            self.assertEqual(flashed('1', 'b' * 40, 'a' * 40), ([], good))
+            self.assertEqual(flashed('2', 'c' * 40, 'a' * 40, entry='previous'), (named, good))
+            self.assertEqual(flashed('3', 'd' * 40, 'a' * 40, entry='previous'), (named, good))
+            # N flashed once more: both slots have its commit, and the serial console says which of them runs.
+            self.assertEqual(flashed('4', 'a' * 40, 'a' * 40, entry='previous'), (named, good))
+            self.assertEqual(flashed('5', 'e' * 40, 'a' * 40, entry='previous'), (named, good))
+            # CURRENT runs, a kernel of neither slot runs, nothing is known, or the manager is an older one.
+            for digit, running, version in [('6', 'e' * 40, 3), ('7', '7' * 40, 3), ('8', '', 3), ('a', None, 2)]:
+                slots = dict(state['disk']['slots'])
+                running = slots['previous']['commit'] if running is None else running
+                self.assertEqual(flashed(digit, digit * 40, running, version), ([], slots['current']))
+
+    def prepared(self, context, session, token, commit, running):
+        import metal_image
+        import metal_persist
+        build = dict(profile='production', commit=commit, writablePersistentRoot=True)
+        with tempfile.TemporaryDirectory() as root, contextlib.ExitStack() as mocks:
+            m = SimpleNamespace(STATE=Path(root), boot_dir=lambda id: Path(root) / 'boots' / id,
+                                read_json=lambda path: build if path.name == 'build.json' else session,
+                                write_json=lambda path, value: None)
+            mocks.enter_context(patch.dict(self.flash['prepare'].__globals__, site=lambda m: context))
+            mocks.enter_context(patch.object(metal_image, 'extract_esp', Mock(return_value={})))
+            mocks.enter_context(patch.multiple(metal_persist, layout=Mock(), slot_image=Mock(), store_definition=Mock(),
+                                               file_facts=Mock(return_value={'size': 99, 'sha256': '3' * 64})))
+            return self.flash['prepare'](m, self.trial, token, commit, context['lease'], '', running)
+
     def prepare_paired(self, mask):
         globals_ = self.flash['prepare'].__globals__
         import metal_image
@@ -292,6 +339,12 @@ class PairedFlashTest(unittest.TestCase):
                 ('a stale new line', start + new + start + old + init, up(base), ('old', base, '4-5-6'), ''),
                 ('new, no serial', '', up(self.commit), ('new', self.commit, '4-5-6'), ''),
                 ('old, no serial', '', up(base), ('old', base, '4-5-6'), ''),
+                ('another kernel than the serial says', start + new + init, up(base), None,
+                 f'started {self.commit}, and the running kernel says that it is {base}'),
+                ('another, and no start of init on the serial', start + new, up(base), None,
+                 f'started {self.commit}, and the running kernel says that it is {base}'),
+                ('new, and no start of init on the serial', start + new, up(self.commit),
+                 ('new', self.commit, '4-5-6'), 'new kernel up'),
                 ('not restarted', '', '1-2-3\n' + version(base), None, 'shows no choice'),
                 ('new and silent', start + new + init, '', None, 'chose the new kernel'),
                 ('old and silent', start + refused + old, '', None, 'chose the old kernel, ' + base + ' (live flash refused'),
@@ -306,8 +359,9 @@ class PairedFlashTest(unittest.TestCase):
                     self.assertEqual(wait(), outcome)
                     self.assertIn(said, output.getvalue())
                 else:
-                    with self.assertRaisesRegex(ValueError, 'no answer by SSH') as error:
+                    with self.assertRaisesRegex(ValueError, 'no answer by SSH|the serial console says') as error:
                         wait()
+                    self.assertNotIn('kernel up', output.getvalue())
                     self.assertIn(said, str(error.exception))
                     self.assertLessEqual(next(clock), (flash['UP'] if serial else flash['CHOICE']) + 10)
 

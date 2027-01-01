@@ -46,12 +46,18 @@ fn manifest(token: Token) -> Vec<u8> {
 }
 
 fn manifest_for_base(token: Token, base: &[u8]) -> Vec<u8> {
+    flash_of(token, CANDIDATE, base, None)
+}
+
+/// A flash of `image` over the CURRENT that has the note `base`, made while the slot with the note `running` ran.
+fn flash_of(token: Token, image: &[u8], base: &[u8], running: Option<&[u8]>) -> Vec<u8> {
+    let running = running.map_or(String::new(), |note| format!("running {}\n", hex(sha256(note))));
     format!(
-        "BREENIX-FLASH 1\n{}\n{}\n{}\n{}\n{}\n",
+        "BREENIX-FLASH 1\n{}\n{}\n{}\n{}\n{}\n{running}",
         std::str::from_utf8(&token).unwrap(),
         "a".repeat(40),
-        CANDIDATE.len(),
-        hex(sha256(CANDIDATE)),
+        image.len(),
+        hex(sha256(image)),
         hex(sha256(base)),
     )
     .into_bytes()
@@ -426,6 +432,30 @@ fn a_staged_kernel_is_current_from_its_first_start() {
 }
 
 #[test]
+fn bad_flashes_in_a_row_never_push_out_the_kernel_that_they_were_made_from() {
+    // N is CURRENT and runs. Each new kernel is bad, and the operator goes back to N, which is PREVIOUS then.
+    let volume = Volume::new(imported(), None);
+    let mut base = BASE.to_vec();
+    for digit in b'1'..=b'4' {
+        let image = disk(digit);
+        let armed = flash_of([digit; 32], &image, &base, (digit != b'1').then_some(BASE));
+        assert!(matches!(run(&volume, Some(&armed), &image), Ok(Outcome::New(..))));
+        assert_eq!(restart(&volume), Ok(Some([digit; 32])));
+        assert_eq!(startup(&volume), Ok((sha256(&image), Some(sha256(CURRENT)))), "flash {digit}");
+        let records = Records::read(&volume);
+        assert_eq!(records.latest().unwrap().previous.unwrap().note(), BASE);
+        base = records.latest().unwrap().current.unwrap().note().to_vec();
+    }
+
+    // CURRENT ran, or a kernel of neither slot: the old CURRENT becomes PREVIOUS.
+    for running in [None, Some(BASE), Some(b"a test boot".as_slice())] {
+        let volume = Volume::new(imported(), None);
+        let armed = flash_of(TOKEN, CANDIDATE, BASE, running);
+        assert_new(run(&volume, Some(&armed), CANDIDATE).unwrap(), &volume, &armed);
+    }
+}
+
+#[test]
 fn a_trial_of_an_older_manager_becomes_current_through_any_power_loss() {
     let armed = manifest(TOKEN);
     let trial = Volume::new(imported(), None);
@@ -702,7 +732,7 @@ fn t_c2_failed_import_boots_without_writing() {
 const ROOT: &str = "gen-20261127T123456Z-metal";
 const INTENT: &[u8] = b"BREENIX-BOOT 3\ntarget x86-metal\nuserland 20261127T123456Z-metal\n";
 
-fn host_manifest(digest: [u8; 32], size: usize) -> Vec<u8> {
+fn host_manifest(digest: [u8; 32], size: usize, running: Option<&[u8]>) -> Vec<u8> {
     std::fs::create_dir_all("target").unwrap();
     let path = format!("target/t-c3-{}-{size}.manifest", std::process::id());
     let output = std::process::Command::new("python3")
@@ -719,6 +749,7 @@ with open(sys.argv[1], 'wb') as manifest:
         ])
         .arg(&path)
         .args([&size.to_string(), &hex(digest), &hex(sha256(BASE)), ROOT])
+        .args(running.map(|note| hex(sha256(note))))
         .output()
         .unwrap();
     assert!(
@@ -835,7 +866,7 @@ fn t_c3_host_version_two_manifest_round_trips_and_checks_the_pair() {
     for (size, length) in [(10_000_384, 256), (536_870_912, 257)] {
         let mut data = vec![0; size];
         data[..CANDIDATE.len()].copy_from_slice(CANDIDATE);
-        let armed = host_manifest(sha256(&data), size);
+        let armed = host_manifest(sha256(&data), size, None);
         assert_eq!(armed.len(), length);
         assert_eq!(Manifest::parse(&armed).map(|m| m.size), Some(size));
         let mut volume = Volume::new(imported.clone(), None);
@@ -849,7 +880,14 @@ fn t_c3_host_version_two_manifest_round_trips_and_checks_the_pair() {
         assert_eq!(Records::read(&reboot).latest().unwrap().attempt(), armed);
         assert_eq!(restart(&reboot), Ok(Some(TOKEN)));
     }
-    let armed = host_manifest(sha256(CANDIDATE), CANDIDATE.len());
+    let armed = host_manifest(sha256(CANDIDATE), CANDIDATE.len(), Some(b"older note"));
+    let mut volume = Volume::new(imported.clone(), None);
+    volume.root_flags = Some(0);
+    volume.intent = INTENT;
+    assert!(matches!(run(&volume, Some(&armed), CANDIDATE), Ok(Outcome::New(..))));
+    assert_eq!(startup(&volume), Ok((sha256(CANDIDATE), Some(sha256(PREVIOUS)))));
+
+    let armed = host_manifest(sha256(CANDIDATE), CANDIDATE.len(), None);
     for (flags, intent, expected) in [
         (None, INTENT, NOT_FOUND),
         (Some(1), INTENT, crate::uefi::ACCESS_DENIED),

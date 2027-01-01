@@ -452,6 +452,9 @@ name, `gen-<id>`. Before writing the trial image, a manager that reads version 2
 Any mismatch is `live flash refused` and the manager boots CURRENT. Version 1 manifests (kernel-only flashes) keep
 today's behavior.
 
+**Manager version 3** also takes a last line in either form, `running <digest>`, which names PREVIOUS by the SHA-256
+of its slot note when the flash was made while PREVIOUS ran (README, "Slot actions").
+
 **Size.** A version 1 manifest is at most 230 bytes: the 16-byte header, a 33-byte token line, a 41-byte commit
 line, a size line of at most 10 bytes (`MAX_IMAGE` is 536,870,912, nine digits), and two 65-byte digest lines. The
 root line adds 27 bytes (`gen-` plus the 22-character ID plus a newline), so version 2 is 256 bytes for an image

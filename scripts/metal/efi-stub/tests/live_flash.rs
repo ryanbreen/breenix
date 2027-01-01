@@ -26,3 +26,17 @@ fn an_armed_trial_names_the_exact_base_slot_note() {
     assert!(staged.matches_base(b"abc"));
     assert!(!staged.matches_base(b"abd"));
 }
+
+#[test]
+fn a_flash_may_name_the_slot_that_ran() {
+    let text = manifest('1', &"a".repeat(64), 3);
+    assert!(!Manifest::parse(text.as_bytes()).unwrap().names_running(b"abc"));
+    let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let staged = Manifest::parse(format!("{text}running {digest}\n").as_bytes()).unwrap();
+    assert!(staged.names_running(b"abc"));
+    assert!(!staged.names_running(b"abd"));
+    for wrong in [format!("running {}\n", &digest[1..]), "running\n".into(), format!("{digest}\n"),
+                  format!("running {digest}\nextra\n")] {
+        assert!(Manifest::parse(format!("{text}{wrong}").as_bytes()).is_none(), "{wrong:?}");
+    }
+}

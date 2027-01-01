@@ -14,6 +14,7 @@ pub struct Manifest {
     pub digest: [u8; 32],
     base: [u8; 32],
     root: Option<[u8; 26]>,
+    running: Option<[u8; 32]>,
 }
 
 fn hex(byte: u8) -> Option<u8> {
@@ -69,8 +70,12 @@ impl Manifest {
         } else {
             None
         };
+        let running = match lines.next() {
+            Some(line) => Some(decode_hex(line.strip_prefix(b"running ")?)?),
+            None => None,
+        };
         if lines.next().is_some() { return None; }
-        Some(Self { token, commit, size, digest, base, root })
+        Some(Self { token, commit, size, digest, base, root, running })
     }
 
     pub fn root(&self) -> Option<&[u8]> {
@@ -79,6 +84,12 @@ impl Manifest {
 
     pub fn matches_base(&self, note: &[u8]) -> bool {
         sha256(note) == self.base
+    }
+
+    /// Whether the flash says that it was made while the slot with this note ran. One that says nothing was made
+    /// while CURRENT ran, or its tool could not tell.
+    pub fn names_running(&self, note: &[u8]) -> bool {
+        self.running == Some(sha256(note))
     }
 
     pub fn verifies(&self, image: &[u8]) -> bool {

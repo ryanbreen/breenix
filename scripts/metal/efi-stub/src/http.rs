@@ -71,6 +71,31 @@ unsafe extern "efiapi" fn completed(_event: Event, context: *mut c_void) {
     ptr::write_volatile(context.cast::<bool>(), true);
 }
 
+/// What one piece of a body may hold, each within a client's own limit.
+const PIECE: usize = 1 << 20;
+
+/// Fill `out` from `more`, which gives the next bytes of a body. All of it has to be there when `now` comes to
+/// `until`, however often something still comes.
+pub fn fill(
+    out: &mut [u8],
+    until: u64,
+    now: impl Fn() -> u64,
+    mut more: impl FnMut(&mut [u8]) -> Result<usize, Status>,
+) -> Result<(), Status> {
+    let mut at = 0;
+    while at < out.len() {
+        if now() >= until {
+            return Err(TIMEOUT);
+        }
+        let end = out.len().min(at + PIECE);
+        match more(&mut out[at..end])? {
+            0 => return Err(LOAD_ERROR),
+            got => at += got,
+        }
+    }
+    Ok(())
+}
+
 /// One HTTP child of a network port's HTTP service binding.
 pub struct Client<'a> {
     boot: &'a BootServices,

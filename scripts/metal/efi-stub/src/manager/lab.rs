@@ -23,8 +23,9 @@ use crate::slots::TestPath;
 const DHCP_DISCOVER_TIMEOUTS: [u32; 3] = [2, 3, 4];
 const DHCP_REQUEST_TIMEOUTS: [u32; 2] = [2, 2];
 const HTTP_TIMEOUT_MS: u32 = 4000;
-/// What one piece of the boot image may hold, each within the timeout.
-const PIECE: usize = 1 << 20;
+/// The time for the whole fetch of a boot image, its address included. The watchdog, which restarts the machine
+/// and so has the lab asked again, is armed for 300 s.
+const FETCH_MS: u64 = 120_000;
 /// More than any boot image.
 const BOOT_IMAGE_MAX: usize = 1 << 30;
 
@@ -219,19 +220,19 @@ unsafe fn get(client: &http::Client<'_>, url: &[u8]) -> Result<(), Status> {
 
 /// The test boot on a port in a switch's group: the manager fetches the boot image and starts it, with a device path
 /// that names the port, its address, and the boot URL, as the firmware's own HTTP boot gives an image. Returns only
-/// when the image could not be started, or returned.
+/// when the image did not come in time, could not be started, or returned.
 ///
 /// # Safety
 /// `port` must be the HTTP boot port's whole device path; `image` this application's handle.
 pub unsafe fn fetch(boot: &BootServices, image: Handle, port: &[u8], access: Option<http::Access>, clock: &Clock) -> Status {
     let result = (|| {
+        let started = clock.ms();
         let access = match access {
             Some(access) => access,
             None => station(boot, image, port, clock, false).map_err(|_| NOT_READY)?,
         };
         let url = &node_of(port, node::MESSAGING, node::URI).ok_or(NOT_FOUND)?[4..];
         let nic = port_handle(boot, port, &HTTP_SERVICE_BINDING)?;
-        let started = clock.ms();
         let client = http::Client::new(boot, nic, access, HTTP_TIMEOUT_MS)?;
         get(&client, url)?;
         let (code, _, length) = client.first_response(&mut [])?;
@@ -241,14 +242,7 @@ pub unsafe fn fetch(boot: &BootServices, image: Handle, port: &[u8], access: Opt
             return Err(LOAD_ERROR);
         };
         let mut pages = ImagePages::allocate(boot, length)?;
-        let mut at = 0;
-        while at < length {
-            let end = length.min(at + PIECE);
-            match client.more(&mut pages.page_bytes()[at..end])? {
-                0 => return Err(LOAD_ERROR),
-                got => at += got,
-            }
-        }
+        http::fill(&mut pages.page_bytes()[..length], started + FETCH_MS, || clock.ms(), |piece| client.more(piece))?;
         drop(client);
         say!("test loop: {} bytes of boot image in {} ms", length, clock.ms() - started);
 

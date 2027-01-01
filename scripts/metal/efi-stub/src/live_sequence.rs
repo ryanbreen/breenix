@@ -99,8 +99,8 @@ pub fn take<M: Media>(
         &slot_note(&manifest),
     )?;
     record.trial = Some(slot);
-    record.promote_trial();
     record.set_attempt(text)?;
+    record.promote_trial();
     records.publish_image(store, record, slot)?;
     Ok(Outcome::New(manifest, image))
 }
