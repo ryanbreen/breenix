@@ -3150,6 +3150,7 @@
     "MountTable::set_attributes",
     "MountTable::settle_in",
     "MountTable::split",
+    "MountTable::take",
     "copy_bytes"
    ]
   },
