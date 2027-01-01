@@ -98,6 +98,16 @@ struct Pin {
     cpu: usize,
 }
 
+/// What the thread is stalled on, where `Held::publish` reads it.
+#[derive(Default)]
+struct Signals {
+    usage: Stalled,
+}
+#[derive(Default)]
+struct Stalled {
+    stall: std::sync::atomic::AtomicU8,
+}
+
 pub(super) struct Thread {
     state: ThreadState,
     cpu_affinity: Option<Pin>,
@@ -105,9 +115,10 @@ pub(super) struct Thread {
     wake_time_ns: Option<u64>,
     blocked_in_syscall: bool,
     timer_pop: Option<TimerPopRecord>,
+    signals: Signals,
 }
 impl Thread {
-    fn set_load(&self, _: bool) {}
+    fn await_processor(&self) {}
 }
 
 struct TimerPopRecord {
@@ -388,6 +399,7 @@ fn fixture(run: impl FnOnce()) {
             wake_time_ns: None,
             blocked_in_syscall: false,
             timer_pop: None,
+            signals: Signals::default(),
         }),
         per_cpu_queues: std::array::from_fn(|_| VecDeque::with_capacity(2)),
         ..Scheduler::default()
@@ -543,6 +555,7 @@ fn a_pass_wakes_a_bounded_number_of_threads_that_slept_to_one_moment() {
                 wake_time_ns: Some(DEADLINE),
                 blocked_in_syscall: true,
                 timer_pop: None,
+                signals: Signals::default(),
             }));
         }
         runner.0.heap().reserve_total(SLEEPERS as usize).unwrap();

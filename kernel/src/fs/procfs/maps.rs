@@ -74,7 +74,7 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
             // of the page table until the next access. A process that keeps one
             // holds a reference to its frame, as one that maps it does.
             if let Some(binding) = v.backing.as_ref() {
-                binding.kept_copies(|frame| row.count(leaf_mapping_refcount(frame), true));
+                binding.kept_copies(|frame| row.count(leaf_mapping_refcount(frame), true, false));
             }
             rows.push(row);
         }
@@ -90,6 +90,9 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
         }
         rows.sort_unstable_by_key(|r| r.start);
         if detail {
+            for r in &mut rows {
+                r.marked = tables.memory_locks.overlaps(r.start, r.end);
+            }
             if let Some(t) = tables.table.as_ref() {
                 t.walk_owned_mapped_pages(|va, pa, flags| {
                     #[cfg(target_arch = "aarch64")]
@@ -122,12 +125,10 @@ pub(super) fn report(space: &AddressSpace, exe: &[u8], detail: bool) -> Result<V
                         || !r.shared
                             && !in_file_cache(frame)
                             && (r.file.is_some() || flags.contains(PageTableFlags::WRITABLE) || is_cow_page(flags));
-                    r.count(leaf_mapping_refcount(frame), dirty || own);
+                    let locked = r.marked && tables.memory_locks.overlaps(addr, addr + 4096);
+                    r.count(leaf_mapping_refcount(frame), dirty || own, locked);
                     if accessed {
                         r.referenced += 4;
-                    }
-                    if tables.memory_locks.overlaps(addr, addr + 4096) {
-                        r.locked += 4;
                     }
                 });
                 for r in &mut rows {

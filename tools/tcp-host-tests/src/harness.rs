@@ -146,6 +146,13 @@ pub fn refuse_output(refuse: bool) {
     REFUSE.store(refuse, Ordering::SeqCst);
 }
 
+/// What `Sent` is told of, whole: both ends' addresses and the segment.
+static WHOLE: Mutex<Vec<(Ip, Ip, Vec<u8>)>> = Mutex::new(Vec::new());
+
+pub fn take_whole() -> Vec<(Ip, Ip, Vec<u8>)> {
+    std::mem::take(&mut WHOLE.lock().unwrap())
+}
+
 /// One segment TCP handed to IP output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sent {
@@ -227,6 +234,7 @@ pub fn ip_output(
     );
     let (header, payload) = TcpHeader::parse(segment).expect("TCP sent an unparseable segment");
     assert!(!device_full() || payload.is_empty(), "data for a full device");
+    WHOLE.lock().unwrap().push((src, dst, segment.to_vec()));
     WIRE.lock().unwrap().push(Sent {
         src_port: header.src_port,
         dst_port: header.dst_port,
@@ -330,6 +338,7 @@ impl Flow {
             64u8,
             tcp::DEFAULT_RCVBUF,
             tcp::Claim::default(),
+            None,
         )
         .expect("connect with socket stream capacity");
         Self::complete_open(id, SMSS as u16, false, false)

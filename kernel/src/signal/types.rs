@@ -4,7 +4,7 @@ use super::constants::*;
 use crate::memory::slab::{SlabBox, SIGNAL_HANDLERS_SLAB};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 /// Alternate signal stack configuration (matches Linux stack_t)
 ///
@@ -352,8 +352,28 @@ pub struct ThreadUsage {
     pub blocked_out: AtomicBool,
     /// Whether the thread is a load, and was at the load samples just past (`usage::set_active`).
     pub load: AtomicU64,
+    /// What keeps the thread from getting further, by the bits of `scheduler::pressure::Resource`.
+    pub stall: AtomicU8,
+    /// How often, and for how many ticks of the counter, it waited for a processor, and then by
+    /// `scheduler::pressure::Delay`.
+    pub delays: [[AtomicU64; 2]; 4],
+    /// The counter when the thread became ready (`Thread::await_processor`), or 0 once it runs or
+    /// is blocked.
+    pub ready_at: AtomicU64,
 }
 impl ThreadUsage {
+    /// The thread runs from counter value `now` on.
+    #[inline]
+    fn dispatched(&self, now: u64) {
+        let since = self.ready_at.load(Ordering::Relaxed);
+        if since != 0 {
+            self.ready_at.store(0, Ordering::Relaxed);
+            let [count, total] = &self.delays[0];
+            count.store(count.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+            total.store(total.load(Ordering::Relaxed) + now.saturating_sub(since), Ordering::Relaxed);
+        }
+    }
+
     #[inline]
     pub fn nice(&self) -> i8 {
         self.nice.load(Ordering::Relaxed)
@@ -1247,6 +1267,7 @@ impl ThreadSignals {
             }
             self.kernel_charged.store(self.kernel_ticks_at(now), Ordering::Relaxed);
             self.cpu_clock.store((now << 1) | 1, Ordering::Release);
+            self.usage.dispatched(now);
         }
         self.end_charge();
     }

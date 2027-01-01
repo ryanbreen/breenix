@@ -393,14 +393,33 @@ impl Held {
         let current = state.current_thread.map_or(0, |tid| tid + 1);
         CPU_LOAD[cpu].store(len + busy as u32, Ordering::Relaxed);
         CPU_QUEUE_LEN[cpu].store(len, Ordering::Relaxed);
+        let was_idle = CPU_IDLE[cpu].load(Ordering::Relaxed);
         publish_idle(cpu, idle);
         CPU_LAST_SCHEDULE[cpu].store(last, Ordering::Relaxed);
         CURRENT[cpu].store(current, Ordering::Release);
         let bit = 1u64 << cpu;
-        if len != 0 {
-            super::QUEUED_CPUS.fetch_or(bit, Ordering::Release);
+        let seen = super::QUEUED_CPUS.load(Ordering::Relaxed);
+        let publish = || {
+            if len != 0 {
+                let was = super::QUEUED_CPUS.fetch_or(bit, Ordering::Release);
+                (was, was | bit)
+            } else {
+                let was = super::QUEUED_CPUS.fetch_and(!bit, Ordering::Release);
+                (was, was & !bit)
+            }
+        };
+        // Only the holder of this lock changes the bit. x86_64 gets its barrier from the write.
+        let (was, is) = if (seen & bit != 0) != (len != 0) {
+            super::pressure::queued(cpu, publish)
+        } else if cfg!(target_arch = "aarch64") {
+            (seen, seen)
         } else {
-            super::QUEUED_CPUS.fetch_and(!bit, Ordering::Release);
+            publish()
+        };
+        if super::pressure::watched() {
+            let runs = self.state().pending_next.or(self.state().current_thread);
+            let stall = runs.and_then(|tid| self.thread(tid)).map_or(0, |thread| thread.signals.usage.stall.load(Ordering::Relaxed));
+            super::pressure::runs(cpu, stall, was_idle != idle || was != is);
         }
         publish_next_check(cpu, self.heap().peek().map_or(u64::MAX, |entry| entry.0 .0));
     }
@@ -697,7 +716,7 @@ fn stack_home(source: &Held, tid: u64) -> Option<usize> {
     crate::arch_impl::aarch64::constants::percpu_stack_slot_of(source.thread_ref(tid)?.context.sp)
 }
 
-fn online() -> usize {
+pub(super) fn online() -> usize {
     super::online_cpus().clamp(1, MAX_CPUS)
 }
 
@@ -1078,7 +1097,7 @@ fn expire_heap(local: &mut Held, mut source: Option<&mut Held>, now: u64, work: 
         thread.state = ThreadState::Ready;
         WAKE_SITE_TIMER.fetch_add(1, Ordering::Relaxed);
         record_ready_site(tid, READY_SITE_TIMER);
-        thread.set_load(true);
+        thread.await_processor();
         thread.wake_time_ns = None;
         if !was_blocked_on_io {
             thread.blocked_in_syscall = false;

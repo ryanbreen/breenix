@@ -74,6 +74,8 @@ impl MmapFlags {
     const FIRST_2_GB: u32 = if cfg!(target_arch = "x86_64") { 0x40 } else { 0 };
     pub const POPULATE: Self = Self(0x8000);
     pub const FIXED_NOREPLACE: Self = Self(0x10_0000);
+    /// Lock the mapping as mlock(2) does.
+    pub const LOCKED: Self = Self(0x2000);
 
     #[allow(dead_code)]
     pub fn empty() -> Self {

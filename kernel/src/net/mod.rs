@@ -32,6 +32,7 @@ mod fragment6;
 mod parts;
 mod reassembly;
 pub mod genetlink;
+pub mod taskstats;
 pub mod icmp;
 pub(crate) mod icmpv6;
 pub mod inet6;

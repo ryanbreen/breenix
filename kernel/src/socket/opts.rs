@@ -1,5 +1,5 @@
 //! Socket options: the SOL_SOCKET options the protocols share, tcp(7)'s
-//! TCP_NODELAY and keepalive times, and ip(7)'s IP_TTL, IP_TOS, IP_RECVERR,
+//! TCP_NODELAY, TCP_MAXSEG, and keepalive times, and ip(7)'s IP_TTL, IP_TOS, IP_RECVERR,
 //! IP_MTU_DISCOVER, and IP_MTU for IPv4 sockets and IP_OPTIONS, IP_PKTINFO,
 //! IP_RECVTTL, IP_RECVTOS, IP_RECVOPTS, IP_RETOPTS, and the multicast ones for
 //! IPv4 datagram ones, and ipv6(7)'s hop limits, IPV6_RECVERR,
@@ -161,11 +161,16 @@ pub(super) const MULTICAST_HOPS_DEFAULT: u8 = 1;
 
 pub const IPPROTO_TCP: i32 = 6;
 pub const TCP_NODELAY: i32 = 1;
+pub const TCP_MAXSEG: i32 = 2;
 pub const TCP_CORK: i32 = 3;
 pub const TCP_KEEPIDLE: i32 = 4;
 pub const TCP_KEEPINTVL: i32 = 5;
 pub const TCP_KEEPCNT: i32 = 6;
 pub const TCP_DEFER_ACCEPT: i32 = 9;
+pub const TCP_INFO: i32 = 11;
+/// The keys of RFC 2385's signatures (`TcpSock::set_key`), for a peer and for a network.
+pub const TCP_MD5SIG: i32 = 14;
+pub const TCP_MD5SIG_EXT: i32 = 32;
 /// TCP Fast Open (RFC 7413) is off, as /proc/sys/net/ipv4/tcp_fastopen says. A
 /// listener may name the length of its queue, and nothing comes of it; a
 /// connection cannot ask for it.
@@ -210,6 +215,8 @@ pub struct SockOpts {
     pub oobinline: bool,
     pub nodelay: bool,
     pub cork: bool,
+    /// TCP_MAXSEG, for the connections that the socket opens or accepts.
+    pub segment: Option<u16>,
     /// TCP_DEFER_ACCEPT's seconds, as they read back.
     pub defer_accept: u16,
     /// TCP_FASTOPEN's queue length.
@@ -313,6 +320,7 @@ impl SockOpts {
             oobinline: false,
             nodelay: false,
             cork: false,
+            segment: None,
             defer_accept: 0,
             fastopen: 0,
             linger: None,
@@ -957,6 +965,9 @@ fn defer_seconds(asked: i32) -> u16 {
     total as u16
 }
 
+/// What TCP_MAXSEG takes, as observed on Linux.
+const SEGMENTS: core::ops::RangeInclusive<i32> = 88..=32767;
+
 fn set_tcp(sk: &Socket, name: i32, val: &[u8]) -> Result<bool, i32> {
     if !is_tcp(sk) {
         return Err(ENOPROTOOPT);
@@ -970,6 +981,15 @@ fn set_tcp(sk: &Socket, name: i32, val: &[u8]) -> Result<bool, i32> {
         TCP_CORK => {
             let on = int_value(val)? != 0;
             sk.common.with_opts(|o| o.cork = on);
+            Ok(true)
+        }
+        TCP_MAXSEG => {
+            let most = match int_value(val)? {
+                0 => None,
+                most if SEGMENTS.contains(&most) => Some(most as u16),
+                _ => return Err(EINVAL),
+            };
+            sk.common.with_opts(|o| o.segment = most);
             Ok(true)
         }
         TCP_DEFER_ACCEPT => {

@@ -39,6 +39,8 @@ pub(super) struct PidStat<'a> {
     pub caught: u64,
     /// Real-time priority, 1 to 99 under SCHED_FIFO and SCHED_RR, else 0.
     pub rt_priority: u32,
+    /// The time that it waited for a disk.
+    pub blkio_ns: u64,
     /// Scheduling policy, as sched_setscheduler numbers it.
     pub policy: u32,
     /// The signal that the parent gets when it ends, -1 for a thread.
@@ -139,8 +141,9 @@ pub(super) fn write(line: &mut Vec<u8>, s: &PidStat) -> core::fmt::Result {
     // exit_code
     writeln!(
         out,
-        " 0 0 0 0 0 {} {} {} {} 0 0 0 {} {} {} {} 0 0 0 0 0 0 {} {} {} {} {}",
+        " 0 0 0 0 0 {} {} {} {} 0 0 0 {} {} {} {} {} 0 0 0 0 0 {} {} {} {} {}",
         s.pending, s.blocked, s.ignored, s.caught, s.exit_signal, s.processor, s.rt_priority, s.policy,
+        ticks(s.blkio_ns),
         s.strings[0], s.strings[1], s.strings[2], s.strings[3], s.exit_code
     )
 }
@@ -175,6 +178,7 @@ mod tests {
             ignored: 0,
             caught: 0,
             rt_priority: 0,
+            blkio_ns: 0,
             policy: 0,
             exit_signal: 17,
             exit_code: 0,
@@ -193,10 +197,11 @@ mod tests {
         let mut s = sample();
         s.faults = [2, 3, 5, 7];
         s.processor = 9;
+        s.blkio_ns = 120_000_000;
         let text = line(&s);
         let fields: Vec<_> = text.split_whitespace().collect();
         assert_eq!(&fields[9..13], &["2", "3", "5", "7"]);
-        assert_eq!(fields[38], "9");
+        assert_eq!([fields[38], fields[41]], ["9", "12"]);
     }
 
     #[test]

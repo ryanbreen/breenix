@@ -453,11 +453,13 @@ pub mod syscall {
                 Err(e) => super::SyscallResult::Err(e),
             }
         }
-        pub fn record_future(
+        pub fn record_mapping(
             _tables: &mut crate::memory::address_space::Tables,
+            flags: crate::memory::vma::MmapFlags,
             _start: u64,
             _end: u64,
-        ) {
+        ) -> bool {
+            flags.contains(crate::memory::vma::MmapFlags::LOCKED)
         }
         pub fn check_limit(
             _privileged: bool,

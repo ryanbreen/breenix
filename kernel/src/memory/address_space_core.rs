@@ -404,6 +404,10 @@ pub trait FaultEnv {
     /// give the target up. A kill ends the wait and leaves nothing of it behind: neither
     /// a reference that the target holds, nor the wait's place in the queue.
     fn park<W: AsRef<Progress>>(&self, target: W, seen: u64) -> ProgressEnd;
+    /// `park`, for want of memory and not for another thread's step.
+    fn park_for_memory(&self, target: &Progress, seen: u64) -> ProgressEnd {
+        self.park(target, seen)
+    }
     /// Reclaim's progress to wait on for an allocation that failed, with the
     /// sequence to wait past, or no target when reclaim reports it cannot make
     /// progress for this request.
@@ -474,7 +478,7 @@ impl FaultWaits {
         if self.memory < FAULT_MEMORY_WAITS {
             if let Some((reclaim, seen)) = env.reclaim() {
                 self.memory += 1;
-                match env.park(reclaim, seen) {
+                match env.park_for_memory(reclaim, seen) {
                     // There is no memory to wait with either.
                     ProgressEnd::NoMemory => {}
                     end => return self.ended(env, end),
@@ -504,7 +508,7 @@ impl FaultWaits {
             return Some(Resolution::OutOfMemory);
         };
         let end = loop {
-            match env.park(turn, seen) {
+            match env.park_for_memory(turn, seen) {
                 // The turn goes on, whether or not this fault has a place in
                 // the queue for its end.
                 ProgressEnd::NoMemory if env.kill_pending() => break ProgressEnd::Killed,

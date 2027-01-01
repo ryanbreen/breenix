@@ -25,6 +25,7 @@ pub use super::address_space_core::{
     FAULT_LOCK_TRIES, FAULT_MEMORY_WAITS,
 };
 use super::process_memory::ProcessPageTable;
+use crate::task::scheduler::pressure::{Delay, Stall};
 use super::vma::Vma;
 use super::vma_index::VmaIndex;
 
@@ -451,6 +452,12 @@ impl FaultEnv for KernelFaultEnv {
         let end = target.as_ref().wait_past(seen);
         drop(target);
         end
+    }
+
+    #[track_caller]
+    fn park_for_memory(&self, target: &crate::sync::Progress, seen: u64) -> crate::sync::ProgressEnd {
+        let _stall = Stall::new(Delay::Reclaim);
+        self.park(target, seen)
     }
 
     fn reclaim(&self) -> Option<(&crate::sync::Progress, u64)> {

@@ -1,0 +1,297 @@
+a directory to work in: 0
+-- errors
+a link to nothing: ENOENT
+a link to nothing where there is a file: ENOENT
+a link where there is a file: EEXIST
+a link to a folder: 0
+a file system on the folder: 0
+unmount a flag that is none: EINVAL
+unmount the link, not followed: EINVAL
+unmount the folder, not followed: 0
+unmount it again: EINVAL
+a file system on the folder: 0
+unmount the link, followed: 0
+unmount what is not there: ENOENT
+the folder is empty: 0
+-- locks
+  VmLck: 0
+  Locked: 0
+  lo: 0
+16 pages: 0
+  VmLck: 64
+  Locked: 64
+  lo: 1
+again: 0
+unlock two bytes in two pages: 0
+  VmLck: 56
+unlock all of it: 0
+  VmLck: 0
+  Locked: 0
+  lo: 0
+no page at all: 0
+beyond every address: EINVAL
+where nothing is: ENOMEM
+unlock where nothing is: ENOMEM
+a flag that is none: EINVAL
+16 pages once they are used: 0
+  VmLck: 64
+  Locked: 0
+  lo: 1
+  VmLck: 64
+  Locked: 8
+  lo: 1
+the same now: 0
+  VmLck: 64
+  Locked: 64
+  lo: 1
+  VmLck: 0
+  Locked: 0
+  lo: 0
+a child: 0
+4 pages that a child has too: 0
+  VmLck: 80
+  Locked: 8
+  lo: 1
+the child: 0
+unmap them: 0
+unmap half of the others: 0
+  VmLck: 32
+  Locked: 32
+  lo: 1
+all: EINVAL
+all once they are used, now and later: EINVAL
+all that comes: 0
+  VmLck: 48
+unlock all: 0
+  VmLck: 0
+  Locked: 0
+  lo: 0
+  VmLck: 16
+  Locked: 16
+  lo: 1
+the limit for root: 0
+root goes over it: 0
+unlock all: 0
+another user: 0
+up to the limit: 0
+the same again: 0
+one page more: ENOMEM
+a mapping that is to be locked: EAGAIN
+all: ENOMEM
+no limit but 0: 0
+one page: EPERM
+what is locked can go: 0
+no page at all: EPERM
+all that comes: EPERM
+a mapping that is to be locked: EPERM
+a mapping that is not: 0
+the other user: 0
+-- TCP over IPv4
+the most in a segment: 536
+87 bytes: EINVAL
+88 bytes: 0
+32767 bytes: 0
+32768 bytes: EINVAL
+-1: EINVAL
+the most in a segment: 32767
+the usual again: 0
+the most in a segment: 536
+a value of 2 bytes: EINVAL
+set the figures: ENOPROTOOPT
+three bytes of them: 0
+which is what comes: 1
+to an address that is none: EFAULT
+its figures: 0
+have at least 232 bytes: 1
+the state without a connection: 7
+connect: 0
+its figures: 0
+have at least 232 bytes: 1
+the listener's state: 10
+one waits: 1
+of at most: 5
+its figures: 0
+have at least 232 bytes: 1
+the state of the connection: 1
+write: 1000
+read: 1000
+answer: 10
+read: 10
+who connected
+its figures: 0
+have at least 232 bytes: 1
+  bytes acknowledged: 1001
+  bytes received: 10
+  bytes sent: 1000
+  segments with data sent: 1
+  segments with data received: 1
+  sent and not acknowledged: 0
+  not sent: 0
+  sent again: 0
+  a round trip takes from 1 us to 50 ms: 1
+  the timeout is longer: 1
+  the window is two segments or more: 1
+  the peer has room: 1
+  SACK and window scales: 6
+  last sent and received 100 ms ago or more: 1
+who accepted
+its figures: 0
+have at least 232 bytes: 1
+  bytes acknowledged: 10
+  bytes received: 1000
+  bytes sent: 10
+  segments with data sent: 1
+  segments with data received: 1
+  sent and not acknowledged: 0
+  not sent: 0
+  sent again: 0
+  a round trip takes from 1 us to 50 ms: 1
+  the timeout is longer: 1
+  the window is two segments or more: 1
+  the peer has room: 1
+its figures: 0
+have at least 232 bytes: 1
+after the FIN: 5
+its figures: 0
+have at least 232 bytes: 1
+for the peer: 8
+which received: 1001
+its figures: 0
+have at least 232 bytes: 1
+after both: 7
+a listener with smaller segments: 0
+smaller than the other's: 0
+connect: 0
+what the connection has: 1
+and its peer: 1
+a change while it is open: 0
+changes nothing there: 1
+-- TCP over IPv6
+the most in a segment: 536
+87 bytes: EINVAL
+88 bytes: 0
+32767 bytes: 0
+32768 bytes: EINVAL
+-1: EINVAL
+the most in a segment: 32767
+the usual again: 0
+the most in a segment: 536
+a value of 2 bytes: EINVAL
+set the figures: ENOPROTOOPT
+three bytes of them: 0
+which is what comes: 1
+to an address that is none: EFAULT
+its figures: 0
+have at least 232 bytes: 1
+the state without a connection: 7
+connect: 0
+its figures: 0
+have at least 232 bytes: 1
+the listener's state: 10
+one waits: 1
+of at most: 5
+its figures: 0
+have at least 232 bytes: 1
+the state of the connection: 1
+write: 1000
+read: 1000
+answer: 10
+read: 10
+who connected
+its figures: 0
+have at least 232 bytes: 1
+  bytes acknowledged: 1001
+  bytes received: 10
+  bytes sent: 1000
+  segments with data sent: 1
+  segments with data received: 1
+  sent and not acknowledged: 0
+  not sent: 0
+  sent again: 0
+  a round trip takes from 1 us to 50 ms: 1
+  the timeout is longer: 1
+  the window is two segments or more: 1
+  the peer has room: 1
+  SACK and window scales: 6
+  last sent and received 100 ms ago or more: 1
+who accepted
+its figures: 0
+have at least 232 bytes: 1
+  bytes acknowledged: 10
+  bytes received: 1000
+  bytes sent: 10
+  segments with data sent: 1
+  segments with data received: 1
+  sent and not acknowledged: 0
+  not sent: 0
+  sent again: 0
+  a round trip takes from 1 us to 50 ms: 1
+  the timeout is longer: 1
+  the window is two segments or more: 1
+  the peer has room: 1
+its figures: 0
+have at least 232 bytes: 1
+after the FIN: 5
+its figures: 0
+have at least 232 bytes: 1
+for the peer: 8
+which received: 1001
+its figures: 0
+have at least 232 bytes: 1
+after both: 7
+a listener with smaller segments: 0
+smaller than the other's: 0
+connect: 0
+what the connection has: 1
+and its peer: 1
+a change while it is open: 0
+changes nothing there: 1
+-- taskstats
+the family's version: 1
+its first request: 1
+and who may: 3
+the family by its number: 1
+a family that is none: ENOENT
+a thread
+  the answer's command: 2
+  whose: 1
+  a version of 14 or later: 1
+  the exit code: 0
+  nice: 3
+  the name is there: 1
+  the policy: 0
+  the user: 0
+  the group: 0
+  the PID is its own: 1
+  the process is its own: 1
+  has a parent: 1
+  began after 2026: 1
+  ran: 1
+  faults: 1
+  the most memory: 1
+a process
+  the answer's command: 2
+  whose: 1
+  a version of 14 or later: 1
+  the exit code: 0
+  nice: 0
+  the name is there: 0
+  the policy: 0
+  the user: 0
+  the group: 0
+  the PID is its own: 0
+  the process is its own: 0
+  has a parent: 0
+  began after 2026: 0
+  ran: 1
+  faults: 0
+  the most memory: 0
+a thread that is none: ESRCH
+a process that is none: ESRCH
+a thread 0: ESRCH
+nobody: EINVAL
+a number cut short: -34
+a request that is none: EOPNOTSUPP
+the family, for a user: 1
+a user of itself: EPERM
+which is empty again: 0

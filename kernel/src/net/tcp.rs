@@ -54,6 +54,8 @@ mod congestion;
 #[cfg(test)]
 #[path = "tcp/lookup_probe.rs"]
 pub(crate) mod lookup_probe;
+#[path = "tcp/info.rs"]
+pub mod info;
 #[path = "tcp/ports.rs"]
 mod ports;
 #[path = "tcp/queues.rs"]
@@ -64,6 +66,8 @@ mod receive;
 mod recovery;
 #[path = "tcp/sack.rs"]
 mod sack;
+#[path = "tcp/signature.rs"]
+pub mod signature;
 #[path = "tcp/stream.rs"]
 mod stream;
 #[path = "tcp/time_wait.rs"]
@@ -85,6 +89,7 @@ use super::socket_rows::{Inet, LISTEN};
 use super::packet::{Fragment, Fragments, Frame, FramePool, FramePoolBuilder, Head, FRAME_SIZE, MAX_FRAGMENTS};
 use ports::{Holder, PortRoom, Ports};
 use queues::{Deadlines, Link as Place, Queue, NEVER};
+use signature::{Key, Keys, Signature};
 use stream::Stream;
 use time_wait::{TimeWait, Waiting};
 pub use wire::{Arrived, IpFields};
@@ -244,13 +249,6 @@ struct Again {
     flight: u32,
     /// The policy before a timeout, which cut the window. A tail loss probe does not.
     before: Option<congestion::Controller>,
-}
-
-fn count_resend(cause: Option<Resend>) {
-    TX_RETRANSMITTED_SEGMENTS.fetch_add(1, Ordering::Relaxed);
-    if cause == Some(Resend::Timeout) {
-        TX_TIMEOUT_RETRANSMITS.fetch_add(1, Ordering::Relaxed);
-    }
 }
 
 pub struct ReceiveCounters {
@@ -554,6 +552,17 @@ fn sequence_acceptable(seq: u32, len: u32, next: u32, window: u32, mss: u16) -> 
     }
 }
 
+/// Whether `header` has a sequence number that no peer sends which is still in this connection:
+/// beyond the `window` from `next` on and one segment more, or from before the largest window
+/// that a scale of `shift` offers. What is between the two gets an answer: data that came, and
+/// whose acknowledgment was lost, and a probe of the window or of the connection. So does a SYN,
+/// of a peer that lost the connection (RFC 5961 section 4).
+fn is_far(header: &TcpHeader, next: u32, window: u32, shift: u8, mss: u16) -> bool {
+    let before = u32::from(u16::MAX) << shift;
+    let from = next.wrapping_sub(before);
+    !header.flags.syn && header.seq_num.wrapping_sub(from) > before + window + u32::from(mss)
+}
+
 /// Whether a segment with `len` bytes of data ends with the peer's FIN that this end has
 /// taken, the last number before `next`: the peer did not see its acknowledgment. Only
 /// this has TIME_WAIT begin again (RFC 9293 3.6.1 and 3.10.7.4). For another FIN outside
@@ -574,6 +583,13 @@ fn seq_lt(a: u32, b: u32) -> bool {
 fn now_ms() -> u64 {
     let (secs, nanos) = crate::time::get_monotonic_time_ns();
     secs.saturating_mul(1_000).saturating_add(nanos / 1_000_000)
+}
+
+/// The same clock in microseconds, which time the round trips.
+#[inline]
+fn now_us() -> u64 {
+    let (secs, nanos) = crate::time::get_monotonic_time_ns();
+    secs.saturating_mul(1_000_000).saturating_add(nanos / 1_000)
 }
 
 /// TCP flags
@@ -740,6 +756,7 @@ pub struct TcpHeader {
     sack_permitted: bool,
     /// What a segment other than a SYN says of data beyond `ack_num`.
     sack: sack::Blocks,
+    signature: Option<Signature>,
     /// Bytes of data after the header.
     pub payload_len: usize,
 }
@@ -774,6 +791,7 @@ impl TcpHeader {
         } else {
             (SynOptions::default(), sack::Blocks::parse(options))
         };
+        let signature = if header_len == TCP_HEADER_MIN_SIZE { None } else { Signature::of(&data[..header_len]) };
 
         let payload = &data[header_len..];
 
@@ -792,6 +810,7 @@ impl TcpHeader {
                 window_shift: options.window_shift,
                 sack_permitted: options.sack_permitted,
                 sack,
+                signature,
                 payload_len: payload.len(),
             },
             payload,
@@ -964,17 +983,13 @@ fn write_segment_header(seg: &Segment, options: &[u8], header: &mut [u8]) {
     header[20..].copy_from_slice(options);
 }
 
-/// Build a contiguous control segment for the existing routing path.
-fn try_build_segment(seg: &Segment, options: &[u8], parts: [&[u8]; 2]) -> Option<Vec<u8>> {
+/// Build a contiguous segment without data for the existing routing path.
+fn try_build_segment(seg: &Segment, options: &[u8]) -> Option<Vec<u8>> {
     let header_len = TCP_HEADER_MIN_SIZE + options.len();
     let mut packet = Vec::new();
-    packet
-        .try_reserve_exact(header_len + parts[0].len() + parts[1].len())
-        .ok()?;
+    packet.try_reserve_exact(header_len).ok()?;
     packet.resize(header_len, 0);
     write_segment_header(seg, options, &mut packet);
-    packet.extend_from_slice(parts[0]);
-    packet.extend_from_slice(parts[1]);
     let checksum = tcp_checksum(seg.src_ip, seg.dst_ip, &packet);
     packet[16..18].copy_from_slice(&checksum.to_be_bytes());
     Some(packet)
@@ -1015,10 +1030,14 @@ fn checksum_fragments(seed: u16, chunks: impl Iterator<Item = impl AsRef<[u8]>>)
     !(sum as u16)
 }
 
-/// Hand `seg` to IP output. False when it was not sent: no memory for it, or IP
-/// output refused it.
-fn transmit(seg: &Segment, options: &[u8], parts: [&[u8]; 2]) -> bool {
-    let sent = output_segment(seg, options, parts);
+/// Hand `seg`, which has no data, to IP output. With a `key` for the peer it is signed first,
+/// once the TCP table, which the caller then holds, is free. False when it was not sent: no
+/// memory for it, or IP output refused it.
+fn transmit(seg: &Segment, options: &[u8], key: Option<&Arc<Key>>) -> bool {
+    let sent = match key {
+        None => output_segment(seg, options),
+        Some(key) => signature::queue(key, seg, options, 0, |_| ()),
+    };
     if sent {
         counters::count(Mib::TcpSegmentsSent);
         if seg.flags.rst {
@@ -1028,27 +1047,18 @@ fn transmit(seg: &Segment, options: &[u8], parts: [&[u8]; 2]) -> bool {
     sent
 }
 
-fn output_segment(seg: &Segment, options: &[u8], parts: [&[u8]; 2]) -> bool {
-    if parts.iter().all(|piece| piece.is_empty()) {
-        let mut head = Head::new();
-        let header = head.prepend(TCP_HEADER_MIN_SIZE + options.len());
-        write_segment_header(seg, options, header);
-        let checksum = tcp_checksum(seg.src_ip, seg.dst_ip, header);
-        header[16..18].copy_from_slice(&checksum.to_be_bytes());
-        match wire::send_fragments(
-            seg.src_ip,
-            seg.dst_ip,
-            seg.marks,
-            head,
-            &Fragments::new(),
-            None,
-        ) {
-            Ok(()) => return true,
-            Err(super::BatchError::Refused) => return false,
-            Err(super::BatchError::Unavailable) => {}
-        }
+fn output_segment(seg: &Segment, options: &[u8]) -> bool {
+    let mut head = Head::new();
+    let header = head.prepend(TCP_HEADER_MIN_SIZE + options.len());
+    write_segment_header(seg, options, header);
+    let checksum = tcp_checksum(seg.src_ip, seg.dst_ip, header);
+    header[16..18].copy_from_slice(&checksum.to_be_bytes());
+    match wire::send_fragments(seg.src_ip, seg.dst_ip, seg.marks, head, &Fragments::new(), None) {
+        Ok(()) => return true,
+        Err(super::BatchError::Refused) => return false,
+        Err(super::BatchError::Unavailable) => {}
     }
-    try_build_segment(seg, options, parts)
+    try_build_segment(seg, options)
         .is_some_and(|packet| wire::send(seg.src_ip, seg.dst_ip, seg.marks, &packet))
 }
 
@@ -1100,6 +1110,25 @@ pub enum TcpState {
     Closing,
     LastAck,
     TimeWait,
+}
+
+impl TcpState {
+    /// Its number in `/proc/net/tcp` (kdoc networking/proc_net_tcp).
+    fn number(self) -> u8 {
+        match self {
+            TcpState::Established => 1,
+            TcpState::SynSent => 2,
+            TcpState::SynReceived => 3,
+            TcpState::FinWait1 => 4,
+            TcpState::FinWait2 => 5,
+            TcpState::TimeWait => 6,
+            TcpState::Closed => 7,
+            TcpState::CloseWait => 8,
+            TcpState::LastAck => 9,
+            TcpState::Listen => LISTEN,
+            TcpState::Closing => 11,
+        }
+    }
 }
 
 /// Connection identifier (4-tuple)
@@ -1230,6 +1259,8 @@ pub struct TcpConnection {
     /// The owner's IP_TTL: the time to live of every segment it sends.
     /// What its packets' headers carry of the socket's options.
     marks: Marks,
+    /// What signs the segments of both ends, if the owner has a key for the peer.
+    key: Option<Arc<Key>>,
     /// Whether it is an IPv6 socket's, which may speak IPv4 too.
     v6_socket: bool,
     /// The probes' timing, while the owner has SO_KEEPALIVE set.
@@ -1292,7 +1323,7 @@ pub struct TcpConnection {
     srtt_ms: u64,
     rttvar_ms: u64,
     /// The segment being timed: the sequence number its ACK reaches, and when it
-    /// was sent. Retransmitted segments are never timed (Karn's rule).
+    /// was sent, in microseconds. Retransmitted segments are never timed (Karn's rule).
     rtt_probe: Option<(u32, u64)>,
     /// What a timeout or a tail loss probe sent a second time.
     again: Option<Again>,
@@ -1327,6 +1358,8 @@ pub struct TcpConnection {
     /// Monotonic ms at which the connection entered TIME_WAIT, or at which an
     /// orphan began waiting in FIN_WAIT_2.
     timer_since_ms: u64,
+    /// What it tells of itself (`tcp/info.rs`).
+    tally: info::Tally,
 }
 
 /// The bytes by which `TxGrowth`s have grown send buffers.
@@ -1636,6 +1669,54 @@ impl TcpConnection {
     fn start_as(&mut self, fields: &IpFields) {
         self.marks = fields.to(self.id.local_ip, self.id.remote_ip);
         self.mss = self.mss.min(fields.path_mss(self.id.local_ip, self.id.remote_ip));
+        if let Some(most) = fields.segment {
+            self.mss = self.mss.min(most);
+            self.recv_mss = self.recv_mss.min(most);
+        }
+    }
+
+    /// Hand IP a segment without data. False when it was not sent.
+    fn emit(&mut self, seg: &Segment, options: &[u8]) -> bool {
+        let sent = transmit(seg, options, self.key.as_ref());
+        self.tally.segments_out = self.tally.segments_out.wrapping_add(u32::from(sent));
+        sent
+    }
+
+    /// As `is_far`, of a connection that knows its peer's numbers.
+    fn is_far(&self, header: &TcpHeader) -> bool {
+        // The peer's FIN can be just beyond the window.
+        let window = (self.recv_right.wrapping_sub(self.recv_next) as i32).max(0) as u32;
+        self.state != TcpState::SynSent && is_far(header, self.recv_next, window, self.recv_shift(false), self.recv_mss)
+    }
+
+    /// The bytes of options in each segment with data: a signature, and no other.
+    fn options_beside_data(&self) -> u16 {
+        signature::room(self.key.as_ref()) as u16
+    }
+
+    /// How much data of a segment that `mss` bytes would fit in is left beside its options.
+    fn beside_options(&self, mss: u16) -> u16 {
+        mss.saturating_sub(self.options_beside_data()).max(1)
+    }
+
+    /// Send no more than `mss` bytes in a segment from now on.
+    fn cut_to(&mut self, mss: u16) {
+        let sent = self.send_max.wrapping_sub(self.send_unack) as usize;
+        if self.tx_buffer.len().min(sent) == 0 {
+            self.mss = mss;
+        } else {
+            self.resegment(mss);
+        }
+    }
+
+    /// Count a segment with `len` bytes of data that was sent again.
+    fn count_resend(&mut self, cause: Option<Resend>, len: usize) {
+        TX_RETRANSMITTED_SEGMENTS.fetch_add(1, Ordering::Relaxed);
+        self.tally.segments_resent = self.tally.segments_resent.wrapping_add(1);
+        self.tally.bytes_resent += len as u64;
+        if cause == Some(Resend::Timeout) {
+            TX_TIMEOUT_RETRANSMITS.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// A connection in `state` whose first sequence number is `initial_seq`:
@@ -1706,6 +1787,7 @@ impl TcpConnection {
             tx_growth: TxGrowth::default(),
             claim: Claim::default(),
             marks: super::ipv4::DEFAULT_TTL.into(),
+            key: None,
             v6_socket: false,
             keepalive: None,
             nodelay: false,
@@ -1751,6 +1833,7 @@ impl TcpConnection {
             peer_fin: false,
             orphaned: false,
             timer_since_ms: 0,
+            tally: info::Tally::new(now_us()),
         }
     }
 
@@ -1905,13 +1988,14 @@ impl TcpConnection {
     fn try_send_ack(&mut self) -> bool {
         let seg = self.segment(self.ack_seq(), TcpFlags::ack());
         let mut stack = [0; 36];
+        let room = if self.key.is_some() { 20 } else { stack.len() };
         // With the smallest MTUs the option would not fit beside the headers.
         let options = if self.sack_permitted && usize::from(self.mss) >= stack.len() {
-            self.pending_rx.sack_option(&mut stack)
+            self.pending_rx.sack_option(&mut stack[..room])
         } else {
             &[]
         };
-        if !transmit(&seg, options, [&[], &[]]) {
+        if !self.emit(&seg, options) {
             RX_ACK_OUTPUT_FAILED.fetch_add(1, Ordering::Relaxed);
             return false;
         }
@@ -1955,7 +2039,7 @@ impl TcpConnection {
             self.sack_permitted,
             &mut stack,
         );
-        let sent = transmit(&seg, options, [&[], &[]]);
+        let sent = self.emit(&seg, options);
         if sent {
             self.record_window(&seg);
         }
@@ -1965,23 +2049,14 @@ impl TcpConnection {
     /// Reset the connection from this end (RFC 9293 3.5.2): RST at `send_next`.
     fn send_reset(&mut self) {
         let seg = self.segment(self.send_next, TcpFlags::rst_ack());
-        transmit(&seg, &[], [&[], &[]]);
+        self.emit(&seg, &[]);
     }
 
     /// Answer an unacceptable acknowledgement with <SEQ=SEG.ACK><CTL=RST>
     /// (RFC 9293 3.10.7.3 and 3.10.7.4).
-    fn send_reset_at(&self, seq: u32) {
-        send_tcp_packet(
-            self.id.local_ip,
-            self.id.remote_ip,
-            self.id.local_port,
-            self.id.remote_port,
-            seq,
-            0,
-            TcpFlags::rst(),
-            0,
-            &[],
-        );
+    fn send_reset_at(&mut self, seq: u32) {
+        let seg = Segment { ack: 0, window: 0, ..self.segment(seq, TcpFlags::rst()) };
+        self.emit(&seg, &[]);
     }
 
     /// True in the states in which this end may still send data.
@@ -2135,7 +2210,7 @@ impl TcpConnection {
     }
 
     fn transmit_data(
-        &self,
+        &mut self,
         seg: &Segment,
         offset: usize,
         len: usize,
@@ -2145,6 +2220,7 @@ impl TcpConnection {
         if sent.is_ok() {
             let segments = mss.map_or(1, |mss| len.div_ceil(usize::from(mss)));
             counters::add(Mib::TcpSegmentsSent, segments as u64);
+            self.tally.data_left(segments as u32, len);
         }
         sent
     }
@@ -2169,8 +2245,16 @@ impl TcpConnection {
         mss: Option<u16>,
     ) -> Result<(), super::BatchError> {
         use super::BatchError;
+        if self.key.is_some() && mss.is_some() {
+            // Each segment has a signature of its own.
+            return Err(BatchError::Unavailable);
+        }
         if self.must_wait(seg) {
             return Err(BatchError::Refused);
+        }
+        if let Some(key) = &self.key {
+            let sent = signature::queue(key, seg, &[], len, |data| self.tx_buffer.copy_to(offset, data));
+            return sent.then_some(()).ok_or(BatchError::Refused);
         }
         if let Some(fragments) = self.tx_buffer.gather(offset, len) {
             let mut head = Head::new();
@@ -2218,7 +2302,7 @@ impl TcpConnection {
         if seq_lt(self.send_max, self.send_next) {
             self.send_max = self.send_next;
             if self.rtt_probe.is_none() && self.retries == 0 {
-                self.rtt_probe = Some((self.send_next, now_ms()));
+                self.rtt_probe = Some((self.send_next, now_us()));
             }
             self.arm_probe();
         }
@@ -2351,7 +2435,7 @@ impl TcpConnection {
             }
             self.recovery.sent(len as u32);
             if !new_data {
-                count_resend(self.resend);
+                self.count_resend(self.resend, len);
             }
             self.tx_sent += len;
             self.send_next = self.send_next.wrapping_add(len as u32);
@@ -2359,12 +2443,12 @@ impl TcpConnection {
         }
         if self.fin_queued && !self.fin_in_flight() && !self.fin_acked {
             let seg = self.segment(self.send_next, TcpFlags::fin_ack());
-            if self.must_wait(&seg) || !transmit(&seg, &[], [&[], &[]]) {
+            if self.must_wait(&seg) || !self.emit(&seg, &[]) {
                 return false;
             }
             self.record_window(&seg);
             if seq_lt(self.send_next, self.send_max) {
-                count_resend(self.resend);
+                self.count_resend(self.resend, 0);
             }
             self.fin_seq = Some(self.send_next);
             self.send_next = self.send_next.wrapping_add(1);
@@ -2503,7 +2587,7 @@ impl TcpConnection {
                 self.again =
                     Some(Again { from, to: end, sent_to: self.send_max, flight: flight as u32, before: None });
             }
-            TX_RETRANSMITTED_SEGMENTS.fetch_add(1, Ordering::Relaxed);
+            self.count_resend(None, len);
             TX_TAIL_PROBES.fetch_add(1, Ordering::Relaxed);
         }
         self.recovery.sent(len as u32);
@@ -2517,7 +2601,7 @@ impl TcpConnection {
     /// Send the FIN that is in flight again. False when IP output refused it.
     fn send_fin_again(&mut self) -> bool {
         let seg = self.segment(self.fin_seq.unwrap_or(self.send_next), TcpFlags::fin_ack());
-        let sent = transmit(&seg, &[], [&[], &[]]);
+        let sent = self.emit(&seg, &[]);
         if sent {
             self.record_window(&seg);
         }
@@ -2551,7 +2635,7 @@ impl TcpConnection {
             self.recovery.sent(len as u32);
             (self.rtt_probe, self.again) = (None, None);
             self.last_send_ms = now_ms();
-            TX_RETRANSMITTED_SEGMENTS.fetch_add(1, Ordering::Relaxed);
+            self.count_resend(None, len);
             TX_SACK_RETRANSMITS.fetch_add(1, Ordering::Relaxed);
         }
         true
@@ -2577,7 +2661,7 @@ impl TcpConnection {
         // Karn's rule: an ACK may now answer either copy, so it is not timed.
         (self.rtt_probe, self.again) = (None, None);
         self.last_send_ms = now_ms();
-        TX_RETRANSMITTED_SEGMENTS.fetch_add(1, Ordering::Relaxed);
+        self.count_resend(None, len);
         let counter = match repair {
             Repair::Fast => &TX_FAST_RETRANSMITS,
             Repair::PartialAck => &TX_PARTIAL_ACK_RETRANSMITS,
@@ -2665,6 +2749,7 @@ impl TcpConnection {
         } else {
             // Nothing has left since the SYN.
             self.handshake_ms = now_ms().saturating_sub(self.last_send_ms);
+            self.tally.round_trip(now_us().saturating_sub(self.tally.began_us));
         }
         self.retries = 0;
     }
@@ -2744,14 +2829,16 @@ impl TcpConnection {
         self.take_peer_window(header);
         // What the path takes (`start_as`, `limit_mss`), and now the peer.
         let peer = header.mss_option.unwrap_or_else(|| wire::default_mss(self.id.remote_ip));
-        self.mss = self.mss.min(peer).max(1);
+        self.mss = self.beside_options(self.mss.min(peer));
         // The SMSS is known: the congestion window starts at the initial
         // window for it (RFC 5681 3.1).
         self.cc.start(u32::from(self.mss));
     }
 
-    /// Fold a round-trip sample into the timeout (RFC 6298 2.2-2.4).
-    fn sample_rtt(&mut self, rtt: u64) {
+    /// Fold a round trip of `us` microseconds into the timeout (RFC 6298 2.2-2.4).
+    fn sample_rtt(&mut self, us: u64) {
+        self.tally.round_trip(us);
+        let rtt = us / 1000;
         self.timed_since_probe = true;
         if self.srtt_ms == 0 {
             self.srtt_ms = rtt.max(1);
@@ -2869,7 +2956,7 @@ impl TcpConnection {
         let seg = self.segment(self.send_initial, TcpFlags::syn());
         let mut stack = [0; SYN_OPTION_CAPACITY];
         let options = syn_options(self.recv_mss, self.recv_shift, true, &mut stack);
-        let sent = transmit(&seg, options, [&[], &[]]);
+        let sent = self.emit(&seg, options);
         if sent {
             self.record_window(&seg);
         }
@@ -2886,7 +2973,7 @@ impl TcpConnection {
             self.last_send_ms = now_ms();
             self.restart_retransmit();
             TX_SYN_RETRANSMITS.fetch_add(1, Ordering::Relaxed);
-            count_resend(None);
+            self.count_resend(None, 0);
         }
     }
 
@@ -2896,7 +2983,7 @@ impl TcpConnection {
         if sent {
             TX_RETRANSMIT_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
             TX_SYN_RETRANSMITS.fetch_add(1, Ordering::Relaxed);
-            count_resend(Some(Resend::Timeout));
+            self.count_resend(Some(Resend::Timeout), 0);
         }
         self.begun_again = false;
         self.rtt_probe = None;
@@ -3050,6 +3137,7 @@ impl TcpConnection {
         if duplicate {
             self.note_duplicate();
         } else if acked > 0 {
+            self.tally.bytes_acked += acked as u64;
             let data = acked.min(self.tx_buffer.len());
             self.tx_buffer.consume(data);
             self.send_unack = ack;
@@ -3074,7 +3162,7 @@ impl TcpConnection {
             if let Some((end, sent)) = self.rtt_probe {
                 if !seq_lt(ack, end) {
                     self.rtt_probe = None;
-                    self.sample_rtt(now_ms().saturating_sub(sent));
+                    self.sample_rtt(now_us().saturating_sub(sent));
                 }
             }
             self.retries = 0;
@@ -3189,6 +3277,7 @@ impl TcpConnection {
         if seq != start {
             let room = self.rx_fragment_limit.saturating_sub(self.rx_entries());
             RX_GAP_SEGMENTS.fetch_add(1, Ordering::Relaxed);
+            self.tally.gap_segments = self.tally.gap_segments.wrapping_add(1);
             // Share the gap budget across connections and both RX sources.
             // A gap-only workload must leave enough backing for in-order data,
             // and the connection keeps one slot for the segment at RCV.NXT.
@@ -3373,7 +3462,7 @@ impl TcpConnection {
         let mut give_up = self.keepalive_probes >= times.count;
         if !give_up {
             let seg = self.segment(self.send_next.wrapping_sub(1), TcpFlags::ack());
-            if transmit(&seg, &[], [&[], &[]]) {
+            if self.emit(&seg, &[]) {
                 self.record_window(&seg);
                 self.keepalive_probes += 1;
                 self.probes_refused_since_ms = None;
@@ -3533,6 +3622,8 @@ struct ListenSocket {
     rcv_cap: usize,
     /// TCP_DEFER_ACCEPT's seconds.
     defer_seconds: u16,
+    /// Its children take the one of their peer.
+    keys: Option<Arc<Keys>>,
     /// The listening socket, told when a connection is ready for accept.
     owner: Option<Weak<Socket>>,
 }
@@ -3811,8 +3902,10 @@ impl ConnTable {
         let conn = self.detach(at);
         note_timer_deadline(conn.timer_since_ms + TIME_WAIT_MS);
         self.waiting.push_reserved(Waiting {
+            key: conn.key.clone(),
             ack: conn.segment(conn.ack_seq(), TcpFlags::ack()),
             window: conn.advertised_space() as u32,
+            shift: conn.recv_shift(false),
             mss: conn.recv_mss,
             v6_socket: conn.v6_socket,
             claim: conn.held,
@@ -3966,10 +4059,15 @@ impl super::tcp_ident::Pool for KernelPool {
 }
 
 fn with_tcp<R>(f: impl FnOnce(&mut TcpTables) -> R) -> R {
-    let _guard = super::net_lock_guard();
+    let guard = super::net_lock_guard();
     let mut tables = TCP_CONNECTIONS.lock();
     let result = f(&mut tables);
+    let signs = signature::take_added();
     drop(tables);
+    drop(guard);
+    if signs {
+        signature::send_waiting();
+    }
     result
 }
 
@@ -4048,6 +4146,7 @@ pub fn proc_net_tcp_stats() -> Result<alloc::string::String, i32> {
         ("rx_reader_notices", &RX_READER_NOTICES),
         ("recv_reads", &RX_RECV_READS),
         ("acks_sent", &TX_PURE_ACKS),
+        ("signatures_refused", &signature::REFUSED),
     ];
     let mut text = alloc::string::String::new();
     // Each line is a key, ": ", up to 20 decimal digits, and a newline.
@@ -4111,6 +4210,22 @@ pub fn tcp_sender_info(conn_id: &ConnectionId) -> Option<SenderInfo> {
 /// TCP_CONNECTIONS, then upgrade outside it. Dropping the last socket can reenter
 /// the TCP tables.
 pub fn rows(v6: bool) -> Result<impl Iterator<Item = (Inet, Option<Weak<Socket>>)>, i32> {
+    Ok(rows_with(v6, |_| (), |_| ())?.map(|(row, owner, _)| (row, owner)))
+}
+
+/// The same with what each tells of itself (`tcp/info.rs`), but for one in TIME_WAIT that
+/// its socket has left.
+pub fn rows_and_info(
+    v6: bool,
+) -> Result<impl Iterator<Item = (Inet, Option<Weak<Socket>>, Option<info::Info>)>, i32> {
+    rows_with(v6, TcpConnection::info, info::of_listener)
+}
+
+fn rows_with<T>(
+    v6: bool,
+    of_connection: impl Fn(&TcpConnection) -> T,
+    of_listener: impl Fn(&ListenSocket) -> T,
+) -> Result<impl Iterator<Item = (Inet, Option<Weak<Socket>>, Option<T>)>, i32> {
     // Both before the first hold: a listener that was found can be disconnected
     // and connect before the connections are read, and has one row all the same.
     let next_listener = NEXT_LISTENER_ID.load(Ordering::Acquire);
@@ -4125,7 +4240,7 @@ pub fn rows(v6: bool) -> Result<impl Iterator<Item = (Inet, Option<Weak<Socket>>
                 let row = Inet {
                     tx: children.backlog.load(Ordering::Relaxed), rx: children.waiting.len(), ..Inet::new(at, LISTEN)
                 };
-                rows.push((listener.id.generation, (row, listener.owner.clone())));
+                rows.push((listener.id.generation, (row, listener.owner.clone(), Some(of_listener(listener)))));
             }
         }
         part.start
@@ -4137,14 +4252,18 @@ pub fn rows(v6: bool) -> Result<impl Iterator<Item = (Inet, Option<Weak<Socket>>
         let conns = &tables.conns;
         if table == 0 {
             let part = swept(end, conns.established.len());
-            rows.extend(part.clone().filter_map(|at| conns.established.get(at).row(v6, now)));
+            rows.extend(part.clone().filter_map(|at| {
+                let conn = conns.established.get(at);
+                let (number, (row, owner)) = conn.row(v6, now)?;
+                Some((number, (row, owner, Some(of_connection(conn)))))
+            }));
             return part.start;
         }
         let part = swept(end, conns.waiting.table.len());
         rows.extend(part.clone().filter_map(|at| {
             let waiting = conns.waiting.table.get(at);
             let left = waiting.end_ms().checked_sub(now).filter(|&left| left != 0 && waiting.v6_socket == v6)?;
-            Some((waiting.number, (row(&waiting.id(), 6, 3, left), None)))
+            Some((waiting.number, (row(&waiting.id(), 6, 3, left), None, None)))
         }));
         part.start
     })?;
@@ -4164,20 +4283,10 @@ impl TcpConnection {
         if self.v6_socket != v6 || self.expired(now) {
             return None;
         }
-        // Preserve the existing Breenix TCP state codes and first four columns.
-        let state = match self.state {
-            TcpState::Closed => return None,
-            TcpState::Established => 1,
-            TcpState::SynSent => 2,
-            TcpState::SynReceived => 3,
-            TcpState::FinWait1 => 4,
-            TcpState::FinWait2 => 5,
-            TcpState::TimeWait => 6,
-            TcpState::CloseWait => 8,
-            TcpState::LastAck => 9,
-            TcpState::Listen => 10,
-            TcpState::Closing => 11,
-        };
+        if self.state == TcpState::Closed {
+            return None;
+        }
+        let state = self.state.number();
         // kdoc networking/proc_net_tcp timer_active.
         let deadline = self.next_deadline();
         let timer = match deadline {
@@ -4321,7 +4430,8 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
         fields.wish.by = fields.wish.by.or(zone);
         conn.marks = fields.to(conn.id.local_ip, conn.id.remote_ip);
         // As with the interface's MTU, a larger one is for later connections.
-        conn.mss = conn.mss.min(options.fields.most_mss(conn.id.remote_ip));
+        let most = options.fields.most_mss(conn.id.remote_ip);
+        conn.mss = conn.mss.min(conn.beside_options(most));
         conn.signals_urgent = options.signals_urgent;
         if options.oobinline != conn.oobinline {
             conn.oobinline = options.oobinline;
@@ -4349,10 +4459,31 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
 }
 
 /// Options inherited when the listener's handshake created this connection.
-pub fn tcp_inherited_options(conn_id: &ConnectionId) -> Option<(Marks, usize)> {
+pub fn tcp_inherited_options(conn_id: &ConnectionId) -> Option<(Marks, usize, Option<Arc<Key>>)> {
     with_tcp_connections(|connections| {
-        connections.get(conn_id).map(|conn| (conn.marks, conn.rcv_cap * 2))
+        connections.get(conn_id).map(|conn| (conn.marks, conn.rcv_cap * 2, conn.key.clone()))
     })
+}
+
+/// The owner has other `keys`. Those of the connection's segments that are under way have
+/// the signature that they left with.
+pub fn tcp_set_keys(conn_id: &ConnectionId, keys: Option<&Arc<Keys>>) {
+    let key = Keys::find(keys, conn_id.remote_ip);
+    let _old = with_tcp_connections(|connections| {
+        let mut conn = connections.get_mut(conn_id)?;
+        let old = core::mem::replace(&mut conn.key, key);
+        // Before the peer's SYN, `take_peer_syn` still has to see to it.
+        if old.is_none() && conn.key.is_some() && conn.state != TcpState::SynSent {
+            let mss = conn.beside_options(conn.mss);
+            conn.cut_to(mss);
+        }
+        old
+    });
+}
+
+/// The keys of a listener for the peers to come.
+pub fn tcp_set_listener_keys(id: ListenerId, keys: Option<Arc<Keys>>) {
+    let _old = with_tcp(|tables| core::mem::replace(&mut tables.listener(id)?.keys, keys));
 }
 
 /// What poll reports for a connection, in the bits of `ipc::poll::events`:
@@ -4543,7 +4674,7 @@ pub(crate) fn handle_path_mtu(quote: TcpMtuQuote) -> bool {
         };
         let sent = conn.send_max.wrapping_sub(conn.send_unack) as usize;
         let outstanding = conn.tx_buffer.len().min(sent);
-        let Some(mss) = quote.smaller_mss(conn.mss, conn.send_unack, outstanding) else {
+        let Some(mss) = quote.smaller_mss(conn.options_beside_data(), conn.mss, conn.send_unack, outstanding) else {
             return false;
         };
 
@@ -4570,14 +4701,9 @@ fn limit_connections(limit: impl Fn(&ConnectionId, Wish) -> Option<u16>) {
             let part = swept(end, connections.established.len());
             for at in part.clone().rev() {
                 let mut conn = connections.hold(at);
-                let Some(mss) = limit(&conn.id, conn.marks.wish).filter(|limit| conn.mss > *limit) else {
-                    continue;
-                };
-                let sent = conn.send_max.wrapping_sub(conn.send_unack) as usize;
-                if conn.tx_buffer.len().min(sent) == 0 {
-                    conn.mss = mss;
-                } else {
-                    conn.resegment(mss);
+                let limit = limit(&conn.id, conn.marks.wish).map(|limit| conn.beside_options(limit));
+                if let Some(mss) = limit.filter(|limit| conn.mss > *limit) {
+                    conn.cut_to(mss);
                 }
             }
             part.start
@@ -4620,6 +4746,17 @@ impl Inbound<'_> {
 
     fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Give `take` the bytes, in pieces.
+    fn each(&self, mut take: impl FnMut(&[u8])) {
+        match self {
+            Self::Borrowed(bytes) => take(bytes),
+            #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
+            Self::Owned { data, offset, len, .. } => {
+                data.ranges(*offset, *len).for_each(|(piece, range)| take(&piece.bytes()[range]));
+            }
+        }
     }
 
     /// How many fragments a connection whose budget is `most` may hold of
@@ -4786,6 +4923,7 @@ fn handle_segment(
     segments: u32,
     defer: impl FnOnce(ConnectionId) -> bool,
 ) {
+    let mut defer = Some(defer);
     if !payload.is_empty() {
         RX_UNITS.fetch_add(1, Ordering::Relaxed);
     }
@@ -4798,22 +4936,26 @@ fn handle_segment(
         remote_port: header.src_port,
     };
 
-    // A connection takes the segment if one matches it, else a listener.
-    let (notice, listener_found) = with_tcp(|tables| {
+    // A connection takes the segment if one matches it, else a listener. An error is the key
+    // that its signature has to be worked out with, if that is not the one `proven`.
+    let mut take = |proven: Option<&Arc<Key>>| with_tcp(|tables| {
         let conns = &mut tables.conns;
         if let Some(index) = conns.position(&conn_id) {
             let conn = conns.established.get(index);
             if !conn.expired(now_ms()) {
+                if !signature::check(conn.key.as_ref(), header, proven, || conn.is_far(header))? {
+                    return Ok((None, true));
+                }
                 // While accept is behind, what would bring it one more is dropped,
                 // as tcp(7) has it without tcp_abort_on_overflow: the peer sends its
                 // data again, and its acknowledgment when our SYN+ACK comes again.
                 if conn.accept_is_behind() && conn.would_be_acceptable(header, !payload.is_empty()) {
                     RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
-                    return (None, true);
+                    return Ok((None, true));
                 }
                 if !conn.claim.takes_from(link) {
                     // Dropped without a reset, which would go to the real peer.
-                    return (None, true);
+                    return Ok((None, true));
                 }
                 // Only a segment beyond a gap has a use for the others that have one.
                 let (count, largest) = if payload.is_empty() || header.seq_num == conn.recv_next {
@@ -4826,7 +4968,8 @@ fn handle_segment(
                 handle_tcp_for_connection(conn, header, payload, segments, others);
                 // A connection leaving the table owes its notice now.
                 let expired = conn.expired(now_ms());
-                let notice = if !expired && conn.notify_pending != 0 && defer(conn_id) {
+                let deferred = !expired && conn.notify_pending != 0 && defer.take().is_some_and(|defer| defer(conn_id));
+                let notice = if deferred {
                     None
                 } else {
                     take_notice(conn)
@@ -4835,7 +4978,7 @@ fn handle_segment(
                     conns.settle(largest);
                 }
                 conns.settle(index);
-                return (notice, true);
+                return Ok((notice, true));
             }
             conns.remove_at(index);
         }
@@ -4846,22 +4989,43 @@ fn handle_segment(
         if let Some(at) = waiting {
             let old = conns.waiting.table.get(at);
             if !old.claim.takes_from(link) {
-                return (None, true);
+                return Ok((None, true));
             }
             if listener.is_none() || !old.may_begin_again(header) {
+                if !signature::check(old.key.as_ref(), header, proven, || old.is_far(header))? {
+                    return Ok((None, true));
+                }
                 if let Some(gone) = conns.waiting.answer(at, header, payload.len(), now_ms()) {
                     conns.release(&gone.id(), &gone.claim);
                 }
-                return (None, true);
+                return Ok((None, true));
             }
             after = Some(old.ack.seq);
         }
         let Some(index) = listener else {
-            return (None, false);
+            return Ok((None, false));
         };
-        handle_listener_segment(tables, index, ip, header, after);
-        (None, true)
+        let key = Keys::find(tables.listeners.get(index).keys.as_ref(), src_ip);
+        if signature::check(key.as_ref(), header, proven, || false)? {
+            handle_listener_segment(tables, index, ip, header, after, key);
+        }
+        Ok((None, true))
     });
+    // The key can change while nothing is held, so the second look is for the same one. If it
+    // did, all of it is done over, once.
+    let mut proven: Option<Arc<Key>> = None;
+    let mut tries = 0..2;
+    let (notice, listener_found) = loop {
+        let key: Arc<Key> = match take(proven.as_ref()) {
+            Ok(taken) => break taken,
+            Err(key) => key,
+        };
+        if tries.next().is_none() || !signature::is_right(&key, ip, header, payload) {
+            signature::REFUSED.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        proven = Some(key);
+    };
     if let Some(notice) = notice {
         notice.deliver();
     }
@@ -4911,6 +5075,7 @@ fn handle_syn_sent(conn: &mut TcpConnection, header: &TcpHeader) {
         return;
     }
     conn.send_unack = header.ack_num;
+    conn.tally.bytes_acked = 1;
     conn.state = TcpState::Established;
     conn.handshake_done();
     conn.restart_retransmit();
@@ -4929,6 +5094,7 @@ fn handle_tcp_for_connection(
     segments: u32,
     others: receive::Others<'_>,
 ) {
+    conn.tally.arrived(segments, payload.len());
     match conn.state {
         TcpState::SynSent => {
             handle_syn_sent(conn, header);
@@ -5081,6 +5247,7 @@ fn handle_tcp_for_connection(
     }
     let was_held = conn.receive_held();
     let advanced = if len != 0 {
+        conn.tally.data_ms = Some(conn.last_recv_ms);
         conn.rx_fragment_limit =
             payload.retention_limit(RX_FRAGMENTS_PER_CONNECTION << conn.rx_doublings);
         let progress = (seq == start && conn.rx_is_empty()).then(|| {
@@ -5119,6 +5286,7 @@ fn handle_tcp_for_connection(
         }
     }
     if advanced != 0 || reached_fin {
+        conn.tally.bytes_received += u64::from(advanced) + u64::from(reached_fin);
         conn.grow_window();
         conn.end_deferral();
     }
@@ -5177,23 +5345,24 @@ fn handle_tcp_for_connection(
 /// A segment for a listener with no connection of its own (RFC 9293 3.10.7.2):
 /// a reset is ignored, an acknowledgement draws a reset, and a SYN makes a
 /// child in SYN_RECEIVED. `after` is the next sequence number of the connection in
-/// TIME_WAIT that it replaces.
+/// TIME_WAIT that it replaces, and `key` the listener's for this peer.
 fn handle_listener_segment(
     tables: &mut TcpTables,
     index: usize,
     ip: &Arrived,
     header: &TcpHeader,
     after: Option<u32>,
+    key: Option<Arc<Key>>,
 ) {
     if header.flags.rst {
         return;
     }
     if header.flags.ack {
-        send_rst(ip, header);
+        send_signed_rst(ip, header, key.as_ref());
         return;
     }
     if header.flags.syn {
-        handle_syn_for_listener(tables, index, ip, header, after);
+        handle_syn_for_listener(tables, index, ip, header, after, key);
     }
 }
 
@@ -5207,6 +5376,7 @@ fn handle_syn_for_listener(
     ip: &Arrived,
     header: &TcpHeader,
     after: Option<u32>,
+    key: Option<Arc<Key>>,
 ) {
     let (local_ip, src_ip) = (wire::local_of(ip.dst), ip.src);
     let listener = tables.listeners.get(index);
@@ -5236,8 +5406,10 @@ fn handle_syn_for_listener(
     };
     child.rcv_cap = listener.rcv_cap;
     child.defer_seconds = listener.defer_seconds;
-    child.recv_shift = header.window_shift.map(|_| child.shift_to_offer());
+    child.key = key;
     child.start_as(&fields);
+    child.recv_shift = header.window_shift.map(|_| child.shift_to_offer());
+    child.tally.segments_in = 1;
     child.take_peer_syn(header);
     child.parent = Some(id);
     child.parent_owner = listener.owner.clone();
@@ -5247,7 +5419,7 @@ fn handle_syn_for_listener(
     let seg = child.segment(isn, TcpFlags::syn_ack());
     let mut stack = [0; SYN_OPTION_CAPACITY];
     let options = syn_options(child.recv_mss, child.recv_shift, child.sack_permitted, &mut stack);
-    let Some(syn_ack) = try_build_segment(&seg, options, [&[], &[]]) else {
+    let Some(syn_ack) = try_build_segment(&seg, options) else {
         RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         return;
     };
@@ -5259,7 +5431,11 @@ fn handle_syn_for_listener(
         return;
     }
 
-    if !wire::send_syn_ack(local_ip, src_ip, seg.marks, &syn_ack) {
+    let sent = match &child.key {
+        Some(key) => signature::queue(key, &seg, options, 0, |_| ()),
+        None => wire::send_syn_ack(local_ip, src_ip, seg.marks, &syn_ack),
+    };
+    if !sent {
         RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -5276,6 +5452,11 @@ fn handle_syn_for_listener(
 /// Answer a segment no connection or listener takes with a reset
 /// (RFC 9293 3.10.7.1).
 fn send_rst(ip: &Arrived, header: &TcpHeader) {
+    send_signed_rst(ip, header, None);
+}
+
+/// The same, signed when the peer shares a key with the listener.
+fn send_signed_rst(ip: &Arrived, header: &TcpHeader, key: Option<&Arc<Key>>) {
     let (seq, ack, flags) = if header.flags.ack {
         (header.ack_num, 0, TcpFlags::rst())
     } else {
@@ -5283,48 +5464,22 @@ fn send_rst(ip: &Arrived, header: &TcpHeader) {
             header.payload_len as u32 + header.flags.syn as u32 + header.flags.fin as u32;
         (0, header.seq_num.wrapping_add(length), TcpFlags::rst_ack())
     };
-    send_control(
-        (wire::local_of(ip.dst), header.dst_port),
-        (ip.src, header.src_port),
-        (seq, ack),
+    // By the interface that it came by, if the peer's address is of that one alone.
+    let by = wire::zone(ip.src, Some(ip.link));
+    let seg = Segment {
+        src_ip: wire::local_of(ip.dst),
+        dst_ip: ip.src,
+        src_port: header.dst_port,
+        dst_port: header.src_port,
+        seq,
+        ack,
         flags,
-        0,
-        wire::zone(ip.src, Some(ip.link)),
-        &[],
-    );
-}
-
-/// Send a TCP packet
-/// `src_ip` is the connection's local address.
-pub fn send_tcp_packet(
-    src_ip: Ip,
-    dst_ip: Ip,
-    src_port: u16,
-    dst_port: u16,
-    seq_num: u32,
-    ack_num: u32,
-    flags: TcpFlags,
-    window_size: u16,
-    payload: &[u8],
-) {
-    send_control((src_ip, src_port), (dst_ip, dst_port), (seq_num, ack_num), flags, window_size, None, payload);
-}
-
-/// `send_tcp_packet` by the interface `by`, if there is a need for that one.
-fn send_control(
-    (src_ip, src_port): (Ip, u16),
-    (dst_ip, dst_port): (Ip, u16),
-    (seq, ack): (u32, u32),
-    flags: TcpFlags,
-    window: u16,
-    by: Option<Link>,
-    payload: &[u8],
-) {
-    let marks = super::ipv6::Marks { wish: by.into(), ..super::ipv4::DEFAULT_TTL.into() };
-    let seg = Segment { src_ip, dst_ip, src_port, dst_port, seq, ack, flags, window, urgent: 0, marks };
-    // A control segment that cannot be sent is recovered by the peer's
-    // retransmission; there is no caller to report it to.
-    transmit(&seg, &[], [payload, &[]]);
+        window: 0,
+        urgent: 0,
+        marks: Marks { wish: by.into(), ..super::ipv4::DEFAULT_TTL.into() },
+    };
+    // One that cannot be sent is asked for again by the peer's next segment.
+    transmit(&seg, &[], key);
 }
 
 /// Open a connection for a fixture without socket stream preallocation.
@@ -5340,7 +5495,7 @@ pub fn tcp_connect(
 ) -> Result<ConnectionId, i32> {
     let from = from.into();
     let ends = Ends { at: from.into(), port: local_port, from, remote: (remote_ip.into(), remote_port) };
-    connect(ends, owner_pid, fields.into(), rcvbuf, Claim::default(), false)
+    connect(ends, owner_pid, fields.into(), rcvbuf, Claim::default(), None, false)
 }
 
 /// The two ends of a connection to open.
@@ -5355,7 +5510,7 @@ pub(crate) struct Ends {
 }
 
 /// Open a socket connection, taking over on success the binding it made with
-/// `claim`.
+/// `claim`. `keys` are the socket's.
 /// EADDRNOTAVAIL when the four-tuple is in use, ENOMEM without memory for it.
 pub(crate) fn tcp_connect_socket(
     ends: Ends,
@@ -5363,8 +5518,10 @@ pub(crate) fn tcp_connect_socket(
     fields: impl Into<IpFields>,
     rcvbuf: usize,
     claim: Claim,
+    keys: Option<&Arc<Keys>>,
 ) -> Result<ConnectionId, i32> {
-    connect(ends, owner_pid, fields.into(), rcvbuf, claim, true)
+    let key = Keys::find(keys, ends.remote.0);
+    connect(ends, owner_pid, fields.into(), rcvbuf, claim, key, true)
 }
 
 fn connect(
@@ -5373,6 +5530,7 @@ fn connect(
     fields: IpFields,
     rcvbuf: usize,
     claim: Claim,
+    key: Option<Arc<Key>>,
     prepare_stream: bool,
 ) -> Result<ConnectionId, i32> {
     ensure_timer_thread()?;
@@ -5388,9 +5546,11 @@ fn connect(
     let isn = generate_isn(&conn_id);
     let conn = Box::try_new(TcpConnection::new(conn_id, TcpState::SynSent, isn, owner_pid, fields.wish));
     let mut conn = conn.map_err(|_| ENOMEM)?;
-    let recv_mss = conn.recv_mss;
     conn.start_as(&fields);
+    let recv_mss = conn.recv_mss;
+    conn.tally.segments_out = 1;
     conn.claim = claim;
+    conn.key = key.clone();
     conn.rcv_cap = (rcvbuf / 2).max(1);
     let shift = conn.shift_to_offer();
     conn.recv_shift = Some(shift);
@@ -5424,7 +5584,11 @@ fn connect(
     // Send SYN. One lost here is sent again by the retransmission timer.
     let mut stack = [0; SYN_OPTION_CAPACITY];
     let options = syn_options(recv_mss, Some(shift), true, &mut stack);
-    transmit(&syn, options, [&[], &[]]);
+    if key.is_some() {
+        with_tcp(|_| transmit(&syn, options, key.as_ref()));
+    } else {
+        transmit(&syn, options, None);
+    }
 
     Ok(conn_id)
 }
@@ -5434,6 +5598,7 @@ fn connect(
 /// holds an overlapping address on the port; ENOMEM without memory for the listener or its timer thread.
 /// `defer_seconds` is TCP_DEFER_ACCEPT's: a connection can arrive at once.
 /// `owner` is told when a connection is ready for accept.
+#[cfg(any(test, feature = "boot_tests"))]
 pub fn tcp_listen(
     at: impl Into<Bound>,
     port: u16,
@@ -5443,6 +5608,22 @@ pub fn tcp_listen(
     fields: impl Into<IpFields>,
     rcvbuf: usize,
     defer_seconds: u16,
+    owner: Option<Weak<Socket>>,
+) -> Result<ListenerId, i32> {
+    tcp_listen_signed(at, port, backlog, owner_pid, claim, fields, rcvbuf, defer_seconds, None, owner)
+}
+
+/// The same with the socket's `keys`.
+pub fn tcp_listen_signed(
+    at: impl Into<Bound>,
+    port: u16,
+    backlog: usize,
+    owner_pid: crate::process::process::ProcessId,
+    claim: impl Into<Claim>,
+    fields: impl Into<IpFields>,
+    rcvbuf: usize,
+    defer_seconds: u16,
+    keys: Option<Arc<Keys>>,
     owner: Option<Weak<Socket>>,
 ) -> Result<ListenerId, i32> {
     // Children retransmit their SYN+ACKs; the timer thread must be there for them.
@@ -5465,6 +5646,7 @@ pub fn tcp_listen(
             v6_socket,
             rcv_cap: (rcvbuf / 2).max(1),
             defer_seconds,
+            keys,
             owner,
         })?;
         Ok(id)

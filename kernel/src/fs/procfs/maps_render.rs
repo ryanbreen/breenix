@@ -44,7 +44,9 @@ struct Row<'a> {
     pss: u64,
     clean: [u64; 2],
     dirty: [u64; 2],
+    /// Its share of the locked pages, as in `pss`, and whether any page is to be locked.
     locked: u64,
+    marked: bool,
     referenced: u64,
     swap: u64,
 }
@@ -57,10 +59,12 @@ impl Row<'_> {
 
     /// Count a page that `holders` processes have, this one among them. Each
     /// has its share of the page in Pss.
-    fn count(&mut self, holders: u32, dirty: bool) {
+    fn count(&mut self, holders: u32, dirty: bool, locked: bool) {
         let shared = usize::from(holders > 1);
         self.rss += 4;
-        self.pss += 4096 / u64::from(holders.max(1));
+        let share = 4096 / u64::from(holders.max(1));
+        self.pss += share;
+        self.locked += if locked { share } else { 0 };
         let kind = if dirty { &mut self.dirty } else { &mut self.clean };
         kind[shared] += 4;
     }
@@ -100,7 +104,7 @@ fn render(rows: Vec<Row<'_>>, detail: bool) -> Result<Vec<u8>, u64> {
                 ("Swap", r.swap),
                 ("KernelPageSize", 4),
                 ("MMUPageSize", 4),
-                ("Locked", r.locked),
+                ("Locked", r.locked / 1024),
             ] {
                 writeln!(out, "{key}: {n:>8} kB").map_err(|_| 12u64)?;
             }
@@ -110,7 +114,7 @@ fn render(rows: Vec<Row<'_>>, detail: bool) -> Result<Vec<u8>, u64> {
                 (r.prot & 2 != 0, " wr"),
                 (r.prot & 4 != 0, " ex"),
                 (r.shared, " sh"),
-                (r.locked != 0, " lo"),
+                (r.marked, " lo"),
                 (r.label == b"[stack]", " gd"),
             ] {
                 out.write_str(if on { flag } else { "" })

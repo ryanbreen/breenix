@@ -72,6 +72,7 @@ mod text;
 use crate::fs::attrs::{Kgid, Kuid};
 use crate::process::pid_ns::PidNs;
 use crate::process::{ProcessId, StartArea};
+use crate::task::scheduler::pressure;
 use alloc::string::String;
 use alloc::vec::Vec;
 use spin::Mutex;
@@ -211,6 +212,11 @@ pub enum ProcEntryType {
     XhciCounters,
     /// /proc/xhci/pointers - attached USB HID pointer interfaces
     XhciPointers,
+    /// /proc/pressure - how long threads waited for a resource
+    PressureDir,
+    PressureCpu,
+    PressureMemory,
+    PressureIo,
     /// /proc/driver - what drivers tell in files of their own
     DriverDir,
     /// /proc/driver/rtc - the hardware clock and its alarm
@@ -410,6 +416,10 @@ impl ProcEntryType {
             ProcEntryType::XhciTrace => "trace",
             ProcEntryType::XhciCounters => "counters",
             ProcEntryType::XhciPointers => "pointers",
+            ProcEntryType::PressureDir => "pressure",
+            ProcEntryType::PressureCpu => "cpu",
+            ProcEntryType::PressureMemory => "memory",
+            ProcEntryType::PressureIo => "io",
             ProcEntryType::DriverDir => "driver",
             ProcEntryType::DriverRtc => "rtc",
             ProcEntryType::BlockDir => "block",
@@ -553,6 +563,10 @@ impl ProcEntryType {
             ProcEntryType::XhciTrace => "/proc/xhci/trace",
             ProcEntryType::XhciCounters => "/proc/xhci/counters",
             ProcEntryType::XhciPointers => "/proc/xhci/pointers",
+            ProcEntryType::PressureDir => "/proc/pressure",
+            ProcEntryType::PressureCpu => "/proc/pressure/cpu",
+            ProcEntryType::PressureMemory => "/proc/pressure/memory",
+            ProcEntryType::PressureIo => "/proc/pressure/io",
             ProcEntryType::DriverDir => "/proc/driver",
             ProcEntryType::DriverRtc => "/proc/driver/rtc",
             ProcEntryType::BlockDir => "/proc/block",
@@ -697,6 +711,10 @@ impl ProcEntryType {
             ProcEntryType::XhciTrace => 301,
             ProcEntryType::XhciCounters => 302,
             ProcEntryType::XhciPointers => 303,
+            ProcEntryType::PressureDir => 320,
+            ProcEntryType::PressureCpu => 321,
+            ProcEntryType::PressureMemory => 322,
+            ProcEntryType::PressureIo => 323,
             ProcEntryType::DriverDir => 310,
             ProcEntryType::DriverRtc => 311,
             ProcEntryType::BlockDir => 600,
@@ -795,6 +813,7 @@ impl ProcEntryType {
                 | ProcEntryType::TraceTeardownDir
                 | ProcEntryType::BreenixDir
                 | ProcEntryType::XhciDir
+                | ProcEntryType::PressureDir
                 | ProcEntryType::DriverDir
                 | ProcEntryType::BlockDir
                 | ProcEntryType::NetDir
@@ -830,6 +849,8 @@ pub const PID_DIR_ENTRIES: &[&str] = &[
 
 /// The names in /proc/xhci.
 pub const XHCI_DIR_ENTRIES: [&str; 3] = ["trace", "counters", "pointers"];
+/// The names in /proc/pressure.
+pub const PRESSURE_DIR_ENTRIES: [&str; 3] = ["cpu", "io", "memory"];
 /// The names in /proc/driver.
 pub const DRIVER_DIR_ENTRIES: [&str; 1] = ["rtc"];
 
@@ -937,6 +958,11 @@ pub fn init() {
         XhciTrace,
         XhciCounters,
         XhciPointers,
+
+        PressureDir,
+        PressureCpu,
+        PressureMemory,
+        PressureIo,
 
         DriverDir,
         DriverRtc,
@@ -1138,6 +1164,9 @@ pub fn list_entries(pids: &PidNs) -> Result<Vec<String>, i32> {
                     | ProcEntryType::XhciTrace
                     | ProcEntryType::XhciCounters
                     | ProcEntryType::XhciPointers
+                    | ProcEntryType::PressureCpu
+                    | ProcEntryType::PressureMemory
+                    | ProcEntryType::PressureIo
                     | ProcEntryType::DriverRtc
                     | ProcEntryType::BlockCache
                     | ProcEntryType::NetPnp
@@ -1570,6 +1599,10 @@ pub fn read_entry(entry_type: ProcEntryType, pids: &PidNs) -> Result<Vec<u8>, i3
         },
         ProcEntryType::Mounts => holds::own_mounts().map_err(|e| -(e as i32)),
         ProcEntryType::XhciDir => listing(list_names(XHCI_DIR_ENTRIES, copy_text)?),
+        ProcEntryType::PressureDir => listing(list_names(PRESSURE_DIR_ENTRIES, copy_text)?),
+        ProcEntryType::PressureCpu => text(system::pressure(pressure::processor())),
+        ProcEntryType::PressureMemory => text(system::pressure(pressure::resource(pressure::Resource::Memory))),
+        ProcEntryType::PressureIo => text(system::pressure(pressure::resource(pressure::Resource::Disk))),
         ProcEntryType::DriverDir => listing(list_names(DRIVER_DIR_ENTRIES, copy_text)?),
         ProcEntryType::DriverRtc => text(generate_driver_rtc()),
         ProcEntryType::XhciTrace => text(xhci::generate_xhci_trace()),
@@ -2874,6 +2907,7 @@ fn generate_pid_stat(pid: u64, tid: Option<u64>, pids: &PidNs) -> Result<Vec<u8>
     let mut stat = pid_stat::PidStat {
         pid: pids.number(ProcessId::new(tid.unwrap_or(pid))),
         faults: [own.minor, children.minor, own.major, children.major],
+        blkio_ns: crate::task::usage::nanos(own.delays[1][1]),
         processor: signals
             .thread
             .usage

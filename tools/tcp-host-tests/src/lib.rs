@@ -487,6 +487,9 @@ pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
 pub fn arch_halt_while_blocked() {}
 
 mod ack_checks;
+mod info_checks;
+#[cfg(test)]
+mod signature_checks;
 mod tcp6_checks;
 mod newreno_checks;
 mod offload_checks;

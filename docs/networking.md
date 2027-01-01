@@ -566,8 +566,10 @@ what was set here, is read again after 1 s, and then less and less often, up to 
 Netlink, the ioctl, and the bond take a copy of that reading, without the driver's lock.
 A port counts as one that does not negotiate only when an administrator set it so.
 
-`-s` and `-r` write the registers and read them back. When a step fails, the command gets
-the error, and the old values are in place again. The command does not wait for the link.
+`-s` and `-r` write the registers and read each back until it has the new bits twice in a row, for
+some milliseconds at most: a PHY that starts to negotiate can need a while to answer. When a step
+fails, the command gets the error, over netlink with the reason as text, and the old values are in
+place again. The command does not wait for the link.
 
 A new setting of a port that had a link is on trial for 10 s (`mii.rs` has a table of all that
 can become of it):
@@ -646,6 +648,27 @@ These still look at each of a number that a program chooses:
 - A search for a port when each of the 28,232 has a holder, which may be at another address.
 - A list of all sockets, such as `/proc/net/tcp`, which lets go of the tables after every 64.
 - A table that is nearly full moves to one twice as large in one step.
+
+## What a connection tells of itself, and signed segments
+
+TCP_INFO gives the figures of a connection by tcp(7), and `ss -i` shows them. TCP_MAXSEG
+reads the most data of a segment, and set before a connection it limits both ends.
+
+TCP_MD5SIG and TCP_MD5SIG_EXT give a socket a key for a peer, or for a network of peers
+(RFC 2385, `kernel/src/net/tcp/signature.rs`). `nc -S` uses them. Every segment of both ends then has
+an MD5 digest of itself and of the key, and one without the right digest is dropped with no
+answer; `signatures_refused` in `/proc/net/tcp_stats` counts it. A listener's key goes to
+what accept(2) returns. A socket holds up to 512 keys, and nothing shows them. Each
+segment is digested alone, so the network card does not divide the data of such a connection. The
+digest proves that the peer knows the key. It is no encryption, and MD5 is weak by today's
+measure.
+
+A digest is worked out with no lock held and with interrupts as they were. A segment that comes
+is looked up first, and nothing is worked out for one that no key is for, that has no
+signature of the right length, or whose sequence number is far from the connection's window.
+Then it is looked up again. If the key changed meanwhile, all of that is done over once, and
+then the segment is dropped. Segments that go out wait in one queue, of at most 64, until the
+table of connections is free.
 
 ## Segmentation by the network card
 

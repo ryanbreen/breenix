@@ -31,6 +31,8 @@ use registry::Taken;
 
 pub const MNT_FORCE: u64 = 1;
 pub const MNT_DETACH: u64 = 2;
+/// A target that is a symbolic link is not followed, and so is no mount.
+pub const UMOUNT_NOFOLLOW: u64 = 8;
 
 /// umount2(2) of mount `id`.
 pub fn unmount(id: usize, flags: u64) -> Result<(), Errno> {

@@ -70,6 +70,9 @@ impl Facts for Fixture {
         usb::devices().iter().for_each(each);
         Ok(())
     }
+    fn meminfo(&self) -> Result<String, i32> {
+        Ok("MemTotal:           4000 kB\nMemFree:            1000 kB\nSwapTotal:             0 kB\nSlab:               7 kB\n".into())
+    }
     fn ram(&self, each: &mut dyn FnMut(u64, u64, usize)) {
         for &(start, end, zone) in &self.ram {
             each(start, end, zone);
@@ -269,6 +272,31 @@ fn k69_memory_blocks_cover_ram_and_skip_holes() {
         assert!(Node::BlockFile(0, file).writable());
     }
     assert!(!Node::BlockFile(0, BlockFile::PhysIndex).writable());
+}
+
+/// Node 0 has each processor, by a link, a list, and a mask with a word for each 32 that there can
+/// be, and the memory of /proc/meminfo, without what is no memory of a node.
+#[test]
+fn the_one_node_has_every_processor_and_all_memory() {
+    let mut facts = machine();
+    (facts.online, facts.reported, facts.max) = (vec![0, 1, 35], 36, 64);
+    let dir = "/sys/devices/system/node";
+    assert_eq!(list(dir, &facts)[0], "node0");
+    for file in &list(dir, &facts)[1..] {
+        assert_eq!(read(&format!("{dir}/{file}"), &facts), "0\n");
+    }
+    let node = format!("{dir}/node0");
+    assert_eq!(read(&format!("{node}/cpulist"), &facts), "0-1,35\n");
+    assert_eq!(read(&format!("{node}/cpumap"), &facts), "00000008,00000003\n");
+    assert_eq!(lookup(&format!("{node}/cpu35"), &facts).unwrap().target(&facts).unwrap(), "../../cpu/cpu35");
+    assert_eq!(lookup(&format!("{node}/cpu36"), &facts), None);
+    assert_eq!(
+        read(&format!("{node}/meminfo"), &facts),
+        "Node 0 MemTotal:           4000 kB\nNode 0 MemFree:            1000 kB\n\
+         Node 0 MemUsed:            3000 kB\nNode 0 Slab:               7 kB\n"
+    );
+    let pool = lookup(&format!("{node}/hugepages/hugepages-2048kB/nr_hugepages"), &facts).unwrap();
+    assert!(pool.writable());
 }
 
 /// A block whose RAM is in two zones gets the guide's value for a block

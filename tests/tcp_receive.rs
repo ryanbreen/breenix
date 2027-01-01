@@ -22,6 +22,12 @@ impl<T> Mutex<T> {
     pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
         self.0.lock().unwrap_or_else(|err| err.into_inner())
     }
+    pub fn is_locked(&self) -> bool {
+        matches!(self.0.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+    }
+}
+pub mod sync {
+    pub use super::Mutex as SpinLock;
 }
 
 #[path = "../kernel/src/syscall/errno.rs"]
@@ -357,7 +363,7 @@ pub mod icmp {
         pub dst_port: u16,
     }
     impl TcpMtuQuote {
-        pub(crate) fn smaller_mss(&self, _: u16, _: u32, _: usize) -> Option<u16> {
+        pub(crate) fn smaller_mss(&self, _: u16, _: u16, _: u32, _: usize) -> Option<u16> {
             None
         }
     }
@@ -382,7 +388,7 @@ mod siphash;
 /// The hash, and a random pool whose `is_ready` returns true and whose `fill`
 /// writes a fixed byte pattern, so these checks are deterministic.
 mod random {
-    pub(crate) use super::{blake2s, siphash};
+    pub(crate) use super::{blake2s, erase, siphash};
 
     pub fn is_ready() -> bool {
         true

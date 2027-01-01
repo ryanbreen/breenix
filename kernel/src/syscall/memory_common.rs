@@ -268,9 +268,9 @@ pub fn map_prepared_frames(
                 return Err(errno);
             }
             // clear_for_mapping reserved room for the push and the lock.
+            let flags = vma.flags;
             process.push_vma(vma);
-            crate::syscall::memory_advice::record_future(&mut process.tables, start, end);
-            populate = process.tables.memory_locks.future && !process.tables.memory_locks.onfault;
+            populate = crate::syscall::memory_advice::record_mapping(&mut process.tables, flags, start, end);
         }
         let crate::memory::address_space::SpaceMut { mapping, tables, .. } = process;
         let vmas = &mut mapping.vmas;

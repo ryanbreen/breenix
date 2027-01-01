@@ -2641,7 +2641,10 @@ fn mux_epoll_hup() -> CaseResult {
 // What a web server asks for.
 
 const TCP_CORK: i32 = 3;
+const TCP_MAXSEG: i32 = 2;
 const TCP_DEFER_ACCEPT: i32 = 9;
+const TCP_INFO: i32 = 11;
+const TCP_MD5SIG: i32 = 14;
 const TCP_FASTOPEN: i32 = 23;
 const TCP_FASTOPEN_CONNECT: i32 = 30;
 const MSG_FASTOPEN: i32 = 0x2000_0000;
@@ -2943,6 +2946,76 @@ fn web_defer() -> CaseResult {
     check(n == 1, &format!("epoll_wait after the client wrote returned {}", ev_text(n, ev)))?;
     let s = accepted(&l)?;
     check(get_int(&s, IPPROTO_TCP, TCP_DEFER_ACCEPT, "TCP_DEFER_ACCEPT")? == 0, "the accepted socket has the option")
+}
+
+/// The figures of TCP_INFO, struct tcp_info of the ABI, as far as tcpi_bytes_sent.
+fn tcp_info(fd: &Fd) -> Result<[u8; 208], CaseError> {
+    let (mut info, mut len) = ([0; 208], 208);
+    zero("getsockopt(TCP_INFO)", getsockopt(fd.0, IPPROTO_TCP, TCP_INFO, info.as_mut_ptr(), &mut len)?)?;
+    check(len == 208, &format!("TCP_INFO wrote {len} bytes of 208"))?;
+    Ok(info)
+}
+
+fn web_info() -> CaseResult {
+    const LISTEN: u8 = 10;
+    const ESTABLISHED: u8 = 1;
+    let l = listener(port(0))?;
+    let c = tcp()?;
+    zero("setsockopt(TCP_MAXSEG, 1000)", set_int(&c, IPPROTO_TCP, TCP_MAXSEG, 1000)?)?;
+    let to = sin(LOOPBACK, port(0));
+    zero("connect", connect(c.0, sa(&to), SIN_LEN)?)?;
+    let s = accepted(&l)?;
+    send_all(&c, &pattern(5000), "the client")?;
+    recv_exact(&s, 5000, ARRIVE_MS, "the server")?;
+    let states = (tcp_info(&l)?[0], tcp_info(&c)?[0]);
+    check(states == (LISTEN, ESTABLISHED), &format!("the states of the listener and the client are {states:?}"))?;
+    let segment = get_int(&s, IPPROTO_TCP, TCP_MAXSEG, "TCP_MAXSEG")?;
+    check((900..=1000).contains(&segment), &format!("TCP_MAXSEG of the server reads {segment}"))?;
+    let long = |info: &[u8; 208], at: usize| u64::from_ne_bytes(std::array::from_fn(|n| info[at + n]));
+    let came = long(&tcp_info(&s)?, 128);
+    check(came == 5000, &format!("the server received {came} bytes"))?;
+    // The acknowledgement can come a little later than the server's read.
+    until(ARRIVE_MS, || tcp_info(&c).is_ok_and(|info| long(&info, 120) >= 5000));
+    let (acked, sent) = tcp_info(&c).map(|info| (long(&info, 120), long(&info, 200)))?;
+    check(acked == 5001 && sent == 5000, &format!("{acked} bytes with the SYN acknowledged, and {sent} sent"))
+}
+
+/// Give `fd` the key for 127.0.0.1.
+fn sign(fd: &Fd, key: &[u8]) -> Result<i64, CaseError> {
+    let mut value = [0u8; 216];
+    value[..2].copy_from_slice(&(AF_INET as u16).to_ne_bytes());
+    value[4..8].copy_from_slice(&LOOPBACK.to_be_bytes());
+    value[130..132].copy_from_slice(&(key.len() as u16).to_ne_bytes());
+    value[136..][..key.len()].copy_from_slice(key);
+    setsockopt(fd.0, IPPROTO_TCP, TCP_MD5SIG, value.as_ptr(), 216)
+}
+
+fn web_signed() -> CaseResult {
+    let l = listener(port(0))?;
+    if sign(&l, b"password")? == -ENOPROTOOPT {
+        return Err(CaseError::Skip("this kernel is built without TCP_MD5SIG".into()));
+    }
+    let c = tcp()?;
+    zero("setsockopt(TCP_MD5SIG) on the client", sign(&c, b"password")?)?;
+    zero("connect with the same key", connect_in(&c, LOOPBACK, port(0))?)?;
+    let s = accepted(&l)?;
+    let bytes = pattern(100_000);
+    let mut writer = spawn(|| send_all(&s, &bytes, "the server"))?;
+    let got = recv_exact(&c, bytes.len(), 2000, "the client")?;
+    writer.finish(ARRIVE_MS, "the server")?;
+    check(got == bytes, &first_difference(&got, &bytes))?;
+    for key in [&b"passwort"[..], b""] {
+        let other = sock(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, "AF_INET, SOCK_STREAM|SOCK_NONBLOCK")?;
+        let set = sign(&other, key)?;
+        // An empty key takes away the one of the peer, which is not there.
+        want("setsockopt(TCP_MD5SIG)", set, if key.is_empty() { ENOENT } else { 0 })?;
+        want("a nonblocking connect", connect_in(&other, LOOPBACK, port(0))?, EINPROGRESS)?;
+        let (n, events) = poll_one(&other, POLLOUT, 200)?;
+        check(n == 0, &format!("a connect with key {key:?} ended with events {}", hex16(events)))?;
+    }
+    zero("setsockopt(TCP_MD5SIG) without a key", sign(&l, b"")?)?;
+    want("setsockopt(TCP_MD5SIG) without a key again", sign(&l, b"")?, ENOENT)?;
+    connected(port(0)).map(drop)
 }
 
 fn web_fastopen() -> CaseResult {
@@ -3470,6 +3543,8 @@ static SUITE: Suite = suite("networking", "Networking & sockets", &[
         case("epoll-exclusive-rules", "EPOLLEXCLUSIVE is refused with EPOLL_CTL_MOD, with EPOLLONESHOT, and on an epoll descriptor (EINVAL)", web_epoll_exclusive_rules),
         case("tcp-cork", "TCP_CORK holds a short write for 200 ms at most, and sends it at once when it is turned off", web_cork),
         case("tcp-defer-accept", "TCP_DEFER_ACCEPT rounds its seconds up, and accept waits until the connection has data", web_defer),
+        case("tcp-info", "TCP_INFO tells the state and the bytes of a connection, and TCP_MAXSEG its segments", web_info),
+        case("tcp-md5sig", "Two ends with the same TCP_MD5SIG key speak, and a connect with another or none gets no answer", web_signed),
         case("tcp-fastopen-off", "TCP Fast Open is off: tcp_fastopen reads 0, a listener keeps its queue length, and a client is refused (EOPNOTSUPP)", web_fastopen),
     ]),
     category("resolve", "Name resolution", &[

@@ -22,16 +22,16 @@ mod maps {
     #[test]
     fn a_page_counts_in_shares() {
         let mut row = Row { start: 0x1000, end: 0x5000, ..Row::default() };
-        for (holders, dirty) in [(1, true), (2, true), (4, true), (2, false)] {
-            row.count(holders, dirty);
+        for (holders, dirty, locked) in [(1, true, true), (2, true, true), (4, true, false), (2, false, false)] {
+            row.count(holders, dirty, locked);
         }
         let data = String::from_utf8(render(vec![row], true).unwrap()).unwrap();
         let kb = |key: &str| {
             let line = data.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(':'));
             line.and_then(|rest| rest.trim().strip_suffix(" kB")?.parse::<u64>().ok())
         };
-        let got = ["Rss", "Pss", "Private_Dirty", "Shared_Dirty", "Private_Clean", "Shared_Clean"].map(kb);
-        assert_eq!(got, [16, 9, 4, 8, 0, 4].map(Some));
+        let got = ["Rss", "Pss", "Private_Dirty", "Shared_Dirty", "Private_Clean", "Shared_Clean", "Locked"].map(kb);
+        assert_eq!(got, [16, 9, 4, 8, 0, 4, 6].map(Some));
     }
 
     #[test]
