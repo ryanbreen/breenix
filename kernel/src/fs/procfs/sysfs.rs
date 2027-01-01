@@ -43,6 +43,10 @@ impl Facts for Live {
         crate::memory::frame_allocator::ram_pieces(each);
     }
 
+    fn meminfo(&self) -> Result<String, i32> {
+        super::generate_meminfo()
+    }
+
     fn watchdog(&self) -> WatchdogFacts {
         crate::fs::devfs::watchdog::report()
     }

@@ -119,6 +119,10 @@ const MAX_CPUS: usize = 4;
 
 @@STATE@@
 
+/// No thread here is stalled for a disk or for memory.
+mod pressure { pub fn ended(_: &()) {} }
+#[derive(Default)]
+pub struct Signals { usage: () }
 mod time { pub fn get_cpu_ticks() -> u64 { 0 } }
 mod lockup { pub fn site_pc() -> u64 { 0 } }
 mod task { pub mod scheduler { pub fn note_thread_terminated(_: &crate::Thread) {} pub fn leave_to_reclaim() {} } }
@@ -141,6 +145,7 @@ pub struct Thread {
     pub blocked_in_syscall: bool,
     pub owner_pid: Option<u64>,
     pub cached_ttbr0: u64,
+    signals: Signals,
 }
 
 impl Thread {
@@ -157,6 +162,7 @@ impl Thread {
             blocked_in_syscall: false,
             owner_pid: Some(owner_pid),
             cached_ttbr0: root,
+            signals: Signals::default(),
         }
     }
     fn id(&self) -> u64 { self.id }
@@ -273,7 +279,7 @@ fn a_thread_with_a_pending_sigkill_is_still_refused() {
 
 harness = (harness.replace("@@CONSTANTS@@", constants)
            .replace("@@STATE@@", state_enum)
-           .replace("@@THREAD_FNS@@", "\n".join(thread_fns))
+           .replace("@@THREAD_FNS@@", "\n".join(thread_fns).replace("super::scheduler::pressure", "crate::pressure"))
            .replace("@@PUBLISH@@", publish)
            .replace("@@CACHED@@", cached))
 

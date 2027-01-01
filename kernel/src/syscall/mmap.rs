@@ -232,8 +232,8 @@ pub fn sys_mmap(
             return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
         }
 
-        // Under mlockall(MCL_FUTURE) the mapping is locked, beside what is
-        // locked already.
+        // MAP_LOCKED or mlockall(MCL_FUTURE) locks the mapping, beside what
+        // is locked already.
         let lock_bytes = if fixed {
             space.tables.memory_locks.additional(addr, addr + length)
         } else {
@@ -242,7 +242,7 @@ pub fn sys_mmap(
         let privileged = space.privileged;
         let crate::memory::address_space::SpaceMut { mapping, tables, .. } = &mut *space;
         if let Err(errno) =
-            super::memory_advice::prepare_future_mapping(privileged, mapping, tables, lock_bytes)
+            super::memory_advice::prepare_future_mapping(privileged, mapping, tables, flags, lock_bytes)
         {
             return SyscallResult::Err(errno);
         }
@@ -342,8 +342,7 @@ pub fn sys_mmap(
             return give_back(errno);
         }
         guard.push_vma(vma);
-        super::memory_advice::record_future(&mut guard.tables, start_addr, end_addr);
-        let eager = guard.tables.memory_locks.future && !guard.tables.memory_locks.onfault;
+        let eager = super::memory_advice::record_mapping(&mut guard.tables, flags, start_addr, end_addr);
         drop(guard);
         if eager {
             let _ = super::memory_advice::populate(start_addr, end_addr);
@@ -476,7 +475,7 @@ fn map_lazy_private(
         let space = &mut address_space.change_current();
         let prot = prot.implied(!source.noexec && crate::memory::address_space::read_implies_exec());
         mark(6);
-        if space.tables.memory_locks.future {
+        if space.tables.memory_locks.of_new(flags.contains(MmapFlags::LOCKED)).is_some() {
             has_future_locks = true;
             return Err(Errno(EAGAIN));
         }
@@ -537,8 +536,8 @@ pub(crate) enum EmptyTables {
 }
 
 /// Make `[start, end)` ready for a new VMA with `prot` and `flags`, with room
-/// reserved to push it and, under mlockall(MCL_FUTURE), to record its lock
-/// (EAGAIN past RLIMIT_MEMLOCK). The mapping must fit RLIMIT_AS and
+/// reserved to push it and, under MAP_LOCKED or mlockall(MCL_FUTURE), to record its
+/// lock (EAGAIN past RLIMIT_MEMLOCK). The mapping must fit RLIMIT_AS and
 /// RLIMIT_DATA against the live mappings (ENOMEM), which may have changed
 /// since the caller first checked. MAP_FIXED unmaps what is there, splitting
 /// VMAs that extend past either end, in the same PROCESS_MANAGER section as
@@ -579,13 +578,13 @@ pub(crate) fn clear_for_mapping(
     ) {
         return Err(ErrorCode::OutOfMemory as u64);
     }
-    // Under mlockall(MCL_FUTURE), room to record the new VMA's lock, which
+    // Under MAP_LOCKED or mlockall(MCL_FUTURE), room to record the new VMA's lock, which
     // the caller records once it has pushed the VMA.
     let additional = space.tables.memory_locks.additional(start, end);
     let privileged = space.privileged;
     {
         let crate::memory::address_space::SpaceMut { mapping, tables: locked, .. } = &mut *space;
-        super::memory_advice::prepare_future_mapping(privileged, mapping, locked, additional)?;
+        super::memory_advice::prepare_future_mapping(privileged, mapping, locked, flags, additional)?;
     }
     if !mapped {
         return Ok(());
@@ -801,12 +800,9 @@ fn map_file(
                 vma.file_offset = pgoff * PAGE_SIZE;
                 vma.noexec = source.noexec;
                 vma.backing = Some(binding.through(source._description.mount_pin()));
+                let flags = vma.flags;
                 process.push_vma(vma);
-                super::memory_advice::record_future(&mut process.tables, start, end);
-                Ok((
-                    start,
-                    process.tables.memory_locks.future && !process.tables.memory_locks.onfault,
-                ))
+                Ok((start, super::memory_advice::record_mapping(&mut process.tables, flags, start, end)))
             })();
             result
                 .as_ref()

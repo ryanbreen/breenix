@@ -91,7 +91,7 @@ pub(crate) fn check_limit(
 
 /// Prepare bookkeeping before mapping new pages, with the mapping lock and the
 /// page-table lock held; the resident frames themselves are unswappable.
-/// Called by mmap, brk and stack growth.
+/// Called by brk.
 pub(crate) fn prepare_future(
     privileged: bool,
     mapping: &crate::memory::address_space::Mapping,
@@ -105,20 +105,33 @@ pub(crate) fn prepare_future(
     Ok(())
 }
 
-/// `prepare_future` for a new mapping: locking more than RLIMIT_MEMLOCK
-/// allows is EAGAIN, as mmap(2) gives it, and no room to record the lock is
-/// ENOMEM.
+/// `prepare_future` for a new mapping with `flags`, which MAP_LOCKED locks too:
+/// locking more than RLIMIT_MEMLOCK allows is EAGAIN, as mmap(2) gives it, but EPERM
+/// for MAP_LOCKED where nothing may be locked, and no room to record the lock is ENOMEM.
 pub(crate) fn prepare_future_mapping(
     privileged: bool,
     mapping: &crate::memory::address_space::Mapping,
     tables: &mut crate::memory::address_space::Tables,
+    flags: MmapFlags,
     bytes: u64,
 ) -> Result<(), u64> {
-    if tables.memory_locks.future {
-        check_limit(privileged, mapping.caller_limits(), &tables.memory_locks, bytes).map_err(|_| EAGAIN as u64)?;
+    if tables.memory_locks.of_new(flags.contains(MmapFlags::LOCKED)).is_some() {
+        check_limit(privileged, mapping.caller_limits(), &tables.memory_locks, bytes).map_err(|errno| {
+            if errno == EPERM as u64 && flags.contains(MmapFlags::LOCKED) { errno } else { EAGAIN as u64 }
+        })?;
         tables.memory_locks.reserve_split()?;
     }
     Ok(())
+}
+
+/// Lock the new mapping `[start, end)` as its `flags` and mlockall(MCL_FUTURE) have it,
+/// where `prepare_future_mapping` has made room. True when it is to be present now.
+pub(crate) fn record_mapping(
+    tables: &mut crate::memory::address_space::Tables, flags: MmapFlags, start: u64, end: u64,
+) -> bool {
+    let Some(on_fault) = tables.memory_locks.of_new(flags.contains(MmapFlags::LOCKED)) else { return false };
+    tables.memory_locks.insert_reserved_as(start, end, on_fault).expect("reserved memory lock interval");
+    !on_fault
 }
 
 pub(crate) fn record_future(tables: &mut crate::memory::address_space::Tables, start: u64, end: u64) {

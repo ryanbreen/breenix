@@ -4,7 +4,7 @@
 #[path = "../../../kernel/src/random/blake2s.rs"]
 pub mod blake2s;
 #[path = "../../../kernel/src/random/erase.rs"]
-mod erase;
+pub mod erase;
 
 pub fn is_ready() -> bool {
     true

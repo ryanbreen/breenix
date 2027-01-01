@@ -1989,6 +1989,7 @@ fn reclaim_daemon() {
     let mut next_load_sample = 1;
     loop {
         let sample_at = super::usage::sample(&mut next_load_sample);
+        scheduler::pressure::sample();
         #[cfg(feature = "boot_tests")]
         BOOT_RECLAIM_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
         let progressed = reclaim_deferred_process_resources();

@@ -66,6 +66,18 @@ mod deadline_heap;
 #[cfg(test)]
 mod queue;
 
+/// No thread of the fixture is stalled.
+#[cfg(test)]
+mod pressure {
+    pub fn queued(_: usize, publish: impl FnOnce() -> (u64, u64)) -> (u64, u64) {
+        publish()
+    }
+    pub fn watched() -> bool {
+        false
+    }
+    pub fn runs(_: usize, _: u8, _: bool) {}
+}
+
 #[cfg(test)]
 #[allow(dead_code)] // The list of terminated threads uses two items of it.
 #[path = "../../../kernel/src/task/fallible.rs"]

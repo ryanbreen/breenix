@@ -453,8 +453,16 @@
           "title": "/sys is sysfs; its CPU lists agree with /proc/stat, and a write to cpuN/online fails (EOPNOTSUPP)"
         },
         {
+          "id": "pressure",
+          "title": "While two threads for each processor spin for a second, /proc/pressure/cpu counts at least half of it, and cpu, io, and memory have the lines that the documentation of PSI gives"
+        },
+        {
           "id": "sysfs-memory",
           "title": "Each memory block's sysfs directory reports it online and not removable, the blocks cover MemTotal, and a write to state fails (EOPNOTSUPP)"
+        },
+        {
+          "id": "sysfs-node",
+          "title": "The one memory node has every processor that is online, by a list and by links, and the memory of /proc/meminfo"
         },
         {
           "id": "sysfs-block",

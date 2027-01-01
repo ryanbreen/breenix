@@ -184,17 +184,33 @@ fn has_link(phy: &mut dyn Registers, set: bool) -> Result<bool, &'static str> {
     Ok(status(phy)? & wanted == wanted)
 }
 
-/// Write a register, and see that it has the bits of `mask` as they were written.
+/// Write a register, and see that it has the bits of `mask` as they were written, twice in a
+/// row. The other bits are the PHY's: it clears the one that restarts negotiation when it
+/// likes. One that has just been told to negotiate can need a while to answer, so a reading
+/// that fails, or has other bits, is followed by another.
 fn put(phy: &mut dyn Registers, register: u8, value: u16, mask: u16) -> Result<(), &'static str> {
     phy.write(register, value)?;
-    if (steady(phy, register)? ^ value) & mask != 0 {
-        return Err("the PHY did not take a setting");
+    let mut error = "the PHY did not take a setting";
+    let mut taken = false;
+    for _ in 0..READINGS_AFTER_A_WRITE {
+        match phy.read(register) {
+            Ok(read) if (read ^ value) & mask == 0 => {
+                if taken {
+                    return Ok(());
+                }
+                taken = true;
+            }
+            Ok(_) => (taken, error) = (false, "the PHY did not take a setting"),
+            Err(failed) => (taken, error) = (false, failed),
+        }
     }
-    Ok(())
+    Err(error)
 }
 
 /// How often something is read, at most, for two readings in a row that agree.
 const READINGS: u32 = 5;
+/// How often a register is read, at most, after it was written: some milliseconds.
+const READINGS_AFTER_A_WRITE: u32 = 50;
 
 /// What a PHY is to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -117,7 +117,7 @@ fn socket_accept_stream_reservation_keeps_child_queued_on_failure() {
     }
     // Defect: without memory for its socket, the connection was reset, and an
     // accept that was made again waited for another.
-    let object = std::mem::size_of::<Socket>().next_multiple_of(16) + 16;
+    let object = std::mem::size_of::<Socket>() + 2 * std::mem::size_of::<usize>();
     let (result, failed) = crate::fail_alloc::fail_size(object, || sock.accept(&sk, true));
     assert!(failed, "the socket's allocation of {object} bytes was not reached");
     assert_eq!(result.err(), Some(ENOMEM));

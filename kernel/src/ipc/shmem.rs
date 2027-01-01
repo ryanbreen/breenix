@@ -156,26 +156,6 @@ fn map_range_with_reader(
         let process = &mut address_space.change_current();
         let hint = process.mapping.mmap_hint;
         let start = place(process, addr, len, flags)?;
-        // MAP_LOCKED locks the mapping as mlock would: past RLIMIT_MEMLOCK is
-        // EAGAIN (mmap(2)), and room for the lock is reserved, before the
-        // range is cleared, so a refusal leaves the mapping a MAP_FIXED
-        // request would replace.
-        let locked = flags.bits() & 0x2000 != 0;
-        if locked {
-            let refused = crate::syscall::memory_advice::check_limit(
-                process.privileged,
-                process.mapping.caller_limits(),
-                &process.tables.memory_locks,
-                process.tables.memory_locks.additional(start, start + len),
-            )
-            .map_err(|_| EAGAIN as u64)
-            .and_then(|()| process.tables.memory_locks.reserve_split());
-            if let Err(e) = refused {
-                memory_common::release_placement(process, start, start + len);
-                process.mapping.mmap_hint = hint;
-                return Err(e);
-            }
-        }
         if let Err(e) = crate::syscall::mmap::clear_for_mapping(
             process,
             start,
@@ -198,18 +178,7 @@ fn map_range_with_reader(
         vma.shm = Some(mapping);
         vma.shm_offset = offset;
         process.push_vma(vma);
-        crate::syscall::memory_advice::record_future(&mut process.tables, start, start + len);
-        if locked {
-            // The room reserved above holds: the clear's removal reserved its
-            // own split, and an MCL_FUTURE record of this range merges.
-            process.tables.memory_locks
-                .insert_reserved(start, start + len)
-                .expect("reserved MAP_LOCKED interval");
-        }
-        (
-            start,
-            locked || (process.tables.memory_locks.future && !process.tables.memory_locks.onfault),
-        )
+        (start, crate::syscall::memory_advice::record_mapping(&mut process.tables, flags, start, start + len))
     };
     if populate || (flags.contains(MmapFlags::POPULATE) && flags.bits() & 0x10000 == 0) {
         // MAP_POPULATE and MAP_LOCKED populate as far as they can: neither

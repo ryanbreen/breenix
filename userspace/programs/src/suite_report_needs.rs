@@ -151,6 +151,38 @@ pub(super) fn sysfs_cpu() -> CaseResult {
     })
 }
 
+/// The microseconds of a line of a file in /proc/pressure, which has three averages in percent.
+fn pressure_total(file: &str, line: usize, name: &str) -> Result<u64, String> {
+    let text = read(&format!("/proc/pressure/{file}"))?;
+    let words: Vec<&str> = text.lines().nth(line).unwrap_or("").split(' ').collect();
+    let value = |at: usize, key: &str| words.get(at)?.strip_prefix(key);
+    let averages = [value(1, "avg10="), value(2, "avg60="), value(3, "avg300=")];
+    let percent = |average: &Option<&str>| average.and_then(|a| a.parse().ok()).is_some_and(|a: f64| (0. ..=100.).contains(&a));
+    value(4, "total=")
+        .filter(|_| words.len() == 5 && words[0] == name && averages.iter().all(percent))
+        .and_then(|total| total.parse().ok())
+        .ok_or_else(|| format!("line {line} of /proc/pressure/{file}: {text:?}"))
+}
+
+/// https://docs.kernel.org/accounting/psi.html
+pub(super) fn pressure() -> CaseResult {
+    for file in ["cpu", "io", "memory"] {
+        let (some, full) = (pressure_total(file, 0, "some")?, pressure_total(file, 1, "full")?);
+        want(full <= some, format!("/proc/pressure/{file}: full {full} over some {some}"))?;
+    }
+    let before = pressure_total("cpu", 0, "some")?;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    std::thread::scope(|scope| {
+        for _ in 0..2 * stat_cpus()?.len() {
+            scope.spawn(move || while std::time::Instant::now() < end {});
+        }
+        Ok::<(), String>(())
+    })?;
+    let waited = pressure_total("cpu", 0, "some")? - before;
+    want(waited >= 500_000, format!("{waited} microseconds of a second in which threads waited for a processor"))?;
+    Ok(())
+}
+
 /// One field of a /proc/meminfo reading, in kB.
 fn meminfo_kb(text: &str, name: &str) -> Result<u64, String> {
     text.lines()
@@ -207,6 +239,23 @@ pub(super) fn sysfs_memory() -> CaseResult {
         become_account(A)?;
         refused("a user opening state for writing", open(&format!("{first}/state"), O_WRONLY, 0), EACCES)
     })
+}
+
+/// https://docs.kernel.org/admin-guide/abi-stable.html (sysfs-devices-node)
+pub(super) fn sysfs_node() -> CaseResult {
+    const NODE: &str = "/sys/devices/system/node/node0";
+    let online = read(&format!("{CPU}/online"))?;
+    want(read(&format!("{NODE}/cpulist"))? == online, "node0/cpulist is not the list of processors online")?;
+    want(read(&format!("{NODE}/distance"))? == "10\n", "node0/distance is not 10")?;
+    for cpu in cpu_list(&online)? {
+        let found = std::fs::canonicalize(format!("{NODE}/cpu{cpu}")).map_err(|e| format!("node0/cpu{cpu}: {e}"))?;
+        want(found == std::path::Path::new(&format!("{CPU}/cpu{cpu}")), format!("node0/cpu{cpu} leads to {found:?}"))?;
+    }
+    let text = read(&format!("{NODE}/meminfo"))?;
+    let of = |name: &str| meminfo_kb(&text, &format!("Node 0 {name}"));
+    let (total, free, used) = (of("MemTotal")?, of("MemFree")?, of("MemUsed")?);
+    want(total == meminfo_kb(&read("/proc/meminfo")?, "MemTotal")? && free > 0 && free + used == total, text)?;
+    Ok(())
 }
 
 /// The rows of /proc/partitions and the folders of /sys/class/block name the

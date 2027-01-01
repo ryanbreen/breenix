@@ -139,6 +139,7 @@ const MAP_SHARED: i32 = 0x01;
 const MAP_PRIVATE: i32 = 0x02;
 const MAP_FIXED: i32 = 0x10;
 const MAP_ANONYMOUS: i32 = 0x20;
+const MAP_LOCKED: i32 = 0x2000;
 const MAP_FIXED_NOREPLACE: i32 = 0x10_0000;
 const PRIVATE: i32 = MAP_PRIVATE | MAP_ANONYMOUS;
 const SHARED: i32 = MAP_SHARED | MAP_ANONYMOUS;
@@ -2467,6 +2468,35 @@ fn lk_mlockall_future() -> CaseResult {
     check(freed == pages as i64, &format!("after mlockall(MCL_FUTURE), unmapping a new, untouched 16-page mapping gave back {freed} resident pages"))
 }
 
+fn lk_map_locked() -> CaseResult {
+    let pages = 16;
+    let bytes = pages * PAGE;
+    let flags = PRIVATE | MAP_LOCKED;
+    let before = locked_kb()?;
+    let p = map(0, bytes, RW, flags, -1)?;
+    let locked = locked_kb()? - before;
+    let freed = freed_by_unmap(p, bytes)?;
+    check(locked == bytes as i64 / 1024, &format!("a 64 KiB MAP_LOCKED mapping added {locked} kB to VmLck"))?;
+    check(freed == pages as i64, &format!("unmapping an untouched 16-page MAP_LOCKED mapping gave back {freed} resident pages"))?;
+    let after = locked_kb()?;
+    check(after == before, &format!("VmLck is {after} kB after the mapping is gone, and was {before}"))?;
+    let mut child = Child::start(|| {
+        if set_limit(RLIMIT_MEMLOCK, 32 * 1024, 32 * 1024) != 0 { return 1; }
+        if sc(nr::SETUID, &[USER_A as u64]) != 0 { return 2; }
+        if mmap_raw(0, bytes as u64, RW, flags, -1, 0) != -EAGAIN { return 3; }
+        if set_limit(RLIMIT_MEMLOCK, 0, 0) != 0 { return 4; }
+        if mmap_raw(0, bytes as u64, RW, flags, -1, 0) != -EPERM { return 5; }
+        0
+    })?;
+    child.finish("the child", &[
+        "setrlimit(RLIMIT_MEMLOCK, 32 KiB) failed",
+        "setuid failed",
+        "MAP_LOCKED of 64 KiB under a 32 KiB RLIMIT_MEMLOCK was not refused with EAGAIN",
+        "setrlimit(RLIMIT_MEMLOCK, 0) failed",
+        "MAP_LOCKED under an RLIMIT_MEMLOCK of 0 was not refused with EPERM",
+    ])
+}
+
 fn lk_mlockall_einval() -> CaseResult {
     want_err("mlockall(0)", mlockall(0), EINVAL)?;
     want_err("mlockall with unknown flag 8", mlockall(8), EINVAL)
@@ -2716,6 +2746,7 @@ static SUITE: Suite = suite(
             case("mlock-limit", "Linux policy: an unprivileged process may lock 32 KiB under a 64 KiB RLIMIT_MEMLOCK and is refused 64 KiB more with ENOMEM", lk_mlock_limit),
             case("mlockall-current", "mlockall(MCL_CURRENT) makes an untouched mapping that existed before it resident: unmapping it gives back all 16 pages as resident", lk_mlockall_current),
             case("mlockall-future", "After mlockall(MCL_FUTURE), a new anonymous mapping is resident as soon as mmap returns: unmapping it untouched gives back all 16 pages as resident", lk_mlockall_future),
+            case("map-locked", "mmap with MAP_LOCKED has all 16 pages resident and counts 64 kB in VmLck until it is unmapped, and without privilege fails with EAGAIN over RLIMIT_MEMLOCK and with EPERM when the limit is 0", lk_map_locked),
             case("mlockall-einval", "mlockall with no flags or with an unknown flag fails with EINVAL", lk_mlockall_einval),
             case("munlockall", "munlockall succeeds whether or not anything is locked, brings VmLck to 0 after an mlock, and leaves contents unchanged", lk_munlockall),
             case("msync-async", "msync(MS_ASYNC) of a MAP_SHARED file mapping returns 0 and read() returns the stores made through it", lk_msync_async),

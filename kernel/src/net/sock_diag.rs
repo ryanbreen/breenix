@@ -41,11 +41,11 @@ fn list(request: &Request, answer: &mut Answer) -> Result<(), Refusal> {
     if wanted.protocol != IPPROTO_TCP {
         return Err(ENOENT.into());
     }
-    let rows = tcp::rows(v6)?.filter(|(row, _): &(Inet, _)| wanted.states & 1 << row.state != 0);
+    let rows = tcp::rows_and_info(v6)?.filter(|(row, _, _): &(Inet, _, _)| wanted.states & 1 << row.state != 0);
     let reader = crate::process::namespaces::user_ns();
-    for (row, owner) in rows {
+    for (row, owner, info) in rows {
         let (uid, ino) = tcp::owned_by(owner, &reader);
-        answer.socket(request, wanted.family, &row, uid, ino);
+        answer.socket(request, &wanted, &row, uid, ino, info.as_ref().map(|info| &info[..]));
         if answer.failed() {
             break;
         }

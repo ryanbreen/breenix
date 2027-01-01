@@ -369,7 +369,9 @@ mod deadline_heap;
 use deadline_heap::DeadlineHeap;
 mod placement;
 mod retired;
+pub(crate) mod pressure;
 mod rq;
+mod span;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod tickless;
 #[cfg(target_arch = "aarch64")]
@@ -517,7 +519,8 @@ impl Drop for SchedulerGuard {
                 .enumerate()
                 .filter(|(_, queue)| !queue.is_empty())
                 .fold(0u64, |mask, (cpu, _)| mask | 1 << cpu);
-            QUEUED_CPUS.store(queued, Ordering::Release);
+            // Every run queue's lock is held.
+            pressure::queued(0, || (QUEUED_CPUS.swap(queued, Ordering::AcqRel), queued));
             rq::refresh(scheduler);
         }
         rq::unlock_all();
@@ -660,7 +663,8 @@ fn publish_queued_cpus(scheduler: &Scheduler) {
         .filter(|(_, queue)| !queue.is_empty())
         .fold(0u64, |mask, (cpu, _)| mask | 1 << cpu);
     if QUEUED_CPUS.load(Ordering::Relaxed) != queued {
-        QUEUED_CPUS.store(queued, Ordering::Release);
+        // Every run queue's lock is held.
+        pressure::queued(0, || (QUEUED_CPUS.swap(queued, Ordering::AcqRel), queued));
     }
 }
 
@@ -6985,7 +6989,7 @@ impl Scheduler {
                     thread.state = ThreadState::Ready;
                     WAKE_SITE_TIMER.fetch_add(1, Ordering::Relaxed);
                     record_ready_site(tid, READY_SITE_TIMER);
-                    thread.set_load(true);
+                    thread.await_processor();
                     ENQUEUE_DEFERRED.fetch_add(1, Ordering::Relaxed);
                     thread.wake_time_ns = None;
                     if !was_blocked_on_io {
@@ -7032,7 +7036,7 @@ impl Scheduler {
                 thread.state = ThreadState::Ready;
                 WAKE_SITE_TIMER.fetch_add(1, Ordering::Relaxed);
                 record_ready_site(tid, READY_SITE_TIMER);
-                thread.set_load(true);
+                thread.await_processor();
                 thread.wake_time_ns = None;
 
                 // Timer-driven I/O wakeups resume back into wait_timeout() so

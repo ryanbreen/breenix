@@ -1089,10 +1089,9 @@ fn handle_stack_growth(
         // maximum extent grows it, as on Linux: a function whose frame is
         // larger than the distance to the current bottom touches its first
         // page far below it (a 128 KiB local array lands 64 KiB past a fresh
-        // 64 KiB stack). A fault reads no process row, so RLIMIT_MEMLOCK has
-        // no root exemption.
+        // 64 KiB stack).
         if fault_addr < tables.stack_bottom {
-            crate::process::limits::grow_user_stack(mapping, &mut tables, fault_addr, false)
+            crate::process::limits::grow_user_stack(mapping, &mut tables, fault_addr)
         } else {
             Lookup::Unhandled
         }

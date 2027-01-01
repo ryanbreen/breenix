@@ -37,7 +37,7 @@
 //!   a sleep state has no `power/wakeup` file; Breenix has no sleep states.
 //! - The block devices: `sysfs_block.rs`. The network interfaces: `sysfs_net.rs`.
 //!   The HID devices that programs read themselves: `sysfs_hid.rs`.
-//!   The devices on the USB: `sysfs_usb.rs`.
+//!   The devices on the USB: `sysfs_usb.rs`. The memory nodes: `sysfs_node.rs`.
 //! - Black-box reads of a Linux 6.8 x86_64 host's `/sys` (read-only cat and
 //!   ls): `block_size_bytes` is bare lowercase hexadecimal, `phys_index` is
 //!   eight hexadecimal digits, an empty CPU list is an empty line, cpu0 has
@@ -66,6 +66,9 @@ pub use hid::{Device as HidDevice, Hid};
 #[path = "sysfs_usb.rs"]
 mod usb;
 pub use usb::{Device as UsbDevice, Usb};
+#[path = "sysfs_node.rs"]
+mod node;
+pub use node::Numa;
 
 /// statfs(2) `f_type` for sysfs.
 pub const SYSFS_MAGIC: u64 = 0x6265_6572;
@@ -163,6 +166,7 @@ pub enum Node {
     Net(Net),
     Hid(Hid),
     Usb(Usb),
+    Numa(Numa),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -221,6 +225,8 @@ pub trait Facts {
     fn cpu_max(&self) -> u32;
     /// Each usable RAM range, `[start, end)` in bytes, with its zone.
     fn ram(&self, each: &mut dyn FnMut(u64, u64, usize));
+    /// The text of `/proc/meminfo`.
+    fn meminfo(&self) -> Result<String, i32>;
     /// The one watchdog, `/dev/watchdog`.
     fn watchdog(&self) -> WatchdogFacts;
     /// The one real-time clock, `/dev/rtc0`, when the machine has one.
@@ -344,6 +350,7 @@ impl Node {
             || matches!(self, Self::Net(net) if net.directory())
             || matches!(self, Self::Hid(hid) if hid.directory())
             || matches!(self, Self::Usb(usb) if usb.directory())
+            || matches!(self, Self::Numa(node) if node.directory())
     }
 
     pub fn link(self) -> bool {
@@ -351,6 +358,7 @@ impl Node {
             || matches!(self, Self::Net(net) if net.link())
             || matches!(self, Self::Hid(hid) if hid.link())
             || matches!(self, Self::Usb(usb) if usb.link())
+            || matches!(self, Self::Numa(node) if node.link())
     }
 
     /// Where a link leads, from the directory it is in.
@@ -360,6 +368,7 @@ impl Node {
             Self::Net(net) => net.target(facts),
             Self::Hid(hid) => hid.target(facts),
             Self::Usb(usb) => usb.target(facts),
+            Self::Numa(node) => node.target(),
             _ => Err(ENOENT),
         }
     }
@@ -372,7 +381,7 @@ impl Node {
             Self::CpuOnline(_)
                 | Self::BlockFile(_, BlockFile::State | BlockFile::Online)
                 | Self::Huge(HugeFile::NrHugepages | HugeFile::NrHugepagesMempolicy | HugeFile::NrOvercommitHugepages)
-        )
+        ) || matches!(self, Self::Numa(node) if node.writable())
     }
 
     /// The mode bits, type included: `/sys` 0555, its directories 0755, the
@@ -414,6 +423,7 @@ impl Node {
             Self::Net(net) => net.inode(),
             Self::Hid(hid) => hid.inode(),
             Self::Usb(usb) => usb.inode(),
+            Self::Numa(node) => node.inode(),
             Self::WatchdogFile(file) => 0x300 + file as u64,
             Self::RtcFile(file) => 0x400 + file as u64,
             Self::CpuList(list) => 0x100 + list as u64,
@@ -456,6 +466,8 @@ impl Node {
             (Devices, "system") => Some(System),
             (System, "cpu") => Some(Cpu),
             (System, "memory") => Some(Memory),
+            (System, "node") => Some(Numa(node::Numa::Nodes)),
+            (Numa(node), _) => node.child(name, facts).map(Numa),
             (System, "clocksource") => Some(ClockSource),
             (ClockSource, "clocksource0") => Some(ClockSource0),
             (ClockSource0, _) => CLOCK_FILES.iter().find(|(n, _)| *n == name).map(|&(_, f)| Clock(f)),
@@ -536,9 +548,11 @@ impl Node {
             Node::Net(net) => net.list(facts, &mut push)?,
             Node::Hid(hid) => hid.list(facts, &mut push)?,
             Node::Usb(usb) => usb.list(facts, &mut push)?,
+            Node::Numa(node) => node.list(facts, &mut push)?,
             Node::System => {
                 push(format_args!("cpu"))?;
                 push(format_args!("memory"))?;
+                push(format_args!("node"))?;
                 push(format_args!("clocksource"))?;
             }
             Node::ClockSource => push(format_args!("clocksource0"))?,
@@ -652,6 +666,7 @@ impl Node {
             Node::Net(net) => net.read(facts, out),
             Node::Hid(hid) => hid.read(facts, out),
             Node::Usb(usb) => usb.read(facts, out),
+            Node::Numa(node) => node.read(facts, out),
             Node::Huge(_) => line(out, format_args!("0")),
             // The one clock that the time of day and the monotonic time are read from.
             Node::Clock(_) => line(out, format_args!("{CLOCK}")),

@@ -28,6 +28,7 @@ pub mod process;
 pub mod ptrace;
 mod rows;
 pub mod seccomp;
+pub mod taskstats;
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod stage;
 pub(crate) mod unpublished;

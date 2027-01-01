@@ -198,8 +198,9 @@ impl Pending {
     }
 
     /// RFC 2018 §4. Join adjacent spans for the wire and report the newest
-    /// contiguous blocks first, including the block that elicited this ACK.
-    pub fn sack_option<'a>(&self, encoded: &'a mut [u8; 36]) -> &'a [u8] {
+    /// contiguous blocks first, including the block that elicited this ACK, and as many as
+    /// `encoded` has room for.
+    pub fn sack_option<'a>(&self, encoded: &'a mut [u8]) -> &'a [u8] {
         #[derive(Copy, Clone, Default)]
         struct Block {
             start: u32,
@@ -226,7 +227,8 @@ impl Pending {
                 blocks[place] = block;
             }
         }
-        let count = blocks.iter().take_while(|block| block.arrival != 0).count();
+        let room = (encoded.len() - 4) / 8;
+        let count = blocks.iter().take(room).take_while(|block| block.arrival != 0).count();
         if count == 0 {
             return &[];
         }

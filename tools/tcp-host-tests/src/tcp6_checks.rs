@@ -202,7 +202,7 @@ fn the_mss_leaves_room_for_the_longer_header() {
     let connect = |remote: Ip, from: Ip, port| {
         let ends = tcp::Ends { at: from.into(), port, from, remote: (remote, PEER_PORT) };
         let owner = crate::process::process::ProcessId(1);
-        let id = tcp::tcp_connect_socket(ends, owner, 64, 65536, Default::default()).unwrap();
+        let id = tcp::tcp_connect_socket(ends, owner, 64, 65536, Default::default(), None).unwrap();
         tcp::tcp_sender_info(&id).unwrap().smss
     };
     assert_eq!(connect(PEER6.into(), LOCAL6.into(), 16010), 1440);

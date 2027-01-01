@@ -1,10 +1,11 @@
 //! The messages of ethtool's family, against the layouts of the kernel's netlink
 //! specifications, and what they have a PHY do, against IEEE 802.3's registers.
 
-use crate::errno::{EINVAL, ENOENT, EOPNOTSUPP};
+use crate::errno::{EINVAL, ENOENT, EOPNOTSUPP, ERANGE};
 use crate::net::ethtool::*;
 use crate::net::mii::{self, Change, Fault, Keeper, Modes, Phy, Registers, Turn};
 use crate::net::netlink::{requests_by, Answer, Refusal};
+use crate::net::taskstats::{self, Record, Thread, Times, Whom};
 use crate::netlink_checks::{message, only, random};
 
 /// A gigabit PHY whose partner advertises 10 and 100 Mb/s, and 1000 at full duplex.
@@ -21,6 +22,10 @@ struct Card {
     /// It does so many things more, and then no other.
     fails_after: Option<u32>,
     reads: u32,
+    /// The bit that restarts negotiation stays for so many readings of its register.
+    restarts_for: u32,
+    /// What the first readings say after negotiation was restarted.
+    after_restart: Vec<Result<u16, &'static str>>,
 }
 
 impl Card {
@@ -60,7 +65,16 @@ impl Registers for Card {
         if let Some((_, value)) = self.wrong.take_if(|(wrong, _)| *wrong == register) {
             return Ok(value);
         }
-        Ok(self.registers[usize::from(register)])
+        let value = self.registers[usize::from(register)];
+        if register != 0 || value & RESTART == 0 {
+            return Ok(value);
+        }
+        let said = if self.after_restart.is_empty() { Ok(value) } else { self.after_restart.remove(0) };
+        self.restarts_for = self.restarts_for.saturating_sub(1);
+        if self.restarts_for == 0 && self.after_restart.is_empty() {
+            self.registers[0] &= !RESTART;
+        }
+        said
     }
 
     fn write(&mut self, register: u8, value: u16) -> Result<(), &'static str> {
@@ -73,13 +87,16 @@ impl Registers for Card {
             return Err("refused");
         }
         self.writes.push((register, value));
-        // A restart of negotiation is over at once.
-        self.registers[usize::from(register)] = if register == 0 { value & !(1 << 9) } else { value };
+        // A restart of negotiation is over at once, if nothing else was said.
+        let over = register == 0 && self.restarts_for == 0 && self.after_restart.is_empty();
+        self.registers[usize::from(register)] = if over { value & !RESTART } else { value };
         Ok(())
     }
 }
 
 const SECOND: u64 = 1_000_000_000;
+/// The bit of register 0 that restarts negotiation, and clears itself.
+const RESTART: u16 = 1 << 9;
 
 fn look(card: &mut Card) -> Phy {
     Keeper::new().look(card).unwrap()
@@ -404,6 +421,27 @@ fn a_wrong_reading_changes_nothing() {
 }
 
 #[test]
+fn negotiation_restarts_however_long_the_phy_takes_over_it() {
+    const LOST: Result<u16, &str> = Err("lost");
+    let readings: [&[Result<u16, &str>]; 5] = [&[], &[Ok(0)], &[LOST], &[Ok(0xffff), LOST, Ok(0), Ok(0)], &[LOST; 20]];
+    for (restarts_for, after_restart) in [0, 1, 2, 3, 7, u32::MAX].into_iter().flat_map(|n| readings.map(|first| (n, first))) {
+        for (change, page) in [(Change::Restart, 0x0de1), (LESS, 0x0101)] {
+            let mut card = Card { restarts_for, after_restart: after_restart.to_vec(), ..Card::new() };
+            let mut keeper = Keeper::new();
+            let case = format!("{change:?}, {restarts_for}, {after_restart:?}");
+            assert_eq!(keeper.change(&mut card, change, true, 0), Ok(()), "{case}");
+            assert_eq!(card.writes.iter().filter(|(register, _)| *register == 0).count(), 1, "{case}");
+            assert_eq!((card.registers[4], keeper.going_back()), (page, false), "{case}");
+        }
+    }
+    // One that never says that it negotiates did not take it, and the reason is its own.
+    for (says, error) in [(Ok(0), "the PHY did not take a setting"), (LOST, "lost")] {
+        let mut card = Card { after_restart: vec![says; 1000], ..Card::new() };
+        assert_eq!(Keeper::new().change(&mut card, Change::Restart, true, 0), Err(error));
+    }
+}
+
+#[test]
 fn a_silent_phy_is_asked_less_and_less() {
     let mut card = Card { silent: true, ..Card::new() };
     let mut keeper = Keeper::new();
@@ -575,6 +613,31 @@ fn the_family_is_found_by_its_name_and_by_its_number() {
 }
 
 #[test]
+fn a_record_is_asked_for_by_one_number_and_has_the_headers_layout() {
+    let whom = |command, more: &[(u16, &[u8])]| {
+        let data = message(taskstats::FAMILY, 1, &[command, 1, 0, 0], more);
+        let request = requests_by(&data, Ask::reads).next().unwrap();
+        taskstats::read(&request).map_err(|refusal| refusal.errno)
+    };
+    let seven = 7u32.to_ne_bytes();
+    assert_eq!(whom(taskstats::GET, &[(1, &seven)]), Ok(Whom::Thread(7)));
+    assert_eq!(whom(taskstats::GET, &[(2, &seven)]), Ok(Whom::Process(7)));
+    assert_eq!(whom(taskstats::GET, &[(1, &seven[..3])]), Err(ERANGE));
+    assert_eq!(whom(taskstats::GET, &[]), Err(EINVAL));
+    // Who registers for the records of those that end.
+    assert_eq!(whom(taskstats::GET, &[(3, b"0-3\0")]), Err(EOPNOTSUPP));
+    assert_eq!(whom(9, &[(1, &seven)]), Err(EOPNOTSUPP));
+
+    let times = Times { delays: [[1, 2], [3, 4], [5, 6], [7, 8]], user: 9000, system: 1000, elapsed: 11000, switches: [12, 13] };
+    let thread = Thread { name: &[b'n'; 40], nice: -5, process: 14, began: 1 << 33, io: [0, 0, 0, 0, 15, 16], ..Thread::default() };
+    let record = Record { times, thread: Some(thread) }.bytes();
+    let at = |place: usize| u64::from_ne_bytes(record[place..place + 8].try_into().unwrap());
+    assert_eq!([16, 24, 32, 40, 48, 56, 312, 320].map(at), [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!([144, 152, 160, 272, 280, 248, 256, 344].map(at), [11, 9, 1, 12, 13, 15, 16, 1 << 33]);
+    assert_eq!((record[0], record[9] as i8, record[368], &record[80..112]), (14, -5, 14, &[&[b'n'; 31][..], &[0]].concat()[..]));
+}
+
+#[test]
 fn cut_and_random_requests_are_read_without_harm() {
     let phy = look(&mut Card::new());
     let port = port(Some(Settings::Copper(phy)));
@@ -586,9 +649,11 @@ fn cut_and_random_requests_are_read_without_harm() {
         asks(GET_STATISTICS, 0, &[(3, &compact(4, 0xf, None))]),
         asks(GET_STRINGS, 0, &[(2, &sets)]),
         message(CONTROLLER, 1, &[GET_FAMILY, 1, 0, 0], &[(2, b"ethtool\0")]),
+        message(taskstats::FAMILY, 1, &[taskstats::GET, 1, 0, 0], &[(1, &[7, 0, 0, 0])]),
     ];
     let read = |data: &[u8]| {
         for request in requests_by(data, Ask::reads) {
+            let _ = taskstats::read(&request);
             let Ok(ask) = Ask::read(&request) else { continue };
             let mut to = Answer::new(9, 1 << 16);
             let _ = (order(&ask, &phy), features(&ask, &port.features), families(&ask, &mut to));

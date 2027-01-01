@@ -7,11 +7,14 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::counters::{self, Mib};
 use super::firewall::Seen;
-use super::ip::Ip;
 use super::ip_options::Options;
 use super::ipv4::{self, Fields, Handled, Ipv4Packet, PROTOCOL_ICMP};
-use super::{ipv6, pmtu, TxError};
+use super::{pmtu, TxError};
 use crate::socket::icmp::Watchers;
+
+#[path = "icmp/quote.rs"]
+mod quote;
+pub(crate) use quote::TcpMtuQuote;
 
 static RX_REPLY_DROPS: AtomicU64 = AtomicU64::new(0);
 
@@ -49,25 +52,7 @@ pub const ICMP_HEADER_SIZE: usize = 8;
 /// and ICMP, the header.
 const ICMP_QUOTED: usize = 8;
 
-/// TCP data sent by this stack has a base IP header and a base TCP header.
-const TCP_HEADER: u16 = 20;
 const MIN_IPV4_MTU: u16 = 68;
-// Keep ICMP-driven TCP sizing at or above the default IPv4 path MTU floor
-// used by Linux. The wire minimum still determines whether a report is valid.
-const MIN_TCP_PATH_MTU: u16 = 552;
-
-/// An IPv4 fragmentation-needed or an ICMPv6 Packet Too Big report quoting a
-/// TCP segment.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct TcpMtuQuote {
-    pub src: Ip,
-    pub dst: Ip,
-    pub src_port: u16,
-    pub dst_port: u16,
-    pub sequence: u32,
-    pub packet_len: u16,
-    pub next_hop_mtu: u16,
-}
 
 impl TcpMtuQuote {
     fn parse(icmp: &IcmpPacket<'_>, local_ip: [u8; 4]) -> Option<Self> {
@@ -97,36 +82,6 @@ impl TcpMtuQuote {
             packet_len,
             next_hop_mtu,
         })
-    }
-
-    /// The path MTU a connection that accepts this report sizes for: the
-    /// next hop's, kept at or above `MIN_TCP_PATH_MTU`, or IPv6's minimum.
-    pub(crate) fn accepted_mtu(&self) -> u16 {
-        let least = if self.dst.is_v4() { MIN_TCP_PATH_MTU } else { ipv6::MIN_MTU as u16 };
-        self.next_hop_mtu.max(least)
-    }
-
-    /// Accept a reduction only for a segment's data still in flight.
-    pub(crate) fn smaller_mss(
-        &self,
-        current_mss: u16,
-        first_unacked: u32,
-        outstanding: usize,
-    ) -> Option<u16> {
-        let offset = self.sequence.wrapping_sub(first_unacked) as usize;
-        let ip_header = if self.dst.is_v4() { ipv4::IPV4_HEADER_MIN_SIZE } else { ipv6::HEADER_SIZE };
-        let headers = ip_header as u16 + TCP_HEADER;
-        let quoted_data = self.packet_len.checked_sub(headers)?;
-        let candidate = self.accepted_mtu() - headers;
-        if offset < outstanding
-            && usize::from(quoted_data) <= outstanding - offset
-            && quoted_data <= current_mss
-            && candidate < current_mss
-        {
-            Some(candidate)
-        } else {
-            None
-        }
     }
 }
 

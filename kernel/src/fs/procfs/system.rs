@@ -71,6 +71,13 @@ pub(super) fn stat() -> Result<String, i32> {
     Ok(out.finish())
 }
 
+/// A file in /proc/pressure.
+pub(super) fn pressure([some, full]: [accounting::Pressure; 2]) -> Result<String, i32> {
+    let mut out = Text::default();
+    some.line(&mut out, "some").and_then(|()| full.line(&mut out, "full")).map_err(oom)?;
+    Ok(out.finish())
+}
+
 /// proc_softirqs(5).
 pub(super) fn softirqs() -> Result<String, i32> {
     let mut out = Text::default();

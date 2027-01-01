@@ -30,6 +30,7 @@ use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::process::ProcessId;
 use crate::syscall::errno::{EBUSY, EINTR, EINVAL, ENOMEM, EPERM};
 use crate::task::park::{self, WaitEnd, WaitMode};
+use crate::task::scheduler::pressure::{Delay, Stall};
 use crate::task::waitqueue::WaitQueue;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -180,6 +181,7 @@ fn blocks(device: &dyn BlockDevice, page: u64) -> (u64, usize) {
 
 pub(crate) fn read_page(device: &dyn BlockDevice, page: u64, bytes: &mut [u8; header::PAGE]) -> Result<(), BlockError> {
     let _paging = park::Paging::new();
+    let _stall = Stall::new(Delay::SwapIn);
     let (first, count) = blocks(device, page);
     device.read_blocks(first, count, bytes)
 }

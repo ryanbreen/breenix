@@ -745,6 +745,14 @@
           "title": "TCP_DEFER_ACCEPT rounds its seconds up, and accept waits until the connection has data"
         },
         {
+          "id": "tcp-info",
+          "title": "TCP_INFO tells the state and the bytes of a connection, and TCP_MAXSEG its segments"
+        },
+        {
+          "id": "tcp-md5sig",
+          "title": "Two ends with the same TCP_MD5SIG key speak, and a connect with another or none gets no answer"
+        },
+        {
           "id": "tcp-fastopen-off",
           "title": "TCP Fast Open is off: tcp_fastopen reads 0, a listener keeps its queue length, and a client is refused (EOPNOTSUPP)"
         }
