@@ -562,9 +562,10 @@ pub struct Wish {
     pub foreign: bool,
     /// The mark that the rules see (SO_MARK).
     pub mark: u32,
-    /// For another host's packet, the interface that it came by and where it is from.
-    pub came: Option<(Link, [u8; 4])>,
 }
+
+/// The interface that another host's packet came by, and where it is from.
+pub type Came = (Link, [u8; 4]);
 
 impl From<Option<Link>> for Wish {
     fn from(by: Option<Link>) -> Self {
@@ -776,10 +777,15 @@ impl NetConfig {
     /// How a packet from `src` to `dst` leaves, if it can as its sender wishes. `src` is
     /// 0.0.0.0 while the sender has no address.
     pub fn way(&self, src: [u8; 4], dst: [u8; 4], wish: impl Into<Wish>) -> Option<Way> {
-        self.way_as(src, dst, wish.into())
+        self.way_as(src, dst, wish.into(), None)
     }
 
-    fn way_as(&self, src: [u8; 4], dst: [u8; 4], wish: Wish) -> Option<Way> {
+    /// The same for another host's packet.
+    pub fn way_on(&self, came: Came, dst: [u8; 4]) -> Option<Way> {
+        self.way_as(ANY, dst, Wish::default(), Some(came))
+    }
+
+    fn way_as(&self, src: [u8; 4], dst: [u8; 4], wish: Wish, came: Option<Came>) -> Option<Way> {
         let by = wish.by;
         let from = |own: [u8; 4]| if src == ANY { own } else { src };
         let local = if dst[0] == 127 { Some(LOCALHOST) } else { self.local(dst).map(|local| local.ip) };
@@ -794,22 +800,22 @@ impl NetConfig {
         if dst[0] & 0xf0 == 0xe0 {
             // Its hosts are on the link, wherever a router leads.
             let any = Wish { by: None, near: false, ..wish };
-            let link = by.or_else(|| self.hop(src, dst, &any)?.link).filter(|link| self.is_up(*link))?;
+            let link = by.or_else(|| self.hop(src, dst, &any, came)?.link).filter(|link| self.is_up(*link))?;
             if link == Link::Loopback && !self.loops() {
                 return None;
             }
             let own = if link == Link::Loopback { LOCALHOST } else { self.speaks_as(link) };
             return Some(Way { link, source: from(own), toward: Toward::Group, mtu: 0, table: MAIN });
         }
-        let hop = self.hop(src, dst, &wish)?;
+        let hop = self.hop(src, dst, &wish, came)?;
         let next = if hop.is_near() { dst } else { hop.gateway };
         let Hop { mtu, table, .. } = *hop;
         Some(Way { link: hop.link?, source: from(hop.source), toward: Toward::Next(next), mtu, table })
     }
 
     /// The route of such a packet: the main table's, unless somebody's rules say more.
-    fn hop(&self, src: [u8; 4], dst: [u8; 4], wish: &Wish) -> Option<&Hop> {
-        if self.ruled { self.ruled_hop(src, dst, wish) } else { self.hop_among(self.main(), src, dst, wish) }
+    fn hop(&self, src: [u8; 4], dst: [u8; 4], wish: &Wish, came: Option<Came>) -> Option<&Hop> {
+        if self.ruled { self.ruled_hop(src, dst, wish, came) } else { self.hop_among(self.main(), src, dst, wish) }
     }
 
     /// The routes of the main table.

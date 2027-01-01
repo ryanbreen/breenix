@@ -9,7 +9,7 @@
 //! socket sends before it has an address is from none, and a rule `from` one does not take
 //! that.
 
-use super::{leads, List, Link, Name, NetConfig, Hop, Table, Wish, ANY};
+use super::{leads, Came, List, Link, Name, NetConfig, Hop, Table, Wish, ANY};
 use crate::syscall::errno::{EEXIST, EINVAL, ENOENT, EOPNOTSUPP};
 
 /// The two rules from the start, and ten more.
@@ -141,9 +141,9 @@ impl RuleNow {
         hops: None,
     };
 
-    fn takes(&self, src: [u8; 4], dst: [u8; 4], wish: &Wish) -> bool {
+    fn takes(&self, src: [u8; 4], dst: [u8; 4], wish: &Wish, came: Option<Came>) -> bool {
         // What this host sends came by `lo`.
-        let (came, src) = wish.came.unwrap_or((Link::Loopback, src));
+        let (came, src) = came.unwrap_or((Link::Loopback, src));
         let is = |device: Device, link: Option<Link>| match device {
             Device::Any => true,
             Device::This(wanted) => link == Some(wanted),
@@ -160,8 +160,8 @@ impl RuleNow {
 
 impl NetConfig {
     /// The way of such a packet by the rules, when there are some of somebody's.
-    pub(super) fn ruled_hop(&self, src: [u8; 4], dst: [u8; 4], wish: &Wish) -> Option<&Hop> {
-        for rule in self.rules.as_slice().iter().filter(|rule| rule.takes(src, dst, wish)) {
+    pub(super) fn ruled_hop(&self, src: [u8; 4], dst: [u8; 4], wish: &Wish, came: Option<Came>) -> Option<&Hop> {
+        for rule in self.rules.as_slice().iter().filter(|rule| rule.takes(src, dst, wish, came)) {
             let (from, to) = rule.hops?;
             let hop = self.hop_among(&self.hops.as_slice()[usize::from(from)..usize::from(to)], src, dst, wish);
             if let Some(hop) = hop.filter(|hop| rule.suppress.is_none_or(|most| hop.bits > most)) {

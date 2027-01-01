@@ -9,7 +9,7 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use super::forward::{self, Place, Setting};
-use super::interface::{Link, NetConfig, Wish};
+use super::interface::{Link, NetConfig};
 use super::ip::Ip;
 use super::{firewall, inet6, ipv6};
 use crate::sync::IrqSpinLock;
@@ -93,7 +93,7 @@ fn has(link: Link, ip: Ip) -> bool {
 /// Whether to answer the host `who`, which asked on `link` for `ip`: not one without an
 /// address, which asks whether the one it wants is free (RFC 5227).
 pub fn answers4(config: &NetConfig, link: Link, who: [u8; 4], ip: [u8; 4]) -> bool {
-    let out = || config.way([0; 4], ip, Wish { came: Some((link, who)), ..Wish::default() });
+    let out = || config.way_on((link, who), ip);
     who != [0; 4] && firewall::forwards(false) && has(link, ip.into()) && out().is_some_and(|way| way.link != link)
 }
 

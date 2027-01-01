@@ -375,7 +375,7 @@ impl SockOpts {
     /// address, can name an interface when these options do not.
     pub fn wish(&self) -> Wish {
         let by = self.device.or_else(|| self.sticky.and_then(|info| info.link));
-        Wish { by, near: self.dontroute, foreign: self.transparent, mark: self.mark, came: None }
+        Wish { by, near: self.dontroute, foreign: self.transparent, mark: self.mark }
     }
 
     /// How the socket's IPv6 packets meet an MTU too small for them.

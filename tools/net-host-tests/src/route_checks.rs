@@ -35,10 +35,14 @@ fn via(gateway: [u8; 4], dst: [u8; 4], mask: [u8; 4]) -> RouteRequest {
 }
 
 fn way(config: &NetConfig, src: [u8; 4], dst: [u8; 4], wish: Wish) -> Option<(Link, [u8; 4], [u8; 4])> {
-    config.way(src, dst, wish).map(|way| match way.toward {
+    config.way(src, dst, wish).map(|way| parts(&way, dst))
+}
+
+fn parts(way: &Way, dst: [u8; 4]) -> (Link, [u8; 4], [u8; 4]) {
+    match way.toward {
         Toward::Next(next) => (way.link, next, way.source),
         _ => (way.link, dst, way.source),
-    })
+    }
 }
 
 /// The way of a new flow.
@@ -104,17 +108,19 @@ fn rules_say_which_table_is_asked() {
     // By the address, the mark, the interface of a sender, and the one that a packet came
     // by.
     let (marked, bound) = (Wish { mark: 0x15, ..Wish::default() }, Wish { by: Some(ETH1), ..Wish::default() });
-    let came = Wish { came: Some((ETH1, FAR)), ..Wish::default() };
+    let came = |config: &NetConfig| config.way_on((ETH1, FAR), FAR).map(|way| parts(&way, FAR));
     let all = WhichRule::default();
     for (rule, src, wish) in [
-        (Rule { from: ([10, 1, 0, 0], 24), ..rule(100) }, [10, 1, 0, 1], Wish::default()),
-        (Rule { mark: 0x10, mask: 0xf0, ..rule(100) }, ANY, marked),
-        (Rule { leaves: Some(name("eth1")), ..rule(100) }, ANY, bound),
-        (Rule { came: Some(name("eth1")), ..rule(100) }, ANY, came),
+        (Rule { from: ([10, 1, 0, 0], 24), ..rule(100) }, [10, 1, 0, 1], Some(Wish::default())),
+        (Rule { mark: 0x10, mask: 0xf0, ..rule(100) }, ANY, Some(marked)),
+        (Rule { leaves: Some(name("eth1")), ..rule(100) }, ANY, Some(bound)),
+        (Rule { came: Some(name("eth1")), ..rule(100) }, ANY, None),
     ] {
+        // Without a wish it is another host's packet.
+        let taken = |config: &NetConfig| wish.map_or_else(|| came(config), |wish| way(config, src, FAR, wish)).map(|way| way.0);
         table.add_rule(&rule, Some(5), true).unwrap();
         let config = table.config(|| 0);
-        assert_eq!(way(&config, src, FAR, wish).map(|way| way.0), Some(ETH1), "{rule:?}");
+        assert_eq!(taken(&config), Some(ETH1), "{rule:?}");
         assert_eq!(way(&config, ANY, FAR, Wish::default()), by_main, "{rule:?}");
         table.delete_rule(&WhichRule { priority: Some(5), ..all }).unwrap();
         // The same but for what it names.
@@ -122,8 +128,8 @@ fn rules_say_which_table_is_asked() {
         let config = table.config(|| 0);
         assert_eq!(way(&config, ANY, FAR, Wish::default()), by_other, "{rule:?}");
         // The main table leads there by the first port alone.
-        let expected = if wish.by.is_some() { None } else { Some(ETH0) };
-        assert_eq!(way(&config, src, FAR, wish).map(|way| way.0), expected, "{rule:?}");
+        let expected = if wish.is_some_and(|wish| wish.by.is_some()) { None } else { Some(ETH0) };
+        assert_eq!(taken(&config), expected, "{rule:?}");
         table.delete_rule(&WhichRule { priority: Some(5), ..all }).unwrap();
     }
     // One of an interface that is not there takes nothing, and what this host sends came
@@ -132,7 +138,7 @@ fn rules_say_which_table_is_asked() {
     assert_eq!(flow(table, FAR), by_main);
     table.add_rule(&Rule { came: Some(name("lo")), ..rule(100) }, Some(6), true).unwrap();
     assert_eq!(flow(table, FAR), by_other);
-    assert_eq!(way(&table.config(|| 0), ANY, FAR, came), by_main);
+    assert_eq!(came(&table.config(|| 0)), by_main);
     table.delete_rule(&WhichRule { priority: Some(6), ..all }).unwrap();
 
     // The main table without its default route, and then another one: what a tunnel for

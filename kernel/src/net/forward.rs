@@ -19,7 +19,7 @@ use super::icmpv6;
 use super::ip::Ip;
 use super::ipv4::{self, Ipv4Packet, IPV4_HEADER_MIN_SIZE};
 use super::ipv6::{self, Ipv6Packet};
-use super::{inet6, with_config, Toward, TxError, Way, Wish};
+use super::{inet6, with_config, Toward, TxError, Way};
 use crate::sync::IrqSpinLock;
 
 /// Network unreachable, and too big to go on whole (RFC 792).
@@ -181,8 +181,7 @@ pub fn forward4(ip: &Ipv4Packet, pass: &mut Pass, journey: &mut Journey) -> Mib 
             options => options,
         }
     };
-    let wish = Wish { came: Some((ip.link, from)), ..Wish::default() };
-    let way = with_config(|cfg| cfg.way([0; 4], to, wish).map(|way| (way, cfg.mtu_of(&way))));
+    let way = with_config(|cfg| cfg.way_on((ip.link, from), to).map(|way| (way, cfg.mtu_of(&way))));
     let Some((Way { link, source, toward: Toward::Next(next_hop), .. }, mtu)) = way else {
         tell(came, (ICMP_DEST_UNREACHABLE, NO_ROUTE), 0, pass.answer());
         return Mib::IpOutNoRoutes;

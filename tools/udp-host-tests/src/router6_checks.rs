@@ -22,7 +22,7 @@ const FAR: Addr = [0x20, 1, 0x0d, 0xb8, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7];
 const ON_LINK: u8 = 0x80;
 const AUTONOMOUS: u8 = 0x40;
 const HOUR: u32 = 3600;
-pub(super) const NEAR: Wish = Wish { by: None, near: true, foreign: false, mark: 0, came: None };
+pub(super) const NEAR: Wish = Wish { by: None, near: true, foreign: false, mark: 0 };
 
 /// `prefix` with `last` as its last byte.
 fn host(prefix: Addr, last: u8) -> Addr {
