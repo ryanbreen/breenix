@@ -5900,12 +5900,13 @@
    "file": "kernel/src/net/tcp/signature.rs",
    "owner": "E1-16",
    "error": "ENOMEM",
-   "rollback": "The new set of keys is built beside the old one, which a refusal leaves in place",
+   "rollback": "The new set of keys is built beside the old one, which a refusal leaves in place. A segment that gets no memory is not queued",
    "functions": [
-    "Keys::with"
+    "Keys::with",
+    "queue"
    ],
    "status": "converted",
-   "reason": "keys reserves one entry more than the old set has before it takes the others over and pushes the new one."
+   "reason": "keys reserves one entry more than the old set has before it takes the others over and pushes the new one. queue reserves the entry for its segment before it pushes it, and returns false if it gets none."
   },
   {
    "file": "kernel/src/net/tcp/receive.rs",

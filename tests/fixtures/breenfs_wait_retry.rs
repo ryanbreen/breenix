@@ -188,6 +188,9 @@ pub mod syscall {
     pub mod errno {
         pub const EINTR: i32 = 4;
     }
+    pub fn ending_signal_pending() -> bool {
+        false
+    }
 }
 
 pub mod task {

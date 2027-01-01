@@ -8720,9 +8720,11 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             let generation = state.durable.generation;
             let waits_for_view = generation < *views_end.get_or_insert(generation.saturating_add(SCRATCH_WAITS));
-            if limit.is_none() && state.pending.is_some() && waits_for_view {
+            if state.pending.is_some() && waits_for_view {
                 // A frozen generation's releases and grants settle only at its
-                // install. Wait for it before fixing this refusal's bound.
+                // install. Wait for it before fixing this refusal's bound, and
+                // ask for no other until then: the worker would begin that one
+                // before this request can look at trees without a view.
                 self.note_refusal(&state, cost, state.durable.generation.saturating_add(1), Some(denial));
                 let observed = self.inner.signal.epoch();
                 drop(state);
