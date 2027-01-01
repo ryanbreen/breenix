@@ -459,8 +459,8 @@ static SCHEDULER_HELD: [core::sync::atomic::AtomicU32; MAX_CPUS] =
 /// (`process::defers_resched_ipis`) or a lock a `with_resched_ipis_deferred`
 /// section holds, which it interrupts once it has released all of them
 /// (`send_deferred_resched_ipis`): bit `cpu` to send `cpu` the interrupt, bit
-/// `MAX_CPUS + cpu` to decide then whether it can be saved
-/// (`request_resched_queued_x86`).
+/// `MAX_CPUS + cpu` to make the request then, and to decide whether its interrupt
+/// can be saved (`request_resched_queued_x86`).
 ///
 /// An APIC write is a VM exit, and on the x86 gate one took up to 38 ms. Made
 /// under the scheduler lock, every other CPU's scheduling entry, the idle pass
@@ -2802,7 +2802,9 @@ fn request_resched_x86(cpu: usize) {
 /// that has taken the thread already, is not sent the interrupt. That is decided
 /// once this CPU holds no lock: until `cpu`'s is released, which may be one of
 /// them, its published queue is the one from before the thread
-/// (`work_waits_on`). The request stands from here on.
+/// (`work_waits_on`). The request is posted then too: posted now, it would end
+/// the watch of an awake idle `cpu`, which would wait for that lock, asleep for
+/// senders, and be sent the interrupt after all.
 #[cfg(target_arch = "x86_64")]
 pub(super) fn request_resched_queued_x86(cpu: usize) {
     let me = current_cpu_id_raw();
@@ -2810,7 +2812,6 @@ pub(super) fn request_resched_queued_x86(cpu: usize) {
         return;
     }
     if me < MAX_CPUS && resched_ipi_deferred(me) {
-        RESCHED_REQUESTED[cpu].store(true, Ordering::Release);
         DEFERRED_RESCHED[me].fetch_or(1 << (MAX_CPUS + cpu), Ordering::Relaxed);
         return;
     }
