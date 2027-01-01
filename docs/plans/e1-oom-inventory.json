@@ -3142,6 +3142,7 @@
     "MountTable::attach",
     "MountTable::claim",
     "MountTable::copy_space",
+    "MountTable::detach",
     "MountTable::insert",
     "MountTable::insert_beside",
     "MountTable::insert_tree",
