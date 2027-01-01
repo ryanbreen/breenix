@@ -4789,7 +4789,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             orphan.deferred = false;
         }
         let owed = self.orphans.len();
-        match self.prepare_commit_trimming(u64::MAX, None) {
+        match self.prepare_commit_trimming(u64::MAX, None, TRIM_BATCH) {
             Ok(_) => {}
             Err(Error::ENOSPC) => return Ok(None),
             Err(Error::ENOMEM) => return Err(Error::ENOMEM),
@@ -4806,7 +4806,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// when no reader holds a pin (E2 design 7.1). The generation also runs
     /// one batch of the lowest pending trim (DEV-97(3)).
     pub fn prepare_commit(&mut self, reuse_bound: u64) -> Result<&mut Transaction<'a, S>, Error> {
-        self.prepare_commit_trimming(reuse_bound, Some(&mut None))
+        self.prepare_commit_trimming(reuse_bound, Some(&mut None), TRIM_BATCH)
     }
     /// Checkpoint an unedited view without copying identical ROOT records.
     #[cfg(any(test, target_os = "none", target_os = "breenix"))]
@@ -4817,15 +4817,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
 
     /// `prepare_commit`, running the service step (a trim batch, or a step
-    /// of an orphan found at mount) only when given `trimmed`, which then
-    /// names the file the step trimmed. The mount runs one when its ledger
-    /// grants the batch's blocks.
-    pub fn prepare_commit_trimming(&mut self, reuse_bound: u64, trimmed: Option<&mut Option<u64>>)
-        -> Result<&mut Transaction<'a, S>, Error> {
-        self.prepare_commit_serving(reuse_bound, trimmed, TRIM_BATCH)
-    }
-    /// `prepare_commit_trimming` with a service step of at most `items`.
-    pub(super) fn prepare_commit_serving(&mut self, reuse_bound: u64, trimmed: Option<&mut Option<u64>>, items: usize)
+    /// of an orphan found at mount) of at most `items` only when given
+    /// `trimmed`, which then names the file the step trimmed. The mount runs
+    /// one when its ledger grants the batch's blocks.
+    pub fn prepare_commit_trimming(&mut self, reuse_bound: u64, trimmed: Option<&mut Option<u64>>, items: usize)
         -> Result<&mut Transaction<'a, S>, Error> {
         preemption_point();
         self.require_writable()?;

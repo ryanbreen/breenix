@@ -83,6 +83,8 @@ pub enum Op {
     Allocate(&'static str, u64, u64),
     /// Append until the volume has no room for another page.
     Fill(&'static str),
+    /// Write every other page, so that the file has this many extents.
+    Tear(&'static str, u64),
     /// A timestamp touch (a FIFO-style write's mtime) at a clock the
     /// operation's sequence number sets, applied by the getattr after it.
     Touch(&'static str),
@@ -95,7 +97,7 @@ impl Op {
     fn target(self) -> Option<&'static str> {
         match self {
             Op::Create(p) | Op::Append(p, _) | Op::Overwrite(p, _, _) | Op::Truncate(p, _) | Op::Chmod(p, _)
-                | Op::Touch(p) | Op::Punch(p, ..) | Op::Allocate(p, ..) | Op::Fill(p) => Some(p),
+                | Op::Touch(p) | Op::Punch(p, ..) | Op::Allocate(p, ..) | Op::Fill(p) | Op::Tear(p, _) => Some(p),
             Op::Rename(_, to) | Op::Link(_, to) => Some(to),
             _ => None,
         }
@@ -180,6 +182,10 @@ pub fn apply(fs: &Arc<Fs>, op: Op, seq: usize) -> Result<(), Errno> {
                     }
                 }
             }
+            Ok(())
+        }
+        Op::Tear(path, extents) => {
+            for n in 0..extents { write_at(dynfs, path, Some(n * 8192), &pattern(seq + n as usize, 4096))?; }
             Ok(())
         }
         Op::Touch(path) => {
@@ -360,7 +366,9 @@ impl Checker {
 /// The populated starting volume: `/a` (8 KiB), `/b` (1 KiB), `/d/x` (2 KiB), committed.
 /// `full`: with `/log` (2 MiB) and `/old` (1 MiB) as well, and `/big`, which
 /// takes the rest.
-fn base_volume(full: bool) -> Result<SimDisk, String> {
+/// `torn`: with `/torn`, a published file of 1200 extents.
+fn base_volume(kind: Base) -> Result<SimDisk, String> {
+    let (full, torn) = (kind == Base::Full, kind == Base::Torn);
     let disk = Arc::new(SimDisk::from_bytes(&image::mkfs(VOLUME)?));
     let fs = mount_disk(disk.clone()).map_err(|e| format!("mount base: errno {}", e.0))?;
     let setup = [
@@ -383,6 +391,9 @@ fn base_volume(full: bool) -> Result<SimDisk, String> {
     ];
     for (seq, op) in setup.into_iter().chain(fill.into_iter().filter(|_| full)).enumerate() {
         apply(&fs, op, 1000 + seq).map_err(|e| format!("setup {op:?}: errno {}", e.0))?;
+    }
+    for op in [Op::Create("torn"), Op::Tear("torn", 1200), Op::Background, Op::Background].into_iter().filter(|_| torn) {
+        apply(&fs, op, 1100).map_err(|e| format!("setup {op:?}: errno {}", e.0))?;
     }
     // Commits give back what the filling replaced, which is filled as well. What
     // is left then is less than the nodes that one more page may need.
@@ -487,6 +498,21 @@ const FULL: [&[Op]; 9] = [
     &[Op::Unlink("big"), Op::Background, Op::Append("a", 2_000_000), Op::Fsync("a")],
 ];
 
+/// A file of more extents than one commit cuts or removes, whose rest goes on
+/// in the commits after it: removed, cut, cut and grown again, and removed
+/// while its cut is not at its end.
+const TORN: [&[Op]; 4] = [
+    &[Op::Unlink("torn"), Op::Background, Op::Background, Op::Background],
+    &[Op::Truncate("torn", 50_000), Op::Background, Op::Append("b", 4096), Op::Background, Op::Background],
+    &[Op::Truncate("torn", 50_000), Op::Background, Op::Overwrite("torn", 4_500_000, 4096), Op::Fsync("torn"), Op::Background],
+    &[Op::Truncate("torn", 50_000), Op::Background, Op::Unlink("torn"), Op::Create("c"), Op::Fsync("c"), Op::Background,
+        Op::Background],
+];
+
+/// The volume a workload starts on (`base_volume`).
+#[derive(Clone, Copy, PartialEq)]
+enum Base { Plain, Full, Torn }
+
 /// A core operation followed by an fsync of its file, of an unrelated file, or no fsync.
 fn steps(op: Op, persist: usize) -> Vec<Op> {
     match (persist, op.target()) {
@@ -527,16 +553,18 @@ fn workloads(set: &str) -> Vec<Vec<Op>> {
 }
 
 /// The workloads, each with whether its images come from a quiet run
-/// (`record`), and whether it starts on the full volume: the cancellation
-/// workloads, the writes in place, and those on the full volume, last, so
-/// the others keep their indices and seeds. `disk-full` is those alone.
-fn all_workloads(set: &str) -> Vec<(Vec<Op>, bool, bool)> {
-    let mut out: Vec<(Vec<Op>, bool, bool)> = Vec::new();
-    if set != "disk-full" {
-        out.extend(workloads(set).into_iter().map(|w| (w, false, false)));
-        out.extend(CANCEL.iter().chain(&REWRITES).map(|w| (w.to_vec(), true, false)));
+/// (`record`), and the volume it starts on: the cancellation
+/// workloads, the writes in place, those on the full volume, and the files of
+/// many extents, last, so the others keep their indices and seeds.
+/// `disk-full` and `torn` are one of the last two alone.
+fn all_workloads(set: &str) -> Vec<(Vec<Op>, bool, Base)> {
+    let mut out: Vec<(Vec<Op>, bool, Base)> = Vec::new();
+    if !matches!(set, "disk-full" | "torn") {
+        out.extend(workloads(set).into_iter().map(|w| (w, false, Base::Plain)));
+        out.extend(CANCEL.iter().chain(&REWRITES).map(|w| (w.to_vec(), true, Base::Plain)));
     }
-    out.extend(FULL.iter().map(|w| (w.to_vec(), false, true)));
+    if set != "torn" { out.extend(FULL.iter().map(|w| (w.to_vec(), false, Base::Full))); }
+    if set != "disk-full" { out.extend(TORN.iter().map(|w| (w.to_vec(), false, Base::Torn))); }
     out
 }
 
@@ -716,7 +744,8 @@ pub fn run(set: &str) -> Value {
     let front_before = crate::breenfs::front::counters::CREATES.load(std::sync::atomic::Ordering::Relaxed);
     let renames_before = crate::breenfs::front::counters::RENAMES.load(std::sync::atomic::Ordering::Relaxed);
     let inode_edits_before = crate::breenfs::front::counters::INODE_EDITS.load(std::sync::atomic::Ordering::Relaxed);
-    let (base, full_base) = match base_volume(false).and_then(|base| Ok((base, base_volume(true)?))) {
+    let bases = || Ok::<_, String>([base_volume(Base::Plain)?, base_volume(Base::Full)?, base_volume(Base::Torn)?]);
+    let [base, full_base, torn_base] = match bases() {
         Ok(bases) => bases,
         Err(error) => return json!({"set": set, "run": 0, "failed": 1, "failures": [error]}),
     };
@@ -728,9 +757,14 @@ pub fn run(set: &str) -> Value {
     // Recovered states past the initial one, and images whose allowed range
     // the fsync bound narrowed.
     let (mut advanced, mut bounded, mut per_file_only) = (0usize, 0usize, 0usize);
-    for (index, (ops, quiet, full)) in all_workloads(set).iter().enumerate() {
+    for (index, (ops, quiet, kind)) in all_workloads(set).iter().enumerate() {
         let name = format!("w{index} {ops:?}");
-        let base = if *full { &full_base } else { &base };
+        let full = *kind == Base::Full;
+        let base = match kind {
+            Base::Plain => &base,
+            Base::Full => &full_base,
+            Base::Torn => &torn_base,
+        };
         let recorded = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record(base, ops, *quiet))) {
             Ok(Ok(recorded)) => recorded,
             Ok(Err(error)) => {
@@ -743,7 +777,7 @@ pub fn run(set: &str) -> Value {
             }
         };
         workloads_run += 1;
-        if *full { refused.extend(recorded.refused.iter().map(|op| format!("w{index} {op:?}"))); }
+        if full { refused.extend(recorded.refused.iter().map(|op| format!("w{index} {op:?}"))); }
         let has_rename = ops.iter().any(|op| matches!(op, Op::Rename(..)));
         let track = &recorded.track;
         for boundary in 0..=track.flushes.len() {
@@ -807,7 +841,7 @@ pub fn run(set: &str) -> Value {
                     }
                     // The recovered volume takes writes and commits them. A
                     // full one takes those in place, and gives room back.
-                    if *full {
+                    if full {
                         let rewrite = Op::Overwrite("d/x", 0, 2048);
                         for op in [rewrite, Op::Fsync("d/x"), Op::Unlink("log"), Op::Background] {
                             apply(&fs, op, 8999).map_err(|e| format!("post-recovery {op:?}: errno {}", e.0))?;
@@ -1242,7 +1276,7 @@ fn rewrite_shrink() -> Result<Value, String> {
 /// show the acknowledged contents, replayed in memory, with 0 device writes;
 /// a writable mount afterwards replays the same entries onto the media.
 fn read_only_replay() -> Result<Value, String> {
-    let disk = Arc::new(base_volume(false)?.fork());
+    let disk = Arc::new(base_volume(Base::Plain)?.fork());
     let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
     for (seq, op) in [Op::Background, Op::Create("ro"), Op::Append("ro", 12288), Op::Fsync("ro")].into_iter().enumerate() {
         apply(&fs, op, 400 + seq).map_err(|e| format!("{op:?}: errno {}", e.0))?;
@@ -1660,7 +1694,7 @@ fn journal_scan_fault() -> Result<Value, String> {
     use crate::block::BlockDevice;
     use crate::breenfs::format::BLOCK_SIZE;
     use crate::breenfs::journal::Header;
-    let disk = Arc::new(base_volume(false)?.fork());
+    let disk = Arc::new(base_volume(Base::Plain)?.fork());
     let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
     for (seq, op) in [Op::Background, Op::Append("a", 16384)].into_iter().enumerate() {
         apply(&fs, op, 300 + seq).map_err(|e| format!("{op:?}: errno {}", e.0))?;
@@ -1714,7 +1748,7 @@ fn fault_body(site: &str) -> Result<Value, String> {
     if site == "journal-scan" {
         return if journal { journal_scan_fault() } else { Ok(json!({"skipped": "the journal feature is off"})) };
     }
-    let base = base_volume(false)?;
+    let base = base_volume(Base::Plain)?;
     let disk = Arc::new(base.fork());
     let fs = mount_disk(disk.clone()).map_err(|e| format!("mount: errno {}", e.0))?;
     // The operation to fault, after any preparation, and the fault itself.

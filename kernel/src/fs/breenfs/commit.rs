@@ -218,7 +218,7 @@ impl Committer {
     ) -> Result<Superblock, Error> {
         self.committing(|mount| {
             let mut trimmed = None;
-            files.prepare_commit_trimming(u64::MAX, trim.then_some(&mut trimmed)).map_err(|_| Error::EIO)?;
+            files.prepare_commit_trimming(u64::MAX, trim.then_some(&mut trimmed), super::ops::TRIM_BATCH).map_err(|_| Error::EIO)?;
             Self::write_prepared(mount, device, files)
         })
     }

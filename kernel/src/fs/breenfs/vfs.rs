@@ -4991,7 +4991,7 @@ impl<W: Wait> MountState<W> {
                 edit(&mut trial)?;
                 let mut step = None;
                 if bounded && !trial.serve_closed_orphans() { return Ok(false); }
-                trial.prepare_commit_trimming(bound, bounded.then_some(&mut step))?;
+                trial.prepare_commit_trimming(bound, bounded.then_some(&mut step), ops::TRIM_BATCH)?;
                 let (blocks, units) = trial.free_capacity();
                 let floor = if trial.waiting_releases() > waiting {
                     trial.single_root_floor()
@@ -10880,7 +10880,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let txn = if unchanged {
                 files.prepare_fence(bound)?
             } else {
-                files.prepare_commit_serving(bound, batch, items)?
+                files.prepare_commit_trimming(bound, batch, items)?
             };
             // Install refreshes the trimmed file's cached inode, whose
             // nblocks the batch changed.
@@ -15103,7 +15103,7 @@ fn settled_service<W: Wait + 'static>(
     }
     let mut trial = files.admission_copy(files.store().sibling())?;
     let mut batch = None;
-    trial.prepare_commit_trimming(bound, Some(&mut batch))?;
+    trial.prepare_commit_trimming(bound, Some(&mut batch), ops::TRIM_BATCH)?;
     let (blocks, units) = trial.free_capacity();
     let Ok(after) = trial.single_root_service_floor() else { return Ok(None) };
     if batch.is_none() || !(Stock { blocks, units }).covers(after) {
@@ -15205,7 +15205,7 @@ fn settled_deferred<W: Wait + 'static>(
         files.pricing_copy(files.store().sibling())
     })()?;
     trial.price_deferred_orphans(take);
-    match trial.prepare_commit_trimming(bound, None) {
+    match trial.prepare_commit_trimming(bound, None, ops::TRIM_BATCH) {
         Ok(_) => {}
         Err(ops::Error::ENOSPC) => return Ok(None),
         Err(error) => return Err(error),
