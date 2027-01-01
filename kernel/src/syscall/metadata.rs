@@ -329,7 +329,7 @@ fn by_handle(fd: i32, change: Change) -> SyscallResult {
         && matches!(entry.kind, FdKind::Ipc(_))
     {
         let result = match super::fs::memory_file(&entry) {
-            Some(_) if entry.mount_flags().read_only => SyscallResult::Err(EROFS as u64),
+            _ if entry.mount_flags().read_only => SyscallResult::Err(EROFS as u64),
             Some(file) => in_memory(file.object(), change),
             None => SyscallResult::Err(EOPNOTSUPP as u64),
         };
