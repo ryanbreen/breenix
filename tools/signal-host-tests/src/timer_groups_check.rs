@@ -19,6 +19,16 @@ mod timer_groups;
 
 static SIGNAL_PASS_REQUESTED: AtomicBool = AtomicBool::new(false);
 static SIGNAL_TIMERS_NEXT: AtomicU64 = AtomicU64::new(u64::MAX);
+static SIGNAL_TIMERS_ARMED: AtomicU64 = AtomicU64::new(u64::MAX);
+const MAX_CPUS: usize = 1;
+const TICK_NS: u64 = crate::time::timer::MS_PER_TICK * 1_000_000;
+fn current_cpu_id_raw() -> usize {
+    0
+}
+/// The CPU's timer is set for the check that is asked for now, if it is near.
+fn arm_own_deadline(_: usize) {
+    TIMER_SET.set(SIGNAL_TIMERS_NEXT.load(Ordering::SeqCst));
+}
 
 /// The group of the thread and its signal state.
 type Thread = (usize, &'static ThreadSignals);
@@ -47,6 +57,7 @@ thread_local! {
     pub static NO_MEMORY: Cell<bool> = const { Cell::new(false) };
     static THREADS: RefCell<BTreeMap<u64, Thread>> = const { RefCell::new(BTreeMap::new()) };
     static READ: Cell<usize> = const { Cell::new(0) };
+    static TIMER_SET: Cell<u64> = const { Cell::new(u64::MAX) };
     static WOKEN: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -183,6 +194,34 @@ fn timers_that_are_not_armed_count_as_work_too() {
     woken.dedup();
     assert_eq!(woken, (1..=PROCESSES).collect::<Vec<_>>());
     release(processes.iter());
+}
+
+/// A timer that is armed or expires has the CPU's timer set for its group's next
+/// expiry, with no tick in between, also when a pass is asked for at the next tick.
+#[test]
+fn the_next_check_is_known_when_a_timer_is_armed() {
+    let _table = table();
+    let now = NOW_NS.get();
+    let processes = [(); 3].map(|()| Arc::new(IntervalTimers::default()));
+    for (tid, timers) in (1..).zip(&processes) {
+        thread(timers, tid, 0);
+    }
+    arm(&processes[0], 1_000_000);
+    assert_eq!(TIMER_SET.take(), now + 1_000_000_000);
+    arm(&processes[1], 2_000_000);
+    assert_eq!(TIMER_SET.take(), now + 1_000_000_000);
+    timer_groups::request_check();
+    arm(&processes[1], 2_000_000);
+    assert_eq!(TIMER_SET.take(), 0, "the next tick comes first");
+    arm(&processes[2], 300);
+    assert_eq!(TIMER_SET.take(), now + 300_000);
+    NOW_NS.set(now + 300_000);
+    timer_groups::expire();
+    assert_eq!(woken(), [3]);
+    assert_eq!(TIMER_SET.take(), now + 1_000_000_000);
+    run();
+    release(processes.iter());
+    woken();
 }
 
 #[test]

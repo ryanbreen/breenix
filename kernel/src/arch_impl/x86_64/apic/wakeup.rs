@@ -18,22 +18,44 @@ pub(super) fn init() {
 fn now_ns() -> u64 { crate::signal::monotonic_nanos() }
 fn program(deadline: u64) {
     let count = u64::from(super::TIMER_COUNT.load(Ordering::Relaxed));
-    let delta = deadline.saturating_sub(now_ns()).max(1).min(PERIOD_NS);
-    let ticks = (count * delta).div_ceil(PERIOD_NS).max(1) as u32;
+    let delta = deadline.saturating_sub(now_ns()).clamp(1, 2 * PERIOD_NS);
+    let ticks = (count * delta).div_ceil(PERIOD_NS).clamp(1, u64::from(u32::MAX)) as u32;
     super::write(0x320, u32::from(VECTOR.load(Ordering::Relaxed)));
     super::write(0x380, ticks);
 }
 pub fn request_wakeup(deadline_ns: u64) -> bool {
+    change(|event, now, left| event.request(now, left, deadline_ns))
+}
+/// Interrupt this CPU at `deadline_ns`, the scheduler's earliest deadline here, if it is
+/// before the next tick. It replaces the one given before.
+pub fn wake_scheduler(deadline_ns: u64) {
+    change(|event, now, left| event.sleep(now, left, deadline_ns));
+}
+/// This CPU halts next in its idle loop: have its tick come at `deadline_ns`, the
+/// scheduler's earliest deadline here, if that is near.
+pub fn idle_wait(deadline_ns: u64) {
+    change(|event, now, left| event.idle(now, left, deadline_ns, PERIOD_NS));
+}
+/// Whether this CPU's idle ticks are a period apart again (`ClockEvent::idle`).
+pub fn idle_is_regular() -> bool {
+    crate::arch_without_interrupts(|| {
+        // SAFETY: as in `change`.
+        EVENTS.get(crate::per_cpu::cpu_id()).is_none_or(|slot| unsafe { &*slot.0.get() }.is_regular())
+    })
+}
+/// Make `change` to this CPU's clock event, given the time and the time left to the next
+/// tick while the periodic timer runs, and program what it returns.
+fn change(change: impl FnOnce(&mut ClockEvent, u64, u64) -> Option<u64>) -> bool {
     if VECTOR.load(Ordering::Acquire) == 0 || !super::active() { return false; }
     crate::arch_without_interrupts(|| {
         let cpu = crate::per_cpu::cpu_id();
         let Some(slot) = EVENTS.get(cpu) else { return false; };
         let count = u64::from(super::TIMER_COUNT.load(Ordering::Relaxed));
         if count == 0 { return false; }
-        let left = u64::from(super::read(0x390)) * PERIOD_NS / count;
         // SAFETY: this CPU owns the slot and local IRQs are masked.
         let event = unsafe { &mut *slot.0.get() };
-        let Some(next) = event.request(now_ns(), left, deadline_ns) else { return false; };
+        let left = if event.is_active() { 0 } else { u64::from(super::read(0x390)) * PERIOD_NS / count };
+        let Some(next) = change(event, now_ns(), left) else { return false; };
         program(next);
         true
     })
@@ -46,7 +68,7 @@ fn interrupt() {
     let event = unsafe { &mut *slot.0.get() };
     let deadline = event.wake_deadline();
     let (tick, wake, next) = event.interrupt(now, PERIOD_NS);
-    if wake {
+    if now >= deadline {
         crate::time::wakeup::record_wake(deadline, now);
     }
     match next { Some(deadline) => program(deadline), None => super::start_local_timer() }
