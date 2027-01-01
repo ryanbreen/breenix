@@ -290,6 +290,9 @@ pub struct Entry<B> {
     /// namespace of its own until move_mount(2) puts it in one. It is detached, so that it ends
     /// with its last user, and the others of the tree with it (`MountTable::let_loose`).
     pub loose: bool,
+    /// One of the others of a tree that has no place, whose first mount has the number `space`:
+    /// a loose one, or a detached one that is in use (`MountTable::scatter`).
+    rides: bool,
     pub propagation: Propagation,
     /// Namespace custody is released after removal, outside the table lock.
     pub custody: Option<Arc<dyn Send + Sync>>,
@@ -307,7 +310,13 @@ pub struct Entry<B> {
     ask_at: u64,
     /// The mount whose MNT_DETACH took this one's name.
     detached_with: usize,
+    /// For `MountTable::scatter`: the first mount of the tree that this one stays in, `ALONE`,
+    /// or `UNKNOWN`.
+    first: usize,
 }
+
+const ALONE: usize = 0;
+const UNKNOWN: usize = usize::MAX;
 
 impl<B> Entry<B> {
     /// ENOMEM without the memory for it.
@@ -350,6 +359,7 @@ impl<B> Entry<B> {
             tied: false,
             realm: None,
             loose: false,
+            rides: false,
             propagation: Propagation::default(),
             custody: None,
             former: None,
@@ -359,7 +369,15 @@ impl<B> Entry<B> {
             refusals: 0,
             ask_at: 0,
             detached_with: 0,
+            first: UNKNOWN,
         })
+    }
+
+    /// It could not end at the time `now`.
+    fn ask_later(&mut self, now: u64) {
+        self.refusals = self.refusals.saturating_add(1);
+        let seconds = (1u64 << (self.refusals - 1).min(6)).min(60);
+        self.ask_at = now.saturating_add(seconds * 1_000_000_000);
     }
 
     /// The mount's state, which a detached mount without users has no more.
@@ -425,7 +443,7 @@ impl<B> Entry<B> {
 
     /// Whether something can be mounted on it.
     pub fn takes_mounts(&self) -> bool {
-        !self.is_detached() && !self.is_ending()
+        !self.is_detached() && !self.is_ending() && !self.rides
     }
 
     /// Have no name any more: the root of a namespace of its own, which no process is in and
@@ -434,7 +452,12 @@ impl<B> Entry<B> {
         (self.space, self.cover, self.parent) = (self.id, None, None);
         // `/`, with which each path starts.
         self.path.truncate(1);
-        self.tied = false;
+        (self.tied, self.rides) = (false, false);
+    }
+
+    /// The mount that it is on.
+    fn on(&self) -> Option<usize> {
+        self.parent.or(self.cover).map(|(on, _)| on)
     }
 
     /// The mount whose filesystem this one shows: itself, or for a bind and
@@ -527,6 +550,7 @@ impl<B> Entry<B> {
             tied: self.tied,
             realm: self.realm.clone(),
             loose: false,
+            rides: false,
             propagation: self.propagation,
             custody: self.custody.clone(),
             former: None,
@@ -536,6 +560,7 @@ impl<B> Entry<B> {
             refusals: 0,
             ask_at: 0,
             detached_with: 0,
+            first: UNKNOWN,
         })
     }
 
@@ -742,8 +767,13 @@ impl<B> MountTable<B> {
     }
 
     fn is_shared(&self, entry: &Entry<B>) -> bool {
+        self.is_shown_beside(entry, &[])
+    }
+
+    /// `is_shared` by a mount that is none of `copies`.
+    fn is_shown_beside(&self, entry: &Entry<B>, copies: &[usize]) -> bool {
         self.entries.iter().any(|m| {
-            m.id != entry.id && m.filesystem() == entry.filesystem() && (m.staged || !entry.staged)
+            m.id != entry.id && m.filesystem() == entry.filesystem() && (m.staged || !entry.staged) && !copies.contains(&m.id)
         })
     }
 
@@ -913,7 +943,7 @@ impl<B> MountTable<B> {
     pub fn let_loose(&mut self, id: usize, maker: &UserNs) -> Result<MountPin, Errno> {
         let pin = self.pin(id)?;
         for entry in self.entries.iter_mut().filter(|entry| entry.space == id) {
-            entry.realm = Some(maker.clone());
+            (entry.realm, entry.rides) = (Some(maker.clone()), entry.id != id);
         }
         let entry = self.get_mut(id).ok_or(Errno(ENOENT))?;
         entry.loose = true;
@@ -923,23 +953,64 @@ impl<B> MountTable<B> {
         Ok(pin)
     }
 
-    /// Detach the mounts of each tree without a place whose first mount nobody uses any more.
-    /// Whether there were any, for which the caller calls `let_go`.
+    /// Take each tree without a place apart whose first mount nobody uses any more: each of the
+    /// others that is in use keeps what is on it. Whether there were any, for which the caller
+    /// calls `let_go`.
     pub fn dissolve(&mut self) -> bool {
+        let over = |table: &Self| {
+            let first_goes = |m: &&Entry<B>| m.rides && table.get(m.space).is_none_or(|first| first.is_detached() && first.unused());
+            table.entries.iter().find(first_goes).map(|m| m.space)
+        };
         let mut any = false;
-        for at in 0..self.entries.len() {
-            let entry = &self.entries[at];
-            let (id, space) = (entry.id, entry.space);
-            let over = |m: &Entry<B>| m.loose && m.unused();
-            if id != space && space != INITIAL && self.get(space).is_some_and(over) {
-                self.lose(at);
-                any = true;
-            }
-        }
-        for entry in self.entries.iter_mut().filter(|entry| entry.is_detached() && !entry.loose) {
-            entry.leave();
+        while let Some(first) = over(self) {
+            self.scatter(|m| m.space == first && m.id != first, true);
+            any = true;
         }
         any
+    }
+
+    /// The mounts that `go` lose their names, and each is alone for those who use it. But who
+    /// uses one that a tied mount is on would see what that hides, so the tied one stays there
+    /// (and with `whole` every one): the highest mount in use is the first one of a tree without
+    /// a place then, until nobody uses it (`dissolve`).
+    fn scatter(&mut self, go: impl Fn(&Entry<B>) -> bool, whole: bool) {
+        for entry in self.entries.iter_mut().filter(|entry| go(entry)) {
+            entry.first = UNKNOWN;
+        }
+        for at in 0..self.entries.len() {
+            let (mut entry, mut first) = (&self.entries[at], ALONE);
+            if !go(entry) {
+                continue;
+            }
+            while whole || entry.tied {
+                let Some(on) = entry.on().and_then(|on| self.get(on)).filter(|on| go(on)) else { break };
+                if !matches!(on.first, ALONE | UNKNOWN) {
+                    first = on.first;
+                } else if !on.unused() {
+                    first = on.id;
+                }
+                if on.first != UNKNOWN {
+                    break;
+                }
+                entry = on;
+            }
+            self.entries[at].first = first;
+        }
+        for at in 0..self.entries.len() {
+            if !go(&self.entries[at]) {
+                continue;
+            }
+            match self.entries[at].first {
+                ALONE => {
+                    self.lose(at);
+                    self.entries[at].leave();
+                }
+                first => {
+                    self.leave_group(at);
+                    (self.entries[at].space, self.entries[at].rides) = (first, true);
+                }
+            }
+        }
     }
 
     /// Put the tree of the loose mount `id` at `to` (move_mount(2)), and copies on each mount that
@@ -956,7 +1027,7 @@ impl<B> MountTable<B> {
         self.has_room(space, self.entries.iter().filter(|m| m.space == id).count())?;
         let mut before = Vec::new();
         before.try_reserve_exact(self.entries.len()).map_err(|_| Errno(ENOMEM))?;
-        before.extend(self.entries.iter().map(|m| (m.space, m.kept, m.tied, m.realm.clone(), m.propagation)));
+        before.extend(self.entries.iter().map(|m| (m.space, m.kept, m.tied, m.rides, m.realm.clone(), m.propagation)));
         let entry = self.get_mut(id).ok_or(Errno(ENOENT))?;
         entry.loose = false;
         state.detached.store(false, Ordering::Release);
@@ -966,7 +1037,7 @@ impl<B> MountTable<B> {
             let m = &mut self.entries[at];
             if m.space == id {
                 let was = m.propagation;
-                m.space = space;
+                (m.space, m.rides) = (space, false);
                 m.comes_to(&realm, m.id == id);
                 if m.propagation != was {
                     self.left_group(was);
@@ -976,7 +1047,7 @@ impl<B> MountTable<B> {
         let spread = self.settle_in(id, places, false, share);
         if spread.is_err() {
             for (m, was) in self.entries.iter_mut().zip(before) {
-                (m.space, m.kept, m.tied, m.realm, m.propagation) = was;
+                (m.space, m.kept, m.tied, m.rides, m.realm, m.propagation) = was;
             }
             let entry = self.get_mut(id).ok_or(Errno(ENOENT))?;
             entry.leave();
@@ -1015,6 +1086,10 @@ impl<B> MountTable<B> {
     pub fn pivot(&mut self, new: usize, old: PutOld) -> Result<Option<Arc<dyn Send + Sync>>, Errno> {
         let entering = self.get(new).ok_or(Errno(ENOENT))?;
         let was = self.root(entering.space).ok_or(Errno(EINVAL))?.id;
+        // It would show what it covers. Linux 6.12 says so first of all.
+        if entering.tied {
+            return Err(Errno(EINVAL));
+        }
         // "new_root or put_old is on the current root mount."
         if new == was || old.cover.0 == was || entering.is_ending() {
             return Err(Errno(EBUSY));
@@ -1051,43 +1126,34 @@ impl<B> MountTable<B> {
         let mut at = Some(id);
         core::iter::from_fn(move || {
             let id = at?;
-            let on = self.get(id).and_then(|m| m.parent.or(m.cover));
-            at = on.map(|key| key.0).filter(|next| *next != id);
+            at = self.get(id).and_then(Entry::on).filter(|next| *next != id);
             Some(id)
         })
     }
 
-    /// Take the names of mount `id` and of every mount below it away (umount2(2),
-    /// MNT_DETACH). Each is alone from then on, for those who use it. The caller then
-    /// drops what `let_go` gives.
+    /// Take the names of mount `id` and of every mount below it away (umount2(2), MNT_DETACH),
+    /// and of the copies that go with them (`scatter`). The caller then drops what `let_go`
+    /// gives.
     pub fn detach(&mut self, id: usize) -> Result<(), Errno> {
         self.get(id).filter(|entry| !entry.is_detached()).ok_or(Errno(ENOENT))?;
-        let going = self.detached_by(id)?;
-        let copies = self.copies_of(&going)?;
-        for at in 0..self.entries.len() {
-            if going.contains(&self.entries[at].id) {
-                self.entries[at].detached_with = id;
-                self.lose(at);
-            }
+        let mut going = self.detached_by(id)?;
+        let copies = self.copies_of(id, &going, |_| false)?;
+        going.try_reserve(copies.len()).map_err(|_| Errno(ENOMEM))?;
+        // One set: what of it is on another of it goes, whichever of the two calls for that.
+        going.extend_from_slice(&copies);
+        for copy in &copies {
+            self.uncover(*copy, &going);
         }
-        self.detach_copies(&copies, id);
-        // Last, since it is above the others.
-        for entry in self.entries.iter_mut().filter(|entry| entry.is_detached() && !entry.loose) {
-            entry.leave();
+        for entry in self.entries.iter_mut().filter(|entry| going.contains(&entry.id)) {
+            entry.detached_with = id;
         }
+        self.scatter(|m| going.contains(&m.id), false);
         Ok(())
     }
 
     /// `detach` for every mount of namespace `space`.
     pub fn detach_space(&mut self, space: usize) {
-        for at in 0..self.entries.len() {
-            if self.entries[at].space == space {
-                self.lose(at);
-            }
-        }
-        for entry in self.entries.iter_mut().filter(|entry| entry.is_detached() && !entry.loose) {
-            entry.leave();
-        }
+        self.scatter(|m| m.space == space, false);
     }
 
     fn lose(&mut self, at: usize) {
@@ -1101,9 +1167,12 @@ impl<B> MountTable<B> {
     /// with the table unlocked. None once they are all released.
     pub fn let_go(&mut self) -> Option<(Option<Arc<MountState>>, Option<Arc<dyn Send + Sync>>)> {
         let held = |m: &&mut Entry<B>| {
-            m.is_detached() && (m.custody.is_some() || m.former.is_some() || matches!(m.state, Held::Named(_)))
+            m.former.is_some() || m.is_detached() && (m.custody.is_some() || matches!(m.state, Held::Named(_)))
         };
         let entry = self.entries.iter_mut().find(held)?;
+        if let Some(former) = entry.former.take() {
+            return Some((None, Some(former)));
+        }
         let own = match &entry.state {
             Held::Named(state) => {
                 let detached = Held::Detached(Arc::downgrade(state));
@@ -1114,14 +1183,14 @@ impl<B> MountTable<B> {
             }
             Held::Detached(_) => None,
         };
-        Some((own, entry.custody.take().or_else(|| entry.former.take())))
+        Some((own, entry.custody.take()))
     }
 
     /// The detached mounts that nobody uses any more and whose filesystem does not end
     /// already. One that the kernel uses is not among them, and the end of that use calls
     /// `unused`. As the machine stops they are the shutdown's.
     fn idle_mounts(&self) -> impl Iterator<Item = &Entry<B>> {
-        let idle = |m: &&Entry<B>| m.is_detached() && !m.is_ending() && m.unused() && !self.kernel_uses(m);
+        let idle = |m: &&Entry<B>| m.is_detached() && !m.is_ending() && m.unused() && !self.kernel_uses(m, &[]);
         self.entries.iter().filter(move |m| !self.stopping && idle(m))
     }
 
@@ -1183,15 +1252,17 @@ impl<B> MountTable<B> {
         self.get(id).ok_or(Errno(ENOENT))?.pin()
     }
 
-    /// Whether the kernel uses the filesystem that ends with `entry`: then `unused` is called
-    /// when it does no more.
-    fn kernel_uses(&self, entry: &Entry<B>) -> bool {
-        !entry.staged && !self.is_shared(entry) && entry.filesystem.in_use()
+    /// Whether the kernel uses the filesystem that ends with `entry` and its `copies`: then
+    /// `unused` is called when it does no more.
+    fn kernel_uses(&self, entry: &Entry<B>, copies: &[usize]) -> bool {
+        !entry.staged && !self.is_shown_beside(entry, copies) && entry.filesystem.in_use()
     }
 
     /// Whether an unmount of mount `id` waits for another one's end, or for the kernel's use.
     pub fn is_held_up(&self, id: usize) -> bool {
-        self.get(id).is_some_and(|entry| entry.is_ending() || self.kernel_uses(entry))
+        let Some(entry) = self.get(id) else { return false };
+        // Without memory for the copies `take` says so.
+        entry.is_ending() || self.goes_along(id).is_ok_and(|copies| self.kernel_uses(entry, &copies))
     }
 
     /// The filesystem made next after the one made as `after`, or the first, of the mounts
@@ -1433,12 +1504,8 @@ impl<B> MountTable<B> {
         if entry.is_ending() {
             return Err(Errno(EAGAIN));
         }
-        // Those that go with it leave nothing behind.
-        let copies = self.copies_of(&[id])?;
-        let is_shared = |m: &Entry<B>| {
-            m.id != id && !copies.contains(&m.id) && m.filesystem() == entry.filesystem() && (m.staged || !entry.staged)
-        };
-        let last = !self.entries.iter().any(is_shared) && ends(entry)?;
+        let copies = self.goes_along(id)?;
+        let last = !self.is_shown_beside(entry, &copies) && ends(entry)?;
         let used = copies.iter().filter_map(|id| self.get(*id)).any(|m| !m.unused());
         if self.stopping || self.is_covered(entry) || !entry.unused() || used {
             return Err(Errno(EBUSY));
@@ -1446,24 +1513,57 @@ impl<B> MountTable<B> {
         Ok(last)
     }
 
+    /// The mounts that go with an ordinary unmount of mount `id` (`copies_of`). None that it is
+    /// on is among them: while its filesystem ends, and if that goes on, it keeps its place.
+    fn goes_along(&self, id: usize) -> Result<Vec<usize>, Errno> {
+        self.copies_of(id, &[id], |copy| self.above(id).any(|on| on == copy))
+    }
+
     /// An ordinary unmount of mount `id`, or the end of a detached mount, as `would_end` says.
-    /// EAGAIN too while the kernel uses what would end.
-    pub fn take(&mut self, id: usize, ends: impl Fn(&Entry<B>) -> Result<bool, Errno>) -> Result<Taken<B>, Errno> {
-        if !self.would_end(id, ends)? {
-            return self.remove(id, false).map(Taken::Gone);
-        }
-        if self.is_held_up(id) {
+    /// EAGAIN too while the kernel uses what would end. With it go its copies, which are for the
+    /// caller to release with the table unlocked. But one of them can be another mount, in the
+    /// same place, and the last one of its filesystem: that is detached, and ends as such. The
+    /// caller then drops what `let_go` gives.
+    pub fn take(
+        &mut self, id: usize, ends: impl Fn(&Entry<B>) -> Result<bool, Errno>,
+    ) -> Result<(Taken<B>, Vec<Entry<B>>), Errno> {
+        let last = self.would_end(id, ends)?;
+        if last && self.is_held_up(id) {
             return Err(Errno(EAGAIN));
         }
-        self.get_mut(id).ok_or(Errno(ENOENT))?.ending = Some(id);
-        Ok(Taken::Ending)
+        let mut going = self.goes_along(id)?;
+        let mut gone = Vec::new();
+        gone.try_reserve_exact(going.len()).map_err(|_| Errno(ENOMEM))?;
+        going.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
+        going.push(id);
+        for copy in &going[..going.len() - 1] {
+            self.uncover(*copy, &going);
+        }
+        for copy in &going[..going.len() - 1] {
+            let Some(at) = self.entries.iter().position(|m| m.id == *copy) else { continue };
+            if self.is_shared(&self.entries[at]) {
+                gone.push(self.taken_out(at));
+            } else {
+                self.lose(at);
+                self.entries[at].leave();
+            }
+        }
+        if last {
+            self.get_mut(id).ok_or(Errno(ENOENT))?.ending = Some(id);
+            return Ok((Taken::Ending, gone));
+        }
+        let at = self.entries.iter().position(|m| m.id == id).ok_or(Errno(ENOENT))?;
+        Ok((Taken::Gone(self.taken_out(at)), gone))
     }
 
     /// The filesystem of mount `id`, which `take` left, has ended: that mount, and then each
-    /// copy that was made of it meanwhile, until there is none. EBUSY if something is mounted
-    /// on one, which `takes_mounts` refuses.
+    /// copy that was made of it meanwhile, until there is none. One that came on top of it, from
+    /// the same place on a mount that went (`uncover`), is in its place then. EBUSY if anything
+    /// else is mounted on it, which `takes_mounts` refuses.
     pub fn finish(&mut self, id: usize) -> Result<Option<Entry<B>>, Errno> {
         let Some(at) = self.entries.iter().position(|m| m.ending == Some(id)) else { return Ok(None) };
+        let ended = self.entries[at].id;
+        self.uncover(ended, &[ended]);
         if self.is_covered(&self.entries[at]) {
             return Err(Errno(EBUSY));
         }
@@ -1478,13 +1578,19 @@ impl<B> MountTable<B> {
         for entry in self.entries.iter_mut().filter(|m| m.ending == Some(id)) {
             entry.ending = None;
             if entry.is_detached() {
-                entry.refusals = entry.refusals.saturating_add(1);
-                let seconds = (1u64 << (entry.refusals - 1).min(6)).min(60);
-                entry.ask_at = now.saturating_add(seconds * 1_000_000_000);
+                entry.ask_later(now);
                 refusals = refusals.max(Some(entry.refusals));
             }
         }
         refusals
+    }
+
+    /// The detached mount `id` could not be taken at the time `now`, and is asked again as
+    /// `put_back` has it: what has no end yet always has a time.
+    pub fn put_off(&mut self, id: usize, now: u64) {
+        if let Some(entry) = self.get_mut(id).filter(|entry| entry.is_detached()) {
+            entry.ask_later(now);
+        }
     }
 
     /// Whether the filesystem of mount `id` ends now.

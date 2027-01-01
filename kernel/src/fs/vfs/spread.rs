@@ -137,7 +137,8 @@ impl<B> MountTable<B> {
 
     /// The mounts that get what is mounted on mount `on`: its peers, the slaves of these, the
     /// peers of those, and so on, each group after the one whose slave it is. Those of a tree
-    /// that has no place (`Entry::loose`) get nothing.
+    /// that has no place (`Entry::loose`) get nothing, and Linux 6.12 gives
+    /// nothing to the slaves of a group that has no other member either.
     fn receivers(&self, on: usize) -> Result<Vec<usize>, Errno> {
         let mut found = Vec::new();
         let first = self.get(on).map_or(0, |m| m.propagation.peers);
@@ -180,7 +181,7 @@ impl<B> MountTable<B> {
         let mut next = 0;
         while let Some(&on) = tree.get(next) {
             next += 1;
-            for m in self.entries.iter().filter(|m| m.parent.or(m.cover).is_some_and(|key| key.0 == on)) {
+            for m in self.entries.iter().filter(|m| m.on() == Some(on)) {
                 if !tree.contains(&m.id) {
                     push(&mut tree, m.id)?;
                 }
@@ -237,7 +238,8 @@ impl<B> MountTable<B> {
         };
 
         let mut copies: Vec<Entry<B>> = Vec::new();
-        // A mount that is in the place already, and the copy that goes below it.
+        // A mount that is in the place already, and the copy that goes below it, or the one on
+        // top of that, which came with it.
         let mut covered: Vec<(usize, InodeKey)> = Vec::new();
         let mut next_id = self.next_id;
         for id in receivers {
@@ -295,6 +297,9 @@ impl<B> MountTable<B> {
                         copy.parent = Some((id, spot.parent));
                         copy.path = joined(&receiver.path, &spot.name)?;
                         if let Some(there) = self.entries.iter().find(|m| m.cover == copy.cover) {
+                            // It hides the place now, as the one on it did, and a bind of what
+                            // both are on alone would show that.
+                            copy.tied |= there.tied;
                             push(&mut covered, (there.id, (copy.id, copy.root)))?;
                         }
                     }
@@ -304,6 +309,9 @@ impl<B> MountTable<B> {
                         }
                         copy.path = joined(&above.path, &self.name_on(entry)?)?;
                     }
+                }
+                if let Some((_, below)) = covered.last_mut().filter(|(_, below)| copy.cover == Some(*below)) {
+                    *below = (copy.id, copy.root);
                 }
                 made.push(Some(next_id));
                 push(&mut copies, copy)?;
@@ -356,22 +364,36 @@ impl<B> MountTable<B> {
         }
     }
 
-    /// The mounts that go with an unmount of those in `going`, which are no others' place: what is
-    /// in the same place on each mount that got them, unless something is mounted on it. A mount
-    /// on the root of one alone takes its place (`uncover`).
-    pub fn copies_of(&self, going: &[usize]) -> Result<Vec<usize>, Errno> {
+    /// The mounts that go with an unmount of `top` and those below it, which are `going`, and are
+    /// no others' place: what is in the same place on each mount that got them, unless something
+    /// is mounted on it, or it `keeps` its place. A mount on the root of one alone takes its
+    /// place (`uncover`). Linux 6.12: one that is tied goes with `top` itself, and for one below
+    /// that only where the mount goes that it is on.
+    pub fn copies_of(&self, top: usize, going: &[usize], keeps: impl Fn(usize) -> bool) -> Result<Vec<usize>, Errno> {
+        let place = self.get(top).and_then(|top| top.cover);
         let mut found = Vec::new();
         for (on, place) in going.iter().filter_map(|id| self.get(*id)?.cover) {
             for id in self.receivers(on)? {
                 let there = self.entries.iter().find(|m| m.cover == Some((id, place)));
-                if let Some(there) = there.filter(|m| !going.contains(&m.id) && !found.contains(&m.id)) {
+                if let Some(there) = there.filter(|m| !going.contains(&m.id) && !found.contains(&m.id) && !keeps(m.id)) {
                     push(&mut found, there.id)?;
                 }
             }
         }
+        // Those that are in the place of `top`.
+        let mut first = Vec::new();
+        if let Some((on, place)) = place {
+            for id in self.receivers(on)? {
+                push(&mut first, (id, place))?;
+            }
+        }
         loop {
+            let goes = |id: usize| going.contains(&id) || found.contains(&id);
             let stays = found.iter().position(|id| {
-                self.on_it(*id).any(|m| !going.contains(&m.id) && !found.contains(&m.id) && !self.is_stacked(m))
+                let alone = |m: &Entry<B>| {
+                    m.tied && !m.on().is_some_and(goes) && !m.cover.is_some_and(|cover| first.contains(&cover))
+                };
+                self.get(*id).is_some_and(alone) || self.on_it(*id).any(|m| !goes(m.id) && !self.is_stacked(m))
             });
             match stays {
                 Some(at) => found.swap_remove(at),
@@ -381,7 +403,7 @@ impl<B> MountTable<B> {
     }
 
     fn on_it(&self, id: usize) -> impl Iterator<Item = &Entry<B>> {
-        self.entries.iter().filter(move |m| m.id != id && m.parent.or(m.cover).is_some_and(|key| key.0 == id))
+        self.entries.iter().filter(move |m| m.id != id && m.on() == Some(id))
     }
 
     fn is_stacked(&self, entry: &Entry<B>) -> bool {
@@ -391,7 +413,7 @@ impl<B> MountTable<B> {
     /// Mount `id` goes with the others in `going`, which are still in the table: one on its root
     /// that stays is from now on where the lowest of those is that `id` is on, which is on a
     /// mount that stays. What came there before it is below it.
-    fn uncover(&mut self, id: usize, going: &[usize]) {
+    pub(super) fn uncover(&mut self, id: usize, going: &[usize]) {
         let stays = self.on_it(id).find(|m| !going.contains(&m.id) && self.is_stacked(m)).map(|m| m.id);
         let Some(stays) = stays else { return };
         let Some(lowest) = self.above(id).take_while(|on| going.contains(on)).last().and_then(|on| self.get(on)) else { return };
@@ -411,38 +433,6 @@ impl<B> MountTable<B> {
         let former = core::mem::replace(&mut stays.custody, custody);
         if let Some(gone) = self.get_mut(id) {
             gone.former = former;
-        }
-    }
-
-    /// Take the `copies` (`copies_of`) of a mount that is unmounted now out of the table. EBUSY
-    /// if somebody uses one. Each is for the caller to release with the table unlocked.
-    pub fn take_copies(&mut self, copies: &[usize]) -> Result<Vec<Entry<B>>, Errno> {
-        let mut taken = Vec::new();
-        taken.try_reserve_exact(copies.len()).map_err(|_| Errno(ENOMEM))?;
-        if copies.iter().filter_map(|id| self.get(*id)).any(|m| m.is_ending() || !m.unused()) {
-            return Err(Errno(EBUSY));
-        }
-        for id in copies {
-            self.uncover(*id, copies);
-        }
-        for id in copies {
-            if let Some(at) = self.entries.iter().position(|m| m.id == *id) {
-                taken.push(self.taken_out(at));
-            }
-        }
-        Ok(taken)
-    }
-
-    /// `detach` for the `copies` of what mount `with` has below it.
-    pub(super) fn detach_copies(&mut self, copies: &[usize], with: usize) {
-        for id in copies {
-            self.uncover(*id, copies);
-        }
-        for id in copies {
-            if let Some(at) = self.entries.iter().position(|m| m.id == *id) {
-                self.entries[at].detached_with = with;
-                self.lose(at);
-            }
         }
     }
 

@@ -167,6 +167,39 @@ fn a_detached_filesystem_ends_in_a_thread_of_its_own() {
     assert_eq!(on_disk(&disk).as_deref(), Some(&b"some bytes"[..]));
 }
 
+/// A mount on a slave goes with the one that is in the same place on its master, and can be another
+/// filesystem's last: that one ends with all its data written.
+#[test]
+fn a_filesystem_that_goes_along_with_another_mount_is_written() {
+    let tree = Tree::new();
+    let master = tree.tmpfs(b"a", RW, b"");
+    let (fs, node) = root_of(master);
+    let top = node.ino;
+    directory(fs.as_ref(), top, b"x");
+    registry::set_propagation(master, false, Kind::Shared).unwrap();
+    let slave = mount_ops::bind(master, node, tree.at_root(b"b"), false).unwrap();
+    registry::set_propagation(slave, false, Kind::Slave).unwrap();
+    let place = |on, path: &[u8]| tree.place(on, top, b"x", path);
+    let scratch = || b"scratch".to_vec();
+    let first = mount_ops::new_tmpfs(place(master, b"/a/x"), scratch(), RW, b"", &Credentials::kernel()).unwrap();
+    unmount(at(b"/b/x"), 0).unwrap();
+    let id = registry::allocate_id().unwrap();
+    let (disk_fs, disk) = unwritten(id);
+    let Place { path, cover, parent, custody, claim, .. } = place(slave, b"/b/x");
+    let root = disk_fs.root().unwrap();
+    let mut entry = registry::MountPoint::new(id, path, "vfat", RW, registry::Backend::Fs(disk_fs), root, cover, parent).unwrap();
+    entry.custody = custody;
+    registry::register(entry).unwrap();
+    drop(claim);
+    let user = registry::pin(id).unwrap();
+    assert_eq!(unmount(first, 0), Err(Errno(EBUSY)));
+    drop(user);
+    assert_eq!(unmount(first, 0), Ok(()));
+    assert_eq!(registry::space_of(first), None);
+    assert_eq!((unmount::end_idle(), unmount::kernel::APART.take(), registry::space_of(id)), (None, vec![id], None));
+    assert_eq!(on_disk(&disk).as_deref(), Some(&b"some bytes"[..]));
+}
+
 /// Defect: a filesystem was stopped by the number of its first mount, and one whose first
 /// mount went at that moment, while a bind of it stayed, was passed over with what it had not
 /// written. Here that mount goes before each of the steps of a shutdown in turn.

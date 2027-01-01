@@ -1769,20 +1769,8 @@ pub fn would_end(id: usize) -> Result<Option<InUse>, Errno> {
 /// Take mount `id` away unless somebody uses it (`MountTable::take`). EINVAL for a mount that
 /// the boot made and that stays, and for one that is not mounted any more.
 pub fn take(id: usize) -> Result<Taken, Errno> {
-    let mut table = mount_table();
+    let table = mount_table();
     leaves(&table, id)?;
-    // What goes with it on other mounts is never the last of its filesystem.
-    let copies = table.copies_of(&[id])?;
-    if !copies.is_empty() {
-        table.would_end(id, ends)?;
-        let copies = table.take_copies(&copies)?;
-        changed(&table);
-        drop(table);
-        for entry in copies {
-            forget(&entry, true);
-        }
-        table = mount_table();
-    }
     taken(table, id)
 }
 
@@ -1792,17 +1780,25 @@ pub fn take_idle(id: usize) -> Result<Taken, Errno> {
 }
 
 fn taken(mut table: spin::MutexGuard<'static, MountTable<Backend>>, id: usize) -> Result<Taken, Errno> {
-    let taken = table.take(id, ends)?;
-    match taken {
-        mount_table::Taken::Gone(entry) => Ok(gone(table, entry)),
+    let (taken, copies) = table.take(id, ends)?;
+    let left = match taken {
+        mount_table::Taken::Gone(entry) => gone(table, entry),
         mount_table::Taken::Ending => {
             changed(&table);
-            match table.get(id).map(|entry| (&entry.backend, entry.staged)) {
-                Some((Backend::Fs(fs), staged)) => Ok(Taken::Ending { fs: fs.clone(), staged }),
-                _ => Ok(Taken::Nothing),
-            }
+            let left = match table.get(id).map(|entry| (&entry.backend, entry.staged)) {
+                Some((Backend::Fs(fs), staged)) => Taken::Ending { fs: fs.clone(), staged },
+                _ => Taken::Nothing,
+            };
+            drop(table);
+            left
         }
+    };
+    for copy in copies {
+        let shown = mount_table().iter().any(|entry| entry.storage() == copy.storage());
+        released(copy, shown);
     }
+    release_detached();
+    Ok(left)
 }
 
 /// Take daemon's mount `id` away whoever uses it (umount2(2), MNT_FORCE), unless another mount
@@ -1879,6 +1875,10 @@ pub fn detach_space(space: usize) {
 fn let_go(table: spin::MutexGuard<'static, MountTable<Backend>>) {
     changed(&table);
     drop(table);
+    release_detached();
+}
+
+fn release_detached() {
     loop {
         let held = mount_table().let_go();
         if held.is_none() {
@@ -1887,6 +1887,11 @@ fn let_go(table: spin::MutexGuard<'static, MountTable<Backend>>) {
         // Released here, with the table unlocked.
         drop(held);
     }
+}
+
+/// `MountTable::put_off`.
+pub fn put_off(id: usize, now: u64) {
+    mount_table().put_off(id, now);
 }
 
 /// `MountTable::idle`.
@@ -2000,15 +2005,20 @@ fn removed(table: spin::MutexGuard<'static, MountTable<Backend>>, removed: Mount
     let storage = removed.storage();
     let shown = table.iter().any(|entry| entry.storage() == storage);
     drop(table);
+    released(removed, shown);
+    !shown
+}
+
+/// `removed` is out of the table, which is not locked. Whether another mount is `shown` of what
+/// it showed.
+fn released(removed: MountPoint, shown: bool) {
     forget(&removed, shown);
     // inotify(7): its last mount went, and the watches in it with it.
     if !shown {
-        let user = matches!(removed.backend, Backend::User(_));
+        let (user, storage) = (matches!(removed.backend, Backend::User(_)), removed.storage());
         crate::fs::notify::unmounted((!user).then_some(storage), user.then_some(storage as u64));
     }
-    // The covered directory's custody goes outside the table lock.
-    drop(removed);
-    !shown
+    // The covered directory's custody goes here, outside the table lock.
 }
 
 /// The pathname cache has nothing of mount `removed`, or when no other is `shown` of its

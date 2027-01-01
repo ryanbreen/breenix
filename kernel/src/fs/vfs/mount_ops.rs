@@ -669,7 +669,7 @@ mod entry {
         let (cover, claim) = claim_cover(&point)?;
         drop(point.take_use());
         onto(cover.0, cred)?;
-        let parent = above(&point, cred)?.ok_or(EBUSY as u64)?;
+        let parent = above(cover)?;
         Ok((point, cover, parent, claim))
     }
 
@@ -680,12 +680,10 @@ mod entry {
         placed(point, cover, parent, Some(claim))
     }
 
-    /// The directory above the directory `point`, if it is the kernel's.
-    fn above(point: &namei::Resolved<Vec<u8>>, cred: &Credentials) -> Result<Option<InodeKey>, u64> {
-        match namei::resolve_from(b"..", true, Some(namei::working_dir(point)?), cred)?.target {
-            Target::Inode { mount, ino, .. } => Ok(Some((mount.0, ino))),
-            _ => Ok(None),
-        }
+    /// The directory above the directory `cover` in the same mount, where a walk to `..` can come
+    /// to another one that is on it.
+    fn above(cover: InodeKey) -> Result<InodeKey, u64> {
+        Ok((cover.0, registry::filesystem(cover.0)?.parent(cover.1)?))
     }
 
     /// Where to mount a directory, or with `file` a file. mount(2): ENOTDIR for one of them on
@@ -962,7 +960,7 @@ mod entry {
             ((mount.0, ino), (mount.0, ino), None)
         } else {
             let (cover, claim) = claim_cover(&old)?;
-            (cover, above(&old, cred)?.ok_or(EINVAL as u64)?, Some(claim))
+            (cover, above(cover)?, Some(claim))
         };
         let mut place = placed(old, cover, parent, claim)?;
         if cover == parent {
