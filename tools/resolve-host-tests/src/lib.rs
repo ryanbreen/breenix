@@ -23,6 +23,35 @@ pub mod netdb;
 #[path = "../../../userspace/programs/src/init_resolv.rs"]
 mod init_resolv;
 
+#[path = "../../../userspace/programs/src/init_machine_id.rs"]
+mod init_machine_id;
+
+/// An installation gets its number once, and only where it has none.
+#[test]
+fn a_machine_keeps_its_number() {
+    use std::fs::{read_to_string, write};
+    let dir = std::env::temp_dir().join(format!("init-machine-id-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, source) = (dir.join("machine-id"), dir.join("uuid"));
+    let mut keep = |says: &str| {
+        write(&source, says).unwrap();
+        init_machine_id::keep(&file, &source)
+    };
+    assert!(keep("no number\n").is_err());
+    assert!(keep("01234567-89ab-4def-8123-456789abcdef\n").unwrap());
+    let number = "0123456789ab4def8123456789abcdef\n";
+    assert_eq!(read_to_string(&file).unwrap(), number);
+    assert!(!keep("11111111-1111-4111-8111-111111111111\n").unwrap());
+    assert_eq!(read_to_string(&file).unwrap(), number);
+    for none in ["", "uninitialized\n"] {
+        std::fs::remove_file(&file).unwrap();
+        write(&file, none).unwrap();
+        assert!(keep("01234567-89ab-4def-8123-456789abcdef\n").unwrap());
+        assert_eq!(read_to_string(&file).unwrap(), number);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Init's file says what the network says. What somebody writes there stays until that changes.
 #[test]
 fn the_networks_file_is_written_when_its_answer_changes() {
