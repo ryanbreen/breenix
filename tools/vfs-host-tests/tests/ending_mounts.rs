@@ -642,7 +642,12 @@ fn a_shutdown_without_a_thread() {
         let early = early.clone();
         move |step| {
             if step == "shutdown" {
-                let beside = is_over(&asked);
+                let beside = asked.lock().unwrap().recv_timeout(LONG).is_ok();
+                // That one and `/` have all the time they need: only this one's is over.
+                let since = std::time::Instant::now();
+                while unmount::kernel::ENDED.load(SeqCst) < 2 && since.elapsed() < LONG {
+                    std::thread::yield_now();
+                }
                 early.store(!beside || std::thread::current().id() == coordinator, SeqCst);
                 unmount::kernel::CLOCK.fetch_add(60_000_000_000, SeqCst);
                 let _ = gate.lock().unwrap().recv_timeout(LONG);
@@ -652,7 +657,7 @@ fn a_shutdown_without_a_thread() {
     }));
     let (fs, disk) = unwritten(beside);
     on_name(&tree, b"b", beside, Told::new(fs, false, move |step| {
-        if step == "shutdown" { tell.send(unmount::kernel::ENDED.load(SeqCst)).unwrap() }
+        if step == "shutdown" { tell.send(()).unwrap() }
         Ok(())
     }));
     unmount::kernel::NO_THREADS.store(1, SeqCst);
