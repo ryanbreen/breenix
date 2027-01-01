@@ -1392,6 +1392,12 @@ mod request_tests {
     }
 
     #[test]
+    fn a_screen_map_names_a_place_of_the_font_or_a_latin_1_character() {
+        let places = [0xf041, 0x41, 0xff, 0xf0ff, 0x2500, 0xf100].map(|value| font_position(value, 0xf000));
+        assert_eq!(places, [0x41, 0x41, 0xff, 0xff, 0, 0]);
+    }
+
+    #[test]
     fn k57_a_negative_or_unchanged_field_keeps_its_setting() {
         const MS: u64 = 1_000_000;
         let default = (500 * MS, 33_333_333);

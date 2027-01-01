@@ -4219,6 +4219,37 @@ pub fn rows(v6: bool) -> Result<impl Iterator<Item = (Inet, Option<Weak<Socket>>
     Ok(listeners.into_iter().chain(connections).map(|(_, (row, owner, _))| (row, owner)))
 }
 
+/// What /proc/net/sockstat and sockstat6 say of TCP, by the rows of its tables.
+#[derive(Default)]
+pub struct Tallies {
+    /// Those of IPv4, and of IPv6, that listen or have a peer.
+    pub in_use: [usize; 2],
+    /// Connections whose socket is closed already, and those in TIME_WAIT.
+    pub orphans: usize,
+    pub waiting: usize,
+    /// Bytes that wait for the peer or for the reader.
+    pub queued: usize,
+}
+
+pub fn tallies() -> Result<Tallies, i32> {
+    const TIME_WAIT: u8 = 6;
+    let mut tallies = Tallies::default();
+    for v6 in [false, true] {
+        for (row, _) in rows(v6)? {
+            if row.state == TIME_WAIT {
+                tallies.waiting += 1;
+                continue;
+            }
+            tallies.in_use[usize::from(v6)] += 1;
+            tallies.orphans += usize::from(row.orphaned);
+            if row.state != LISTEN {
+                tallies.queued += row.tx + row.rx;
+            }
+        }
+    }
+    Ok(tallies)
+}
+
 /// A list of the sockets of a family that is made in parts, in the order of `rows`'s
 /// tables and each of them from its end. Of what does not change meanwhile nothing is
 /// missed, and one that moved can be there twice. Each part ends nearer to the last
@@ -4392,7 +4423,8 @@ impl TcpConnection {
         let row = row(&self.id, state, timer, deadline.unwrap_or(0).saturating_sub(now));
         let shut = u8::from(self.recv_shutdown || self.peer_fin) | u8::from(self.send_shutdown) << 1;
         let row = Inet {
-            tx: self.tx_buffer.len(), rx: self.rx_len(), retries: self.retries, probes: self.probes, shut, ..row
+            tx: self.tx_buffer.len(), rx: self.rx_len(), retries: self.retries, probes: self.probes, shut,
+            orphaned: self.orphaned, ..row
         };
         Some((self.incarnation, (row, self.owner.clone())))
     }

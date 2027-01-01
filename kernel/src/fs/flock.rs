@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Mutex;
 
-use super::flock_table::{Attempt, LockTable, Mode};
+use super::flock_table::{listing, Attempt, LockTable, Mode};
 use crate::ipc::fd::{FdKind, FileDescriptor, OpenFileDescription};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::syscall::{errno, SyscallResult};
@@ -129,18 +129,27 @@ impl FileLocks {
                         None,
                         || self.with_table(|table| table.should_wait(owner, mode)),
                     );
+                    let tid = crate::task::scheduler::current_thread_id();
                     match outcome {
                         PrepareOutcome::Mismatch => continue,
                         PrepareOutcome::PublishFailed => return Err(errno::EINTR),
                         PrepareOutcome::OutOfMemory => return Err(errno::ENOLCK),
                         PrepareOutcome::Queued => {}
                     }
+                    if let Some(tid) = tid {
+                        self.with_table(|table| table.sleeps(tid, pid, owner, mode));
+                    }
                     let mut signal = crate::syscall::check_signals_for_restartable_wait();
                     if signal.is_none() {
                         schedule_current_wait();
                         signal = crate::syscall::check_signals_for_restartable_wait();
                     }
+                    // Every sleep ends here, that of a killed thread too: it dies when it
+                    // leaves the system call (`KillCustody::enter_syscall_as`).
                     self.waiters.leave();
+                    if let Some(tid) = tid {
+                        self.with_table(|table| table.woke(tid));
+                    }
                     if let Some(error) = signal {
                         return Err(error);
                     }
@@ -194,9 +203,19 @@ impl Drop for FileLocks {
     }
 }
 
+/// A lock that is held, or with `waits` one that is waited for, which follows one in its
+/// way.
+pub(super) struct Row {
+    pub(super) dev: u64,
+    pub(super) ino: u64,
+    pub(super) exclusive: bool,
+    pub(super) pid: u64,
+    pub(super) waits: bool,
+}
+
 /// Snapshot weak references first. Dropping the last FileLocks Arc takes
 /// FILES, so neither upgrading nor formatting belongs under that lock.
-pub(super) fn snapshot() -> Result<Vec<(u64, u64, bool, u64)>, i32> {
+pub(super) fn snapshot() -> Result<Vec<Row>, i32> {
     let mut files = Vec::new();
     {
         let registry = FILES.lock();
@@ -214,19 +233,21 @@ pub(super) fn snapshot() -> Result<Vec<(u64, u64, bool, u64)>, i32> {
             files.push((dev, ino, locks.clone()));
         }
     }
-    let mut rows = Vec::new();
+    let mut all = Vec::new();
     for (dev, ino, weak) in files {
         if let Some(file) = weak.upgrade() {
-            file.with_table(|table| {
-                for (mode, pid) in table.holders() {
-                    rows.try_reserve(1).map_err(|_| errno::ENOMEM)?;
-                    rows.push((dev, ino, mode == Mode::Exclusive, pid));
-                }
-                Ok::<_, i32>(())
-            })?;
+            let (held, asleep) = listing(|part| file.with_table(|table| part(table)))?;
+            all.try_reserve(held.len() + asleep.len()).map_err(|_| errno::ENOMEM)?;
+            // A lock that is shared keeps only an exclusive one waiting, which the first
+            // holder is in the way of then, as is the one exclusive holder.
+            let held = || held.iter().map(|one| (one, false));
+            let asleep = asleep.iter().map(|one| (one, true));
+            all.extend(held().take(1).chain(asleep).chain(held().skip(1)).map(|(one, waits)| {
+                Row { dev, ino, exclusive: one.mode == Mode::Exclusive, pid: one.pid, waits }
+            }));
         }
     }
-    Ok(rows)
+    Ok(all)
 }
 
 /// Run wakes from close paths that cannot take scheduler locks.

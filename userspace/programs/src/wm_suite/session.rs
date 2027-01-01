@@ -898,7 +898,7 @@ impl FirstBoot {
 
 /// `first-boot`: a box account at uid 1000 whose password is the install lock `!` gets
 /// the first-boot form before anything else. A mismatch and a 7-character password are
-/// refused beside their fields; then the shadow line holds a 500,000-round SHA-512-crypt hash of the
+/// refused beside their fields; then the shadow line holds a yescrypt hash of the
 /// password typed, the authentication log records it, and the account's session starts.
 pub fn first_boot() -> CaseResult {
     let _accounts = AccountFiles::save();
@@ -929,9 +929,8 @@ pub fn first_boot() -> CaseResult {
     greeter.bdm.wait_line(&format!("[bdm] session {BOX} leader "), 8000)?;
     let field = shadow_field(BOX)?;
     let hash = String::from_utf8_lossy(&field).into_owned();
-    check(hash.starts_with("$6$rounds=500000$"), &format!("uf's new password field is {hash:?}"))?;
-    let setting = &hash[..hash.rfind('$').unwrap_or(0)];
-    check(bu_crypt::crypt(chosen.as_bytes(), setting).is_ok_and(|made| made == hash),
+    check(hash.starts_with("$y$"), &format!("uf's new password field is {hash:?}"))?;
+    check(bu_crypt::check(&field, chosen.as_bytes()).matches,
         "uf's new hash is not of the password typed")?;
     let log = fs::read_to_string(AUTH_LOG).map_err(|e| format!("{AUTH_LOG}: {e}"))?;
     check(log.lines().any(|l| l.contains("bdm[") && l.contains("user=uf") && l.contains("result=ok") && l.contains("cmd=first-boot-password")),
@@ -950,7 +949,7 @@ pub fn admin_lock_kept() -> CaseResult {
     set_password(BOX, "box account password")?;
     command(&[b"/usr/bin/passwd\0", b"passwd\0", b"-l\0", b"uf\0"], b"")?;
     let locked = shadow_field(BOX)?;
-    check(locked.starts_with(b"!$6$"), &format!("passwd -l left {:?}", String::from_utf8_lossy(&locked)))?;
+    check(locked.starts_with(b"!$y$"), &format!("passwd -l left {:?}", String::from_utf8_lossy(&locked)))?;
     let mut greeter = Greeter::start()?;
     let tree = greeter.wait("the login screen", 2000, |t| root(t)["screen"].is_string())?;
     check(root(&tree)["screen"] == "login", &format!("a locked box account brought {}", root(&tree)))?;

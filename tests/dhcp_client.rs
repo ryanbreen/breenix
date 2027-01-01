@@ -32,6 +32,29 @@ pub mod parts {
     pub fn take4(_: &crate::ipv4::Ipv4Packet) -> Option<(Vec<u8>, usize)> {
         None
     }
+    pub fn held(_: bool) -> (usize, usize) {
+        (0, 0)
+    }
+}
+/// What procfs counts of a processor's packets, which no test here asks for.
+pub mod tracing {
+    pub mod providers {
+        pub mod net_rx {
+            pub fn softnet(_: usize) -> [u64; 3] {
+                [0; 3]
+            }
+        }
+    }
+}
+pub mod task {
+    pub mod scheduler {
+        pub fn online_cpus() -> usize {
+            1
+        }
+    }
+}
+fn render(text: std::fmt::Arguments<'_>) -> Result<String, i32> {
+    Ok(text.to_string())
 }
 pub fn since_midnight() -> u32 {
     0
@@ -97,6 +120,17 @@ pub mod tcp {
     pub fn limit_mss(_: crate::interface::Link, mtu: u16) {
         LIMITS.lock().unwrap().push(mtu);
     }
+    /// Of no connection.
+    #[derive(Default)]
+    pub struct Tallies {
+        pub in_use: [usize; 2],
+        pub orphans: usize,
+        pub waiting: usize,
+        pub queued: usize,
+    }
+    pub fn tallies() -> Result<Tallies, i32> {
+        Ok(Tallies::default())
+    }
 }
 pub mod icmp {
     #[derive(Clone, Copy, Debug)]
@@ -132,6 +166,34 @@ pub mod icmp {
     pub fn send_port_unreachable(_: &crate::ipv4::Ipv4Packet, _: &[u8]) {}
 }
 pub mod socket {
+    /// No socket is open, for the counts in procfs.
+    pub mod object {
+        #[derive(Default)]
+        pub struct Live {
+            pub all: usize,
+            pub tcp: usize,
+            pub raw: usize,
+            pub raw6: usize,
+        }
+        pub fn live() -> Live {
+            Live::default()
+        }
+        pub struct Udp;
+        impl Udp {
+            pub fn endpoints(&self) -> Option<((), (), usize, usize)> {
+                None
+            }
+        }
+        #[allow(dead_code)] // The kernel's has others beside it.
+        pub enum SocketProto {
+            Udp(Udp),
+            Other,
+        }
+        pub struct Socket {
+            pub family: u16,
+            pub proto: SocketProto,
+        }
+    }
     /// No raw socket is open.
     pub mod icmp {
         pub struct Watchers;
@@ -157,6 +219,9 @@ pub mod socket {
             pub src: (Ip, u16),
             pub dst: (Ip, u16),
             pub payload: &'a [u8],
+        }
+        pub fn bound_sockets() -> Result<Vec<std::sync::Weak<super::object::Socket>>, i32> {
+            Ok(Vec::new())
         }
         pub fn deliver(_: &Arrival, _: u16, _: Ip, _: u16, _: &[u8]) -> Delivery {
             Delivery::NoReceiver
@@ -1091,7 +1156,7 @@ fn bounded_discovery_and_transmit_allocation_failure() {
 use net::ports;
 // Compile the actual procfs snapshot code, including its allocation failures.
 pub mod net {
-    pub use crate::{config, control, dhcp, inet6, interface, ipv6};
+    pub use crate::{config, control, dhcp, inet6, interface, ipv6, parts, tcp};
     pub mod ports {
         pub fn links() -> impl Iterator<Item = crate::interface::Link> {
             crate::config().ports().collect::<Vec<_>>().into_iter()
@@ -1164,7 +1229,10 @@ fn procfs_secondary_dns_and_enomem() {
     assert!(both.starts_with(&text));
     assert_eq!(
         proc_net::list_entries().unwrap(),
-        ["arp", "dev", "dev_mcast", "if_inet6", "igmp", "igmp6", "ipv6_route", "pnp", "route", "snmp", "snmp6", "tcp", "tcp6", "tcp_stats"]
+        [
+            "arp", "dev", "dev_mcast", "if_inet6", "igmp", "igmp6", "ipv6_route", "pnp", "route", "snmp", "snmp6",
+            "sockstat", "sockstat6", "softnet_stat", "tcp", "tcp6", "tcp_stats",
+        ]
     );
     FAIL_ALLOC.with(|f| f.set(true));
     let pnp = proc_net::generate_pnp();

@@ -47,6 +47,13 @@ pub fn get() -> Option<&'static CpuInfo> {
     CPU_INFO.get()
 }
 
+/// EAX, EBX, ECX, and EDX of a leaf. One that the processor does not have gives others' values or zeros.
+pub fn cpuid(leaf: u32, subleaf: u32) -> [u32; 4] {
+    // SAFETY: every x86-64 processor has the instruction, which changes nothing but its results.
+    let found = unsafe { core::arch::x86_64::__cpuid_count(leaf, subleaf) };
+    [found.eax, found.ebx, found.ecx, found.edx]
+}
+
 fn detect_cpu() -> CpuInfo {
     // Leaf 0: vendor ID and max standard leaf
     let leaf0 = unsafe { __cpuid(0) };

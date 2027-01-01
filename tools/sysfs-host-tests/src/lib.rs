@@ -12,10 +12,12 @@ mod text;
 #[path = "../../../kernel/src/fs/procfs/sysfs_layout.rs"]
 mod sysfs_layout;
 mod block;
+mod dmi;
 mod hid;
 mod net;
 mod usb;
 
+use sysfs_layout::topology::{Cache, Kind, Place, Shape};
 use sysfs_layout::{
     huge_page_refusal, lookup, meminfo_hugepages, BlockFile, Facts, Node, RtcFacts, WatchdogFacts, BLOCK_SIZE,
     HUGETLB_SHM_GROUP, ZONE_DMA32, ZONE_NORMAL,
@@ -31,6 +33,7 @@ struct Fixture {
     /// The clock's time, as Unix seconds and struct rtc_time.
     rtc_time: Result<(u64, [i32; 9]), i32>,
     rtc_wake: Result<Option<u64>, i32>,
+    dmi: Option<sysfs_layout::DmiTable>,
 }
 
 impl Facts for Fixture {
@@ -43,11 +46,23 @@ impl Facts for Fixture {
     fn rtc_wake(&self) -> Result<Option<u64>, i32> {
         self.rtc_wake
     }
+    fn dmi(&self) -> Option<&sysfs_layout::DmiTable> {
+        self.dmi.as_ref()
+    }
     fn watchdog(&self) -> WatchdogFacts {
         self.watchdog
     }
     fn cpu_online(&self, cpu: u32) -> bool {
         self.online.contains(&cpu)
+    }
+    /// Two packages of two processors, each a core.
+    fn place(&self, cpu: u32) -> Option<Place> {
+        self.online.contains(&cpu).then_some(Place { package: cpu / 2, core: cpu % 2, cluster: cpu & !1, hardware: cpu })
+    }
+    fn cache(&self, index: u8) -> Option<Cache> {
+        let shape = Shape { line: 64, partitions: 1, ways: 8, sets: 64 };
+        let data = Cache { level: 1, kind: Kind::Data, shared: Some(1), shape: Some(shape) };
+        [data, Cache { level: 2, kind: Kind::Unified, shared: None, shape: None }].get(usize::from(index)).copied()
     }
     fn cpus_reported(&self) -> u32 {
         self.reported
@@ -106,6 +121,7 @@ fn machine() -> Fixture {
         // 2026-03-02 04:05:06 UTC, a Monday, day 60.
         rtc_time: Ok((1_772_424_306, [6, 5, 4, 2, 2, 126, 1, 60, 0])),
         rtc_wake: Ok(None),
+        dmi: dmi::table(),
     }
 }
 
@@ -162,7 +178,7 @@ fn k62_rtc_class_without_a_time_an_alarm_or_a_clock() {
 fn k63_watchdog_class_files() {
     let mut facts = machine();
     assert_eq!(list("/sys", &facts), ["devices", "kernel", "class", "block", "dev", "bus"]);
-    assert_eq!(list("/sys/class", &facts), ["watchdog", "rtc", "block", "net", "hidraw"]);
+    assert_eq!(list("/sys/class", &facts), ["watchdog", "rtc", "block", "net", "hidraw", "dmi"]);
     assert_eq!(list("/sys/class/watchdog", &facts), ["watchdog0"]);
     let dir = "/sys/class/watchdog/watchdog0";
     assert_eq!(list(dir, &facts), ["identity", "state", "status", "bootstatus", "timeout", "timeleft"]);
@@ -299,6 +315,44 @@ fn the_one_node_has_every_processor_and_all_memory() {
     assert!(pool.writable());
 }
 
+/// Processors 0 and 1 are one package, 2 never came, and 3 is another. What a cache does not say of
+/// itself has no file.
+#[test]
+fn a_processor_tells_its_group_and_its_caches() {
+    let facts = machine();
+    let file = |name: &str| read(&format!("/sys/devices/system/cpu/{name}"), &facts);
+    for (name, text) in [
+        ("cpu1/topology/physical_package_id", "0\n"),
+        ("cpu3/topology/physical_package_id", "1\n"),
+        ("cpu3/topology/core_id", "1\n"),
+        ("cpu1/topology/cluster_id", "0\n"),
+        ("cpu1/topology/cluster_cpus_list", "0-1\n"),
+        ("cpu3/topology/cluster_id", "2\n"),
+        ("cpu1/topology/package_cpus", "3\n"),
+        ("cpu1/topology/core_siblings_list", "0-1\n"),
+        ("cpu3/topology/core_cpus", "8\n"),
+        ("cpu3/topology/thread_siblings_list", "3\n"),
+        ("cpu1/cache/index0/shared_cpu_list", "0-1\n"),
+        ("cpu3/cache/index0/shared_cpu_map", "8\n"),
+        ("cpu3/cache/index0/id", "1\n"),
+        ("cpu3/cache/index0/size", "32K\n"),
+        ("cpu3/cache/index0/type", "Data\n"),
+        ("cpu3/cache/index1/type", "Unified\n"),
+    ] {
+        assert_eq!(file(name), text, "{name}");
+    }
+    assert_eq!(list("/sys/devices/system/cpu/cpu0", &facts), ["topology", "cache"]);
+    assert_eq!(list("/sys/devices/system/cpu/cpu2", &facts), ["online"]);
+    assert_eq!(list("/sys/devices/system/cpu/cpu0/cache", &facts), ["index0", "index1"]);
+    assert_eq!(list("/sys/devices/system/cpu/cpu0/cache/index1", &facts), ["level", "type"]);
+    for missing in ["cpu2/topology", "cpu0/cache/index2", "cpu0/cache/index1/size", "cpu0/cache/index00"] {
+        assert_eq!(lookup(&format!("/sys/devices/system/cpu/{missing}"), &facts), None, "{missing}");
+    }
+    let mut many = machine();
+    (many.online, many.reported, many.max) = ((0..34).filter(|cpu| cpu / 2 != 3).collect(), 34, 64);
+    assert_eq!(read("/sys/devices/system/cpu/cpu33/topology/package_cpus", &many), "3,00000000\n");
+}
+
 /// A block whose RAM is in two zones gets the guide's value for a block
 /// managed by multiple zones.
 #[test]
@@ -375,12 +429,25 @@ fn k69_lookup_edges_and_inodes() {
     assert_eq!(Node::Cpu.read(&facts, &mut out), Err(-21));
     assert_eq!(lookup("/sys/devices/system/cpu/online", &facts).unwrap().list(&facts), Err(-20));
     let mut seen = std::collections::BTreeSet::new();
+    let mut private = std::collections::BTreeSet::new();
     let mut walk = vec![String::from("/sys")];
     while let Some(path) = walk.pop() {
         let node = lookup(&path, &facts).unwrap();
         assert!(seen.insert(node.inode()), "{path} repeats inode {}", node.inode());
+        if node.mode() & 0o444 != 0o444 {
+            assert_eq!(node.mode(), 0o100400, "{path}");
+            private.insert(path.trim_start_matches("/sys/devices/").to_string());
+        }
         if node.directory() {
             walk.extend(node.list(&facts).unwrap().into_iter().map(|name| format!("{path}/{name}")));
         }
     }
+    // Everybody reads all the others.
+    let root_alone = [
+        "block/disk0/serial",
+        "virtual/dmi/id/chassis_serial",
+        "virtual/dmi/id/product_serial",
+        "virtual/dmi/id/product_uuid",
+    ];
+    assert!(private.iter().eq(root_alone.iter()), "{private:?}");
 }

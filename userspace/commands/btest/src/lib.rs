@@ -730,7 +730,7 @@ const LACKING: &str = "lacking.tsv";
 
 /// What Breenix does not have on purpose, by the words that hosts.tsv uses. The section "What
 /// Breenix does not have" of docs/abi/kernel-user-abi.md names each of them. A fault has no word.
-const LACKS: [&str; 4] = ["deadline-scheduling", "ip-tunnels", "noatime-attribute", "sysctl-keys"];
+const LACKS: [&str; 3] = ["deadline-scheduling", "ip-tunnels", "sysctl-keys"];
 
 /// The word of a case that is not for Breenix, from its row `ID breenix-unsupported WORD`.
 fn lacks<'a>(hosts: &'a str, id: &str) -> Result<Option<&'a str>, String> {

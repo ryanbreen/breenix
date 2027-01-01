@@ -134,8 +134,9 @@ pub const fn numbered(number: u64) -> Answer {
 #[allow(dead_code)]
 pub const ONCE: &[u64] = &[
     // Files: attributes, space, locks, and what is on the disk. 436 is close_range,
-    // and 452 is fchmodat2.
+    // 451 is cachestat, and 452 is fchmodat2.
     436,
+    451,
     452,
     // The older calls of x86-64 (`older`): getdents, which asks for memory after the
     // directory's position has moved, and getpgrp, utime, ustat, sysfs, utimes, and

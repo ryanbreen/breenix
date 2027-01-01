@@ -11,6 +11,7 @@ static SERIAL_WAKER: AtomicWaker = AtomicWaker::new();
 ///
 /// Must not block or allocate.
 pub fn add_serial_byte(byte: u8) {
+    crate::serial_counts::CONSOLE.received(1);
     if let Ok(queue) = SERIAL_INPUT_QUEUE.try_get() {
         if let Err(_) = queue.push(byte) {
             diagnostics::capture_overflow(queue.len());

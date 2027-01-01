@@ -126,7 +126,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     files.put_inode(ino, inode)
                 });
                 let (_, prepared) = state.observed(prepared)?;
-                let grant = state.reserve_trim_batch(ino)?;
+                let grant = state.reserve_trim_batch(ino, first)?;
                 Ok(Some((first, last, removed, grant, prepared)))
             })?;
         let Some((first, last, removed, grant, prepared)) = plan else {

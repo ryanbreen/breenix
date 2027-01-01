@@ -5,8 +5,9 @@
 //! Sources (interface facts): the kernel's USB document (Documentation/driver-api/usb) and
 //! the ABI documents sysfs-bus-usb and sysfs-dev for the names; USB 2.0, 9.6, for the
 //! descriptors; and black-box reads of a Linux host's `/sys/bus/usb/devices/usb1` and
-//! `1-0:1.0` for how each value is written. Breenix has one bus, and no entry for the
-//! controller's own ports, which are no device.
+//! `1-0:1.0` for how each value is written. Breenix has one bus, and its controller's own ports are
+//! the hub `usb1`, as on Linux. That one is no device and has no node in `/dev`, and its number is 0,
+//! since 1 can be a device's.
 use super::{render, Facts, EISDIR, ENOENT, ENOMEM, ENOTDIR};
 use alloc::{string::String, vec::Vec};
 use core::fmt::{self, Write};
@@ -18,7 +19,7 @@ pub struct Device<'a> {
     pub address: u8,
     pub major: u32,
     pub minor: u32,
-    /// The ports on the way to it: `2.1`.
+    /// The ports on the way to it: `2.1`. Empty for the controller's own ports.
     pub path: &'a str,
     /// Bits a second.
     pub speed: u64,
@@ -34,8 +35,25 @@ pub struct Device<'a> {
     pub interfaces: &'a [([u8; 9], Option<&'static str>)],
 }
 
-/// The drivers there are. A name is a directory of `/sys/bus/usb/drivers`.
-pub const DRIVERS: [&str; 4] = ["hidraw", "hub", "keyboard", "pointer"];
+/// The drivers there are. A name is a directory of `/sys/bus/usb/drivers`. The last is the controller's.
+pub const DRIVERS: [&str; 5] = ["hidraw", "hub", "keyboard", "pointer", "xhci"];
+
+/// The controller's own ports, which hang on no port of anything.
+pub const ROOT: u8 = 0;
+
+/// The descriptors of the hub that they are, and its interface. USB 2.0, 9.6 and 11.23.1, and USB 3.2,
+/// 9.6 and 10.15.1, give the form and the class. The numbers of the vendor and the product are those
+/// by which programs know such a hub, as Linux reports it.
+pub const fn root_descriptors(fast: bool) -> [u8; 43] {
+    let (release, packet, product) = if fast { (3, 9, 3) } else { (2, 64, 2) };
+    let interval = 12;
+    [
+        18, 1, 0, release, 9, 0, release, packet, 0x6b, 0x1d, product, 0, 0, 0, 3, 2, 1, 1,
+        9, 2, 25, 0, 1, 1, 0, 0xe0, 0,
+        9, 4, 0, 0, 1, 9, 0, 0, 0,
+        7, 5, 0x81, 3, 4, 0, interval,
+    ]
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Usb {
@@ -49,8 +67,9 @@ pub enum Usb {
     Drivers,
     Driver(u8),
     DriverLink(u8, u8),
-    /// `/sys/devices/usb`
+    /// `/sys/devices/usb`, which stands for the controller, and the link to its driver
     Devices,
+    Controller,
     Device(u8),
     File(u8, File),
     Subsystem(u8),
@@ -163,7 +182,15 @@ type Own = ([u8; 9], Option<&'static str>);
 
 impl Device<'_> {
     fn name(&self) -> Result<String, i32> {
+        if self.path.is_empty() {
+            return render(format_args!("usb1"));
+        }
         render(format_args!("1-{}", self.path))
+    }
+
+    /// The ports on the way to it, where a name has a number in any case.
+    fn route(&self) -> &str {
+        if self.path.is_empty() { "0" } else { self.path }
     }
 
     fn interface(&self, number: u8) -> Option<&Own> {
@@ -171,7 +198,7 @@ impl Device<'_> {
     }
 
     fn interface_name(&self, number: u8) -> Result<String, i32> {
-        render(format_args!("1-{}:{}.{number}", self.path, self.configuration.get(5).unwrap_or(&0)))
+        render(format_args!("1-{}:{}.{number}", self.route(), self.configuration.get(5).unwrap_or(&0)))
     }
 
     fn word(&self, offset: usize) -> u16 {
@@ -188,6 +215,7 @@ impl Device<'_> {
             File::Maker => !self.strings[0].is_empty(),
             File::Name => !self.strings[1].is_empty(),
             File::Serial => !self.strings[2].is_empty(),
+            File::Numbers => !self.path.is_empty(),
             _ => true,
         }
     }
@@ -214,7 +242,7 @@ impl Device<'_> {
             File::Descriptors => Ok(()),
             File::Numbers => writeln!(out, "{}:{}", self.major, self.minor),
             File::Number => writeln!(out, "{}", self.address),
-            File::Path => writeln!(out, "{}", self.path),
+            File::Path => writeln!(out, "{}", self.route()),
             File::Product => writeln!(out, "{:04x}", self.word(10)),
             File::Vendor => writeln!(out, "{:04x}", self.word(8)),
             File::Maker => writeln!(out, "{}", self.strings[0]),
@@ -224,6 +252,11 @@ impl Device<'_> {
             File::Speed if self.speed == 1_500_000 => writeln!(out, "1.5"),
             File::Speed => writeln!(out, "{}", self.speed / 1_000_000),
             File::Event => {
+                if self.path.is_empty() {
+                    writeln!(out, "DEVTYPE=usb_device")?;
+                    self.write_product(out)?;
+                    return writeln!(out, "BUSNUM=001\nDEVNUM={:03}", self.address);
+                }
                 writeln!(out, "MAJOR={}\nMINOR={}\nDEVNAME=bus/usb/001/{:03}", self.major, self.minor, self.address)?;
                 writeln!(out, "DEVTYPE=usb_device")?;
                 self.write_product(out)?;
@@ -285,7 +318,8 @@ impl Usb {
     pub fn link(self) -> bool {
         matches!(
             self,
-            Self::Link(_)
+            Self::Controller
+                | Self::Link(_)
                 | Self::InterfaceLink(..)
                 | Self::DriverLink(..)
                 | Self::Subsystem(_)
@@ -305,6 +339,7 @@ impl Usb {
             Self::Index => 0x532,
             Self::Drivers => 0x533,
             Self::Devices => 0x534,
+            Self::Controller => 0x535,
             Self::Driver(number) => 0x538 + u64::from(number),
             Self::Device(address) => own(address, 0),
             Self::Link(address) => own(address, 1),
@@ -340,6 +375,7 @@ impl Usb {
             }
             Self::Drivers => DRIVERS.iter().position(|own| *own == name).map(|at| Self::Driver(at as u8)),
             Self::Driver(at) => interface(None, Some(DRIVERS[usize::from(at)])).map(|(a, n)| Self::DriverLink(a, n)),
+            Self::Devices if name == "driver" => at(facts, ROOT, |_| Ok(Self::Controller)).ok(),
             Self::Devices => device().map(Self::Device),
             Self::Device(address) if name == "subsystem" => Some(Self::Subsystem(address)),
             Self::Device(address) => {
@@ -372,6 +408,9 @@ impl Usb {
             Self::Drivers => DRIVERS.iter().try_for_each(|name| push(format_args!("{name}"))),
             Self::Index | Self::Devices | Self::Driver(_) => {
                 let mut result = Ok(());
+                if self == Self::Devices && at(facts, ROOT, |_| Ok(())).is_ok() {
+                    push(format_args!("driver"))?;
+                }
                 facts.usb_devices(&mut |device| {
                     let mut each = || {
                         if !matches!(self, Self::Driver(_)) {
@@ -433,6 +472,7 @@ impl Usb {
             Self::DriverLink(address, number) => {
                 at(facts, address, |d| render(format_args!("../{}", home(d, number)?)))
             }
+            Self::Controller => render(format_args!("../../bus/usb/drivers/xhci")),
             Self::Subsystem(_) => render(format_args!("../../../bus/usb")),
             Self::InterfaceSubsystem(..) => render(format_args!("../../../../bus/usb")),
             Self::InterfaceDriver(address, number) => at(facts, address, |d| {

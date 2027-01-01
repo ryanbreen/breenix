@@ -15,7 +15,7 @@ pub(super) const HEADER: usize = 32;
 const LONGEST: usize = 64 * 1024;
 
 pub(super) const DAMAGED: &str = "Corrupt extended attributes";
-const NO_MEMORY: &str = "No memory for extended attributes";
+pub(super) const NO_MEMORY: &str = "No memory for extended attributes";
 
 /// What the names of an index begin with, which for the access control lists
 /// is all of the name.

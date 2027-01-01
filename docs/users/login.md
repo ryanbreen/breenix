@@ -11,7 +11,7 @@ and su, sudo and passwd are the set-user-ID administration path, with each attem
 
 1. `validate`: a strict passwd entry (the accounts library's parser), a shadow line, no expired account
    (`expire` before today), and a login shell listed in `/etc/shells`. A password method also needs a
-   SHA-512-crypt hash that has not aged out; `!` locks only the password, `*` and an empty hash do not match.
+   hash that [the commands can check](layout.md) and that has not aged out; `!` locks only the password, `*` and an empty hash do not match.
 2. `grant_terminal`: the session's terminal becomes the account's, group tty (5), mode 0620. The system console
    (`/dev/console`) stays root's 0600.
 3. `take_identity`: supplementary groups, then setresgid, then setresuid, each read back. For a target other
@@ -30,9 +30,9 @@ shipped file says `ROOT_LOGIN no`, so root logs in on the console only. sshd goe
 fixed wait after each refused authentication, whatever the reason.
 
 `login` and `su` use the cost stored in the account's hash. When the account
-is missing or locked, they perform a decoy SHA-512-crypt calculation at the
-default cost of 500,000 rounds. An older hash with fewer rounds can take
-less time to check than the decoy. Renewing an expired password writes a
+is missing or locked, they perform a decoy calculation with yescrypt at its
+usual cost, which is that of a new password. An older SHA-512-crypt hash can
+take a different time to check than the decoy. Renewing an expired password writes a
 fresh salt and uses the current default. The shadow file stays root-owned
 at mode 0600.
 
@@ -278,7 +278,7 @@ repeat, each with its full name (the comment field before its first comma, or th
 password in one fixed buffer, wipes it with volatile writes once the frame is sent, and its UI tree reports a
 password field's length and not its text. It ignores a request to close its window.
 
-bdm checks a LOGIN as su does, as root: the account must be one it lists, with a usable SHA-512-crypt password,
+bdm checks a LOGIN as su does, as root: the account must be one it lists, with a password it can check,
 not expired, and a listed shell. bdm records a refusal in the authentication log, as a `bdm[pid] user=... tty=seat0` line, and
 in btmp, then waits out login.defs' `FAIL_DELAY` (2 seconds) before it answers; the login screen shows one message, "Incorrect
 password", whatever the reason. A password that aged out (`PasswordAge::ChangeRequired`) brings a new-password form; bdm keeps the old
@@ -292,8 +292,8 @@ empty or exactly `!`, the lock useradd and an install leave, and a login would a
 expired and its shell is listed), the login screen shows the first-boot form before anything else: a new password and its confirmation, at least 8 characters (Unicode scalar values; bytes that are
 not UTF-8 count one each), at most 1,024 bytes, and no NUL. The form states the length rule before any mistake and
 says under the second field, as it is typed, whether the two match; bgreet sends neither a mismatch nor a short password.
-bdm checks the length again and re-reads the shadow field for each SETUP. `bu_shadow::first_password` writes a
-500,000-round SHA-512-crypt hash and today's change day, and only over an empty field or `!`, under the account
+bdm checks the length again and re-reads the shadow field for each SETUP; yescrypt takes at most 511 bytes, so a longer password is refused there. `bu_shadow::first_password` writes a
+yescrypt hash and today's change day, and only over an empty field or `!`, under the account
 database's lock, so a SETUP that races an administrator's change is refused. bdm writes
 `cmd=first-boot-password` to the authentication log and starts the account's session. An account an administrator
 locked (`!` in front of a hash, from `passwd -l` or Preferences) is not offered the form: the login screen shows

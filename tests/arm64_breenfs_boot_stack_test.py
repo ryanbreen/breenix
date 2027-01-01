@@ -98,8 +98,9 @@ RECURSION = {
     "kernel::fs::breenfs::btree::visit_range_ordered::walk::": BTREE_MAX_HEIGHT,
     "kernel::fs::breenfs::btree::Edit$LT$S$GT$::descend::": BTREE_MAX_HEIGHT,
     "kernel::fs::breenfs::btree::earlier_nodes::walk::": BTREE_MAX_HEIGHT,
-    "kernel::fs::breenfs::btree::reservation_nodes::": BTREE_MAX_HEIGHT,
-    "kernel::fs::breenfs::btree::object_nodes::": BTREE_MAX_HEIGHT,
+    "kernel::fs::breenfs::btree::tree_nodes::": BTREE_MAX_HEIGHT,
+    "kernel::fs::breenfs::btree::read_range_nodes::": BTREE_MAX_HEIGHT,
+    "kernel::fs::breenfs::btree::range_nodes::": BTREE_MAX_HEIGHT,
     "kernel::fs::breenfs::scrub::Reader$LT$S$GT$::next::": BTREE_MAX_HEIGHT,
     "kernel::fs::breenfs::commit::fill_in::": 2 * BTREE_MAX_HEIGHT,
 }

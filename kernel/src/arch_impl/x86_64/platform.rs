@@ -64,6 +64,7 @@ impl core::fmt::Display for Gas {
 
 /// Print the table census and the FADT line, and record what later code reads.
 pub fn init(rsdp: Option<u64>, physical_memory_offset: u64) {
+    acpi::keep_root(rsdp);
     let mut line = Line::new();
     let _ = line.write_str("[acpi] tables:");
     let mut cut = false;

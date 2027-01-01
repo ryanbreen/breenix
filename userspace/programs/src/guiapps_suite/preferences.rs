@@ -144,7 +144,8 @@ fn database() -> Result<ac::Database, String> {
 }
 
 fn hash_of(login: &str) -> Result<String, String> {
-    let db = database()?;
+    // libbreenix's reader knows no yescrypt.
+    let db = bu_accounts::Database::read(Path::new("/"))?;
     let shadow = db.shadow(login).ok_or_else(|| format!("{login} has no shadow line"))?;
     String::from_utf8(shadow.fields[1].to_vec()).map_err(|e| e.to_string())
 }
@@ -330,8 +331,8 @@ pub fn change_password() -> CaseResult {
     t.finish()?;
     let after = hash_of(account.name)?;
     if after == before
-        || !libbreenix::crypto::sha512_crypt::verify(b"second-pass2", &after)
-        || libbreenix::crypto::sha512_crypt::verify(b"first-pass1", &after)
+        || !bu_crypt::check(after.as_bytes(), b"second-pass2").matches
+        || bu_crypt::check(after.as_bytes(), b"first-pass1").matches
     {
         return Err("the new password does not authenticate exclusively".into());
     }
@@ -357,7 +358,7 @@ pub fn add_admin_remove() -> CaseResult {
     }
     let home = database()?.account(added.name).ok_or("pfnew was not added")?.home;
     let shell = database()?.account(added.name).ok_or("pfnew was not added")?.shell;
-    if shell != "/bin/bsh" || !Path::new(&home).is_dir() || !libbreenix::crypto::sha512_crypt::verify(b"added-pass1", &hash_of(added.name)?) {
+    if shell != "/bin/bsh" || !Path::new(&home).is_dir() || !bu_crypt::check(hash_of(added.name)?.as_bytes(), b"added-pass1").matches {
         return Err("pfnew does not have the shell, home, and password asked for".into());
     }
 

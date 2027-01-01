@@ -22,10 +22,13 @@ const PARTITION_MAJOR: u32 = 259;
 /// The minor numbers of the loop devices' partitions follow those of the disks'.
 const LOOP_PARTITIONS: u32 = 1 << 16;
 
-/// The bytes the kernel reads ahead at most, on any disk
+/// The bytes that the files of `disk` (`Extent::disk`) are read ahead by at most
 /// (`memory::readahead`): BLKRAGET and `queue/read_ahead_kb`.
 #[cfg(not(test))]
-pub const READ_AHEAD: u64 = crate::memory::readahead::CAP_PAGES as u64 * 4096;
+pub fn read_ahead(disk: usize) -> u64 {
+    use crate::memory::readahead::{chosen, CAP_PAGES};
+    u64::from(chosen(disk).unwrap_or(CAP_PAGES)) * 4096
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Node {
@@ -142,8 +145,8 @@ pub(crate) fn part_with(extent: (u64, u64), disk: (u64, u64), table: impl Iterat
 // The numbers and names above are also compiled directly by the host check.
 #[cfg(not(test))]
 mod hardware {
-    use super::{part_with, Node, DISK_INODES, LOOP_INODES, LOOP_PARTITION_INODES, PARTITION_INODES};
-    use crate::block::topology::{Names, Topology};
+    use super::{part_with, read_ahead, Node, DISK_INODES, LOOP_INODES, LOOP_PARTITION_INODES, PARTITION_INODES};
+    use crate::block::topology::{About, Topology};
     use crate::block::{claims::{self, Claim, Extent, Refused}, loops, partition::Partition, read_only, stats, table, BlockDevice};
     use crate::fs::devfs::DeviceNode;
     use crate::sync::SpinLock;
@@ -345,8 +348,20 @@ mod hardware {
         pub stats: Option<&'static stats::Stats>,
         /// What its disk says of itself, and the most bytes of one request.
         pub topology: Topology,
-        pub names: Option<Names>,
+        pub about: Option<About>,
         pub most: usize,
+        pub sequence: u64,
+        pub read_ahead: u64,
+    }
+
+    /// The number of the disk that `node` is or is a part of, in the order in which they
+    /// came (BLKGETDISKSEQ, and `diskseq`). A loop device has that of its file, and 0
+    /// without one.
+    pub fn sequence(node: Node) -> u64 {
+        match node {
+            Node::Disk { disk, .. } => u64::from(disk) + 1,
+            Node::Loop(number) | Node::LoopPart { number, .. } => loops::listing(number).map_or(0, |listed| listed.4),
+        }
     }
 
     /// The disks and the loop devices that have a file, each followed by its
@@ -364,7 +379,7 @@ mod hardware {
             let block = disk.block_size() as u64;
             listed.try_reserve(1 + table.len()).map_err(|_| ENOMEM as u64)?;
             let protected = disk.is_read_only();
-            let (topology, names, most) = (disk.topology(), disk.names(), disk.max_single_write_bytes());
+            let (topology, about, most) = (disk.topology(), disk.about(), disk.max_single_write_bytes());
             let mut add = |part, first, sectors: u64| listed.push(Listed {
                 node: node(Node::Disk { disk: index as u8, part }),
                 first: if part == 0 { 0 } else { first },
@@ -373,8 +388,10 @@ mod hardware {
                 read_only: protected || set_read_only(Extent { disk: identity, first, sectors }),
                 stats: stats::of(identity, first),
                 topology,
-                names,
+                about,
                 most,
+                sequence: sequence(Node::Disk { disk: index as u8, part }),
+                read_ahead: read_ahead(identity),
             });
             add(0, first, disk.num_blocks());
             for entry in table.iter() {
@@ -385,7 +402,7 @@ mod hardware {
             // The table before the list, so a file that comes or goes between
             // the two has partitions that are not listed, not the reverse.
             let table = loop_partitions(number)?;
-            if let Some((bytes, sector, read_only, stats)) = loops::listing(number) {
+            if let Some((bytes, sector, read_only, stats, sequence)) = loops::listing(number) {
                 listed.try_reserve(1 + table.len()).map_err(|_| ENOMEM as u64)?;
                 let most = loops::view(number).max_single_write_bytes();
                 let device = |part, first, bytes, stats| Listed {
@@ -396,8 +413,10 @@ mod hardware {
                     read_only,
                     stats,
                     topology: Topology::plain(sector as u32),
-                    names: None,
+                    about: None,
                     most,
+                    sequence,
+                    read_ahead: read_ahead(loops::extent(number).disk),
                 };
                 listed.push(device(Node::Loop(number), 0, bytes, stats));
                 listed.extend(table.iter().map(|entry| {
@@ -501,5 +520,5 @@ mod hardware {
 #[cfg(not(test))]
 pub use hardware::{
     at_path, change_table, claimed, claimed_to_write, device, device_to_write, holding, holds_install, install, is_whole, list, lookup,
-    lookup_by_inode, mark_read_only, nodes, read_table_again, set_read_only, table_errno,
+    lookup_by_inode, mark_read_only, nodes, read_table_again, sequence, set_read_only, table_errno,
 };

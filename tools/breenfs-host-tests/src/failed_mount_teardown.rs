@@ -282,11 +282,16 @@ fn failed_mount(error: ops::Error) {
     fs.init_service().unwrap();
     let node = fs.open(2).unwrap();
     // Inject at the real multi-item edit completion boundary, before any
-    // shutdown: both errors latch failure and fail the commit receipts.
-    assert_eq!(
-        fs.inner.state.lock().edited::<()>(&[], Err(error)),
-        Err(errno(error))
-    );
+    // shutdown: damage, and no space after the edit's first item, latch
+    // failure and fail the commit receipts. No space before it is an error
+    // of that call (docs/fs/breenfs-read-only.md).
+    if error == ops::Error::ENOSPC {
+        let mut state = fs.inner.state.lock();
+        assert_eq!(state.edited::<()>(&[], Err(error)), Err(errno(error)));
+        assert_eq!(state.writable(), Ok(()));
+        state.files.files.end_midway();
+    }
+    assert_eq!(fs.inner.state.lock().edited::<()>(&[], Err(error)), Err(Errno(EIO)));
     assert_eq!(fs.fsync(&node, false), Err(Errno(EIO)));
     assert_eq!(fs.read_only(), Ok(true));
     let name = alloc::format!("m1-{error:?}");

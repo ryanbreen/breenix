@@ -78,6 +78,22 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         }
         // proc_sys_fs(5), socket(7), tcp(7), listen(2).
         Sys::NrOpen => line!(crate::ipc::fd::MAX_FDS),
+        // proc_sys_fs(5): the open files, those allocated and free, and the most there
+        // can be. The system has no limit of its own beside each process's: the number
+        // is the largest that file-max takes.
+        Sys::FileNr => render(format_args!("{}\t0\t{}\n", crate::ipc::fd::open_files(), i64::MAX)),
+        // The inodes in memory, and those of them that nobody has open.
+        Sys::InodeNr => {
+            let (all, free) = (crate::fs::vfs::inodes_held(), crate::fs::vfs::path_cache::closed_files());
+            render(format_args!("{}\t{free}\n", all.max(free)))
+        }
+        // The names in memory, those of them that can go, 0 seconds before they can, 0
+        // pages that memory asks for, and 0 names of files that are not there: none of
+        // those are kept.
+        Sys::DentryState => {
+            let (all, held) = crate::fs::vfs::path_cache::names();
+            render(format_args!("{all}\t{}\t0\t0\t0\t0\n", all - held))
+        }
         // pipe(7): the F_SETPIPE_SZ ceiling for an unprivileged caller.
         Sys::PipeMaxSize => line!(crate::ipc::pipe::PIPE_MAX_SIZE),
         Sys::PipeUserPagesSoft => line!(crate::ipc::pipe::USER_PAGES_SOFT.load(Ordering::Relaxed)),

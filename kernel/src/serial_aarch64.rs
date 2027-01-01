@@ -337,7 +337,7 @@ pub fn get_received_byte() -> Option<u8> {
 static HOST_LINES: spin::Mutex<crate::input::host::SerialLines> = spin::Mutex::new(crate::input::host::SerialLines::new());
 
 fn raw_received_byte() -> Option<u8> {
-    if is_16550() {
+    let byte = if is_16550() {
         if read_reg8(reg16550::LSR) & reg16550::LSR_DR == 0 {
             None
         } else {
@@ -349,7 +349,23 @@ fn raw_received_byte() -> Option<u8> {
         } else {
             Some((read_reg(reg::DR) & 0xFF) as u8)
         }
+    };
+    if byte.is_some() {
+        crate::serial_counts::CONSOLE.received(1);
     }
+    byte
+}
+
+/// The machine's serial line, for /proc/tty/driver/serial.
+pub fn lines(use_them: impl FnOnce(&[crate::serial_counts::Line]) -> fmt::Result) -> fmt::Result {
+    use crate::serial_counts::{Line, Registers, CONSOLE};
+    use_them(&[Line {
+        number: 0,
+        chip: if is_16550() { "16550A" } else { "PL011" },
+        registers: Registers::Memory(crate::platform_config::uart_base_phys()),
+        irq: crate::arch_impl::aarch64::exception::UART0_IRQ,
+        counts: &CONSOLE,
+    }])
 }
 
 struct KernelLogger;
@@ -531,6 +547,7 @@ fn write_uart_byte(c: u8) {
             core::ptr::write_volatile(addr as *mut u32, c as u32);
         }
     }
+    crate::serial_counts::CONSOLE.sent(1);
 }
 
 #[macro_export]

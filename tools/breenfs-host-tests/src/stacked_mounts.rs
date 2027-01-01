@@ -261,31 +261,82 @@ fn a_file_in_the_overlay_that_backs_a_device_is_refused_too() {
     assert_eq!(written.map(|written| written.bytes), Some(100), "the file was not in the overlay");
 }
 
-/// A stop waits a limited time, and the file's filesystem can be frozen for
-/// longer. On a disk of its own a mount gives its changes up then. On a loop
-/// device it keeps them and stays, so the next stop finds them.
+/// A stop waits a limited time, and a disk can be slow, or the filesystem of a
+/// loop device's file frozen, for longer. The mount keeps its changes and
+/// stays, so the next stop finds them (docs/fs/breenfs-read-only.md).
 #[test]
-fn a_loop_mount_outlives_a_stop_that_ran_out_of_time() {
-    let (_, _, plain) = mounted(0xaa, 3_640_010, false);
-    let node = create(&plain);
-    write(&plain, &node, 0, &[4; 100]);
-    drop(node);
-    assert!(plain.shutdown("plain", 0).is_err() && plain.failure().is_some());
+fn a_mount_outlives_a_stop_that_ran_out_of_time() {
+    for (tag, id, stacked, late) in [(0xaa, 3_640_010, false, ETIMEDOUT), (0xab, 3_641_100, true, EBUSY)] {
+        let (device, cache, fs) = mounted(tag, id, stacked);
+        let node = create(&fs);
+        write(&fs, &node, 0, &[4; 100]);
+        assert_eq!(fs.shutdown("late", 0), Err(Errno(late)));
+        assert_eq!(fs.failure(), None);
+        write(&fs, &node, 100, &[5; 100]);
+        drop(node);
+        fs.shutdown("in time", u64::MAX).unwrap();
+        drop(fs);
+        let fs = BreenFs::mount_writable(device, cache, id + 1, 1).unwrap();
+        let node = fs.open(fs.lookup(ROOT_DIR, b"f").unwrap()).unwrap();
+        let mut read = [0; 200];
+        assert_eq!(fs.read_atime(&node, 0, &mut read, false), Ok(200));
+        assert_eq!(read[..], [[4; 100], [5; 100]].concat());
+    }
+}
 
-    let (device, cache, fs) = mounted(0xab, 3_640_011, true);
-    let node = create(&fs);
-    write(&fs, &node, 0, &[4; 100]);
-    assert_eq!(fs.shutdown("stacked", 0), Err(Errno(EBUSY)));
-    assert_eq!(fs.failure(), None);
-    write(&fs, &node, 100, &[5; 100]);
-    drop(node);
-    fs.shutdown("stacked", u64::MAX).unwrap();
-    drop(fs);
-    let fs = BreenFs::mount_writable(device, cache, 3_640_012, 1).unwrap();
-    let node = fs.open(fs.lookup(ROOT_DIR, b"f").unwrap()).unwrap();
-    let mut read = [0; 200];
-    assert_eq!(fs.read_atime(&node, 0, &mut read, false), Ok(200));
-    assert_eq!(read[..], [[4; 100], [5; 100]].concat());
+/// A stop can run out of time after it closed the mount to changes: a scrub
+/// is in a read, or the worker in its last pass. The mount goes on whole then
+/// too, with what programs store through their mappings.
+#[test]
+fn a_stop_that_a_scrub_or_the_worker_outlasts_leaves_the_mount_open() {
+    for (step, scrub) in [(0, true), (1, false)] {
+        for (tag, id, stacked, late) in [(0xb8, 3_641_200, false, ETIMEDOUT), (0xba, 3_641_300, true, EBUSY)] {
+            let (device, cache, fs) = mounted(tag + step, id + usize::from(step) * 10, stacked);
+            let node = create(&fs);
+            write(&fs, &node, 0, &[4; 4096]);
+            fs.init_service().unwrap();
+            fs.sync().unwrap();
+            let signal = &fs.inner.scrub_signal;
+            let refused = if scrub {
+                fs.start_scrub().unwrap();
+                // Its thread has not ended yet.
+                fs.inner.state.lock().scrub_state = SCRUB_DONE;
+                fs.shutdown("late", 0)
+            } else {
+                // A frozen mount has nothing to commit, so only the worker is left.
+                FileSystem::freeze(fs.as_ref()).unwrap();
+                measurement::keep_worker_busy(true);
+                // A loop mount's worker gets ten seconds more, and the host's
+                // clock stands: its wait ends in another way.
+                if stacked { super::super::commit_signal::interrupt_waits(1); }
+                let refused = fs.shutdown("late", 0);
+                measurement::keep_worker_busy(false);
+                FileSystem::thaw(fs.as_ref()).unwrap();
+                refused
+            };
+            assert_eq!(refused, Err(Errno(if stacked && !scrub { EINTR } else { late })));
+            {
+                let state = fs.inner.state.lock();
+                assert!(!state.closed && !state.reap_shutdown && !state.failed, "the refused stop left the mount closed");
+            }
+            assert!(!fs.inner.signal.stop.load(Ordering::Acquire) && fs.inner.signal.started.load(Ordering::Acquire));
+            assert!(!fs.inner.signal.worker_ends(), "the worker would still end");
+            write(&fs, &node, 4096, &[5; 100]);
+            // The stores' cache holds no other page.
+            fs.sync().unwrap();
+            node.map.shared_stores(&[6; 4096], false);
+            fs.sync().unwrap();
+            node.map.shared_stores(&[7; 4096], false);
+            signal.started.store(false, Ordering::Release);
+            fs.shutdown("in time", u64::MAX).unwrap();
+            drop((node, fs));
+            let fs = BreenFs::mount_writable(device, cache, id + usize::from(step) * 10 + 1, 1).unwrap();
+            let node = fs.open(fs.lookup(ROOT_DIR, b"f").unwrap()).unwrap();
+            let mut read = [0; 4196];
+            assert_eq!(fs.read_atime(&node, 0, &mut read, false), Ok(4196));
+            assert!(read[..4096] == [7; 4096] && read[4096..] == [5; 100], "stores were lost");
+        }
+    }
 }
 
 /// The commit worker's pass over the mappings can meet the closed admission of

@@ -1,13 +1,20 @@
-//! Network receive counters shared by the trace aggregate and its wheel-readable leaf.
+//! Network receive counters shared by the trace aggregate and its wheel-readable leaf, and
+//! who may read the files of counters that are not everybody's.
 use crate::fs::attrs::InodeAttrs;
 use alloc::string::String;
 use core::fmt::Write;
 
 pub(super) const RECEIVE_COUNTERS_PATH: &str = "/proc/trace/rx_counters";
+pub(super) const TTY_SERIAL_PATH: &str = "/proc/tty/driver/serial";
 
 pub fn receive_counters_attrs(path: &str) -> Option<InodeAttrs> {
     const WHEEL_GID: u32 = 10;
-    (path == RECEIVE_COUNTERS_PATH).then_some(InodeAttrs::new(0o100440, 0, WHEEL_GID))
+    match path {
+        RECEIVE_COUNTERS_PATH => Some(InodeAttrs::new(0o100440, 0, WHEEL_GID)),
+        // What a line sends and receives tells when somebody types there.
+        TTY_SERIAL_PATH => Some(InodeAttrs::new(0o100400, 0, 0)),
+        _ => None,
+    }
 }
 
 pub(super) fn generate_receive_counters() -> Result<String, i32> {

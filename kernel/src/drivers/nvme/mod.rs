@@ -32,7 +32,7 @@
 //! clock, which `kernel_main` calibrates before drivers are initialized.
 
 use super::block_wait::AdmissionWait;
-use crate::block::topology::{Names, Topology};
+use crate::block::topology::{About, Bus, Topology};
 use crate::drivers::pci::{self, Device as PciDevice};
 use crate::task::completion::Completion;
 use alloc::sync::Arc;
@@ -336,9 +336,9 @@ pub struct NvmeController {
     nsid: u32,
     /// Size and address unit of the active namespace.
     namespace: identify::Namespace,
-    /// The model number, bytes 24 to 63 of Identify Controller (Figure 275 of
-    /// NVMe Base 2.0c).
-    names: Names,
+    /// The serial and the model number, bytes 4 to 23 and 24 to 63 of Identify
+    /// Controller (Figure 275 of NVMe Base 2.0c).
+    about: About,
     /// Whether the controller has a volatile write cache to flush.
     volatile_write_cache: bool,
 
@@ -396,8 +396,8 @@ impl NvmeController {
         Topology { least: block.saturating_mul(least), best: block.saturating_mul(best), ..Topology::plain(block) }
     }
 
-    pub fn names(&self) -> Names {
-        self.names
+    pub fn about(&self) -> About {
+        self.about
     }
 
     /// This path accepts CAP.MPSMIN=0 and uses one 4 KiB data page per command.
@@ -447,7 +447,7 @@ impl NvmeController {
             irq_driven,
             nsid: 0,
             namespace: identify::Namespace { sectors: 0, logical_bytes: 512, writes: None },
-            names: Names::new(b"", b""),
+            about: About::new(Bus::Nvme, None, b"", b"", b""),
             volatile_write_cache: false,
             request_gate: RequestGate::new(),
             completion: Completion::new(),
@@ -531,7 +531,8 @@ impl NvmeController {
         )?;
         ctrl.volatile_write_cache = identify.read_u8(525) & 0x1 != 0;
         let model: [u8; 40] = core::array::from_fn(|at| identify.read_u8(24 + at));
-        ctrl.names = Names::new(b"", &model);
+        let serial: [u8; 20] = core::array::from_fn(|at| identify.read_u8(4 + at));
+        ctrl.about = About::new(Bus::Nvme, Some(false), b"", &model, &serial);
 
         // The first active namespace becomes the block device.
         ctrl.admin_command(

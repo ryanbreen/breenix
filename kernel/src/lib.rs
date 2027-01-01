@@ -11,6 +11,7 @@ extern crate alloc;
 
 pub mod panic_serial;
 
+pub mod serial_counts;
 #[cfg(target_arch = "x86_64")]
 pub mod serial;
 #[cfg(target_arch = "x86_64")]

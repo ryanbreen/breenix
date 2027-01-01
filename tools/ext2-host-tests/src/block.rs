@@ -22,7 +22,7 @@ pub trait BlockDevice: Send + Sync {
     fn stacked(&self) -> bool { false }
     fn hardware_disk(&self) -> Option<HardwareDisk> { None }
     fn topology(&self) -> topology::Topology { topology::Topology::plain(self.block_size() as u32) }
-    fn names(&self) -> Option<topology::Names> { None }
+    fn about(&self) -> Option<topology::About> { None }
 
     /// Stable allocation-quarantine identity, retained by operation-local wrappers.
     fn identity(&self) -> usize { self as *const Self as *const () as usize }

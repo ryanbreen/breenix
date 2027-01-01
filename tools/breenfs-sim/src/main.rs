@@ -200,6 +200,8 @@ pub mod test_image;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../kernel/src/sync/line.rs"]
 pub mod line;
+#[path = "../../../kernel/src/sync/tally.rs"]
+pub mod tally;
 #[path = "../../../kernel/src/sync/lock_core.rs"]
 pub mod lock_core;
 #[allow(dead_code, unused_imports)]
@@ -210,6 +212,7 @@ pub mod validator;
 pub mod sleep_lock;
 pub mod sync {
     pub use crate::line;
+    pub use crate::tally;
     pub use crate::sleep_lock::{Progress, SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
     pub type SpinLock<T> = spin::Mutex<T>;
     pub type SpinLockGuard<'a, T> = spin::MutexGuard<'a, T>;
