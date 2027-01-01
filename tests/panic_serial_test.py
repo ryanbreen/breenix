@@ -39,6 +39,13 @@ mod kernel {
         pub fn flush_log() { crate::drain_com1(&mut crate::QUEUE.lock().unwrap()); }
     }
 }
+// What /proc/tty/driver/serial counts is not asked for here.
+mod serial_counts {
+    pub struct Counts;
+    impl Counts { pub fn sent(&self, _: usize) {} }
+    pub static CONSOLE: Counts = Counts;
+    pub static LOG: Counts = Counts;
+}
 static WIRE: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 const COM1_PORT: u16 = 1;
 fn log_port() -> u16 { COM1_PORT }

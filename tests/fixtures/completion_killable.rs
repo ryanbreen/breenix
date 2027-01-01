@@ -185,6 +185,12 @@ mod task {
         }
     }
     pub mod scheduler {
+        /// What /proc/pressure counts has no part in these checks.
+        pub mod pressure {
+            pub enum Delay { Disk }
+            pub struct Stall;
+            impl Stall { pub fn new(_:Delay)->Self { Self } }
+        }
         pub struct Scheduler { pub thread:super::thread::Thread }
         impl Scheduler {
             pub fn new()->Self { Self { thread:super::thread::Thread::new() } }

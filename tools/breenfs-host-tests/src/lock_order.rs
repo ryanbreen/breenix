@@ -829,7 +829,7 @@ fn worker_at_the_full_budget(other_publisher: bool) {
     let before = fs.inner.state.lock().durable.generation;
     let pass = {
         let fs = fs.clone();
-        bounded("commit-worker", move || measurement::as_worker(&fs, || {
+        bounded("commit-worker", move || measurement::as_second_worker(&fs, || {
             let parked = Arc::new(AtomicBool::new(false));
             let seen = parked.clone();
             super::super::preempt::context::observer(Some(alloc::boxed::Box::new(move |event| {

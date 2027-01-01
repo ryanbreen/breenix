@@ -572,6 +572,15 @@ pub mod measurement {
             std::thread::yield_now();
         }
     }
+    /// `as_worker` while another thread is the worker, which the check holds at
+    /// one place meanwhile. For what a pass does that finds a generation
+    /// another publisher has.
+    pub fn as_second_worker<W: crate::block::cache::Wait + 'static, T>(
+        fs: &super::BreenFs<W>, run: impl FnOnce() -> T,
+    ) -> T {
+        let first = fs.inner.worker.swap(super::thread_token(), core::sync::atomic::Ordering::AcqRel);
+        Turn(&fs.inner.worker, first).run(run)
+    }
     /// A pass of the worker on the thread that waits for it, or Ok(false) while
     /// another thread is the worker.
     pub(super) fn stand_in<W: crate::block::cache::Wait + 'static>(

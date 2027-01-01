@@ -88,7 +88,7 @@ __CPUINFO__
 #[test]
 fn sve_is_not_offered() {
     // ID_AA64PFR0_EL1: SVE, floating point, and Advanced SIMD with half precision.
-    let cpu = CpuInfo { midr: 0, mpidr: 0, isar0: 0, isar1: 0, pfr0: 1 << 32 | 1 << 20 | 1 << 16, mmfr0: 0 };
+    let cpu = CpuInfo { midr: 0, mpidr: 0, isar0: 0, isar1: 0, pfr0: 1 << 32 | 1 << 20 | 1 << 16, mmfr0: 0, clidr: 0 };
     assert_eq!(cpu.features().to_string(), "fp asimd");
 }
 """

@@ -701,7 +701,7 @@ fn mapped_writeback_waits_for_install_without_self_waking() {
     node.map.request_writeback();
 
     let (passes, pending, requested) = interleave_pressure(&fs, FreezeCut::AfterStaging, || {
-        let passes = [(); 3].map(|()| measurement::service_at(&fs, 0).unwrap());
+        let passes = measurement::as_second_worker(&fs, || [(); 3].map(|()| measurement::service_at(&fs, 0).unwrap()));
         (passes, node.map.writeback_pending(), fs.inner.signal.requested.load(Ordering::Acquire))
     });
     assert!(pending, "install still owes completion for the frozen snapshots");
