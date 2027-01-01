@@ -9820,6 +9820,7 @@ impl ExecSchedCommit {
         let timers = core::mem::replace(&mut t.signal_timers, self.signal_timers.clone());
         let space = core::mem::replace(&mut t.address_space, self.address_space.clone());
         t.state = crate::task::thread::ThreadState::Ready;
+        t.await_processor();
         rq::publish_group(t);
         drop(local);
         if let (Some(timers), Some(cpu)) = (&self.signal_timers, &self.cpu_account) {
@@ -9897,6 +9898,7 @@ impl ExecSchedCommit {
                         #[cfg(target_arch = "aarch64")]
                         t.wait_site.clear();
                         t.state = crate::task::thread::ThreadState::Ready;
+                        t.await_processor();
                         #[cfg(all(target_arch = "aarch64", feature = "ret_zero_pc_oracle_exec"))]
                         crate::task::ret_zero_pc_oracle::record_exec_commit_inline_state(t);
                         applied = true;

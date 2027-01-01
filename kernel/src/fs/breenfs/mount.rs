@@ -13,7 +13,7 @@ use crate::block::cache_kernel::HostWait as SystemWait;
 #[cfg(not(test))]
 use crate::fs::{
     permissions::Credentials,
-    vfs::{mount as registry, mount_ops::cover, mount_table::copy_bytes, MountFlags},
+    vfs::{mount as registry, mount_ops::cover, MountFlags},
 };
 #[cfg(test)]
 use crate::statfs_support::mount as registry;
@@ -44,7 +44,7 @@ pub fn mount(
             return Err(EINVAL as u64);
         }
         let (point, cover, parent, _covering) = cover(raw, cred)?;
-        let path = point.path.clone();
+        let path = point.mount_path()?;
         let custody: Arc<dyn Send + Sync> = Arc::try_new(point).map_err(|_| ENOMEM as u64)?;
         return mount_root_volume(name, flags, path, cover, parent, custody);
     }
@@ -81,7 +81,7 @@ pub fn mount(
     let root = fs.root().map_err(|e| e.0 as u64)?;
     let mut entry = registry::MountPoint::new(
         id,
-        copy_bytes(&point.path).map_err(|e| e.0 as u64)?,
+        point.mount_path()?,
         "breenfs",
         MountFlags {
             read_only: fs.read_only().map_err(|e| e.0 as u64)?,
