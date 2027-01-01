@@ -41,9 +41,15 @@ struct Reader {
 pub type Reply = (Vec<Vec<u8>>, Option<Dump>);
 
 /// Answer the requests in `data` for the socket with `port`, as
-/// `rtnetlink::answer` does its own. With `busy`, a list that it asked for before is not
-/// over.
-pub fn answer(data: &[u8], port: u32, options: Options, limit: usize, busy: bool) -> Result<Reply, i32> {
+/// `rtnetlink::answer` does its own. `claim` says whether the socket's one list may be this
+/// datagram's, which it is from then on.
+pub fn answer(
+    data: &[u8],
+    port: u32,
+    options: Options,
+    limit: usize,
+    mut claim: impl FnMut() -> bool,
+) -> Result<Reply, i32> {
     let mut answer = Answer::new(port, limit);
     let reader = Reader {
         namespace: crate::process::namespaces::user_ns(),
@@ -53,7 +59,7 @@ pub fn answer(data: &[u8], port: u32, options: Options, limit: usize, busy: bool
     for request in requests_by(data, |request| request.kind != DESTROY) {
         let result = if request.dumps() {
             // As with the firewall's, a socket has one list at a time.
-            let begun = if busy || dump.is_some() { Err(EBUSY.into()) } else { begin(&request, &reader, &mut walks, port) };
+            let begun = if dump.is_some() || !claim() { Err(EBUSY.into()) } else { begin(&request, &reader, &mut walks, port) };
             match begun {
                 Ok(mut list) => {
                     // A short one is over at once, and another can follow it.

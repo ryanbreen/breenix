@@ -254,24 +254,25 @@ impl UdpSock {
     }
     /// Forget the peer, and a port that came with it.
     fn disconnect(&self) {
-        self.forget_peer(with_locked_masked(self, |s| s.autobound));
+        self.forget_peer(|s| s.autobound);
     }
-    /// Forget the peer, and with `port` the port.
-    fn forget_peer(&self, port: bool) {
-        if port {
-            with_registry(|registry| {
-                with_locked_masked(self, |s| {
-                    if let Some((_, port)) = s.local.take() {
-                        registry.remove(port, s.number);
-                    }
-                    s.autobound = false;
-                    s.cork = None;
-                });
+    /// Forget the peer, and the port if it `leaves`. The address that it was bound to is
+    /// then what the next port is bound with. One hold for all of it: another thread
+    /// can bind the socket right after.
+    fn forget_peer(&self, leaves: impl FnOnce(&UdpState) -> bool) {
+        with_registry(|registry| {
+            with_locked_masked(self, |s| {
+                (s.peer, s.source) = (None, None);
+                if !leaves(s) {
+                    return;
+                }
+                if let Some((bound, port)) = s.local.take() {
+                    registry.remove(port, s.number);
+                    s.source = Some(bound.addr).filter(|addr| !addr.is_any());
+                }
+                s.autobound = false;
+                s.cork = None;
             });
-        }
-        with_locked_masked(self, |s| {
-            s.peer = None;
-            s.source = None;
         });
     }
     /// Close the socket for its program, which still has it (SOCK_DESTROY of
@@ -279,12 +280,7 @@ impl UdpSock {
     /// the kernel chose is gone, but not the address. One that its program named stays,
     /// and datagrams still come to it.
     pub(crate) fn abort(&self, sk: &Socket) {
-        let (chosen, local) = with_locked_masked(self, |s| (s.chosen, s.local));
-        self.forget_peer(chosen);
-        if let Some((bound, _)) = local.filter(|(bound, _)| chosen && !bound.addr.is_any()) {
-            // What the next port is bound with.
-            with_locked_masked(self, |s| s.source = Some(bound.addr));
-        }
+        self.forget_peer(|s| s.chosen);
         sk.common.set_error(ECONNABORTED);
         sk.common.notify();
     }

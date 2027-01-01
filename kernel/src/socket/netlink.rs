@@ -288,6 +288,29 @@ impl NetlinkSock {
         self.reply(sk, reply.answers, reply.dump.map(Dump::Firewall))
     }
 
+    /// Carry out what a program asks about sockets. The first part of a list is made and
+    /// queued here, so the list is this thread's before that, and another's is refused.
+    fn ask_sockets(&self, sk: &Socket, data: &[u8], port: u32, options: Options) -> Result<(), i32> {
+        let (room, mut ours) = (sk.common.rcvbuf(), false);
+        let asked = sock_diag::answer(data, port, options, room, || {
+            ours = ours || self.with_state(|s| !core::mem::replace(&mut s.is_listing, true));
+            ours
+        });
+        let goes_on = matches!(asked, Ok((_, Some(_))));
+        if ours && !goes_on {
+            self.with_state(|s| s.is_listing = false);
+        }
+        let (answers, dump) = asked?;
+        let bytes = answers.iter().map(Vec::len).sum();
+        let queued = self.queue(answers.into_iter(), bytes, 0, room);
+        if goes_on {
+            // Without its first part there is no rest.
+            let rest = dump.filter(|_| queued.is_ok()).map(Dump::Sockets);
+            self.with_state(|s| (s.is_listing, s.dump) = (rest.is_some(), rest));
+        }
+        queued
+    }
+
     /// Queue the answers to a program, and have a list follow them.
     fn reply(&self, sk: &Socket, answers: Vec<Vec<u8>>, dump: Option<Dump>) -> Result<(), i32> {
         let bytes = answers.iter().map(Vec::len).sum();
@@ -373,21 +396,14 @@ impl ProtoOps for NetlinkSock {
         }
         msg.dest.as_ref().map_or(Ok(()), to_kernel)?;
         let (port, options) = self.with_state(|s| (s.port(), s.options));
-        if sk.protocol == NETLINK_NETFILTER {
-            let queued = self.ask_firewall(sk, msg.data, port, options);
-            self.queued(sk, queued);
-            return Ok(msg.data.len());
-        }
         let room = sk.common.rcvbuf();
-        let answered = match sk.protocol {
-            NETLINK_SOCK_DIAG => {
-                let busy = self.with_state(|s| s.is_listing);
-                sock_diag::answer(msg.data, port, options, room, busy)
-            }
-            NETLINK_GENERIC => genetlink::answer(msg.data, port, options, room).map(|answers| (answers, None)),
-            _ => rtnetlink::answer(msg.data, port, options, room).map(|answers| (answers, None)),
+        let reply = |answers| self.reply(sk, answers, None);
+        let queued = match sk.protocol {
+            NETLINK_NETFILTER => self.ask_firewall(sk, msg.data, port, options),
+            NETLINK_SOCK_DIAG => self.ask_sockets(sk, msg.data, port, options),
+            NETLINK_GENERIC => genetlink::answer(msg.data, port, options, room).and_then(reply),
+            _ => rtnetlink::answer(msg.data, port, options, room).and_then(reply),
         };
-        let queued = answered.and_then(|(answers, dump)| self.reply(sk, answers, dump.map(Dump::Sockets)));
         self.queued(sk, queued);
         Ok(msg.data.len())
     }

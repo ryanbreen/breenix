@@ -292,6 +292,27 @@ fn a_closed_udp_socket_keeps_its_port() {
     assert_eq!(recv(&sk, 9, 0).0, Ok(4));
 }
 
+/// Defect: a socket closed for its program got its old address back after another thread
+/// had bound it again, and heard nothing sent to another one.
+#[test]
+fn a_closed_udp_socket_that_is_bound_at_once_hears_all() {
+    let _serial = serial();
+    let (sk, other) = (endpoint(), endpoint());
+    sk.ops().bind(&sk, &address(0)).unwrap();
+    let again = sk.clone();
+    let binds = move || {
+        let _ = again.ops().bind(&again, &SockAddr::Inet { addr: [0; 4], port: 5312 });
+    };
+    let SocketProto::Udp(sock) = &sk.proto else { panic!() };
+    crate::masked::with_pauses(binds, || sock.abort(&sk));
+    assert_eq!(sk.ops().local_name(&sk), SockAddr::Inet { addr: [0; 4], port: 5312 });
+    assert_eq!(recv(&sk, 9, 0).0, Err(ECONNABORTED));
+    for addr in [[127, 0, 0, 1], [127, 0, 0, 2]] {
+        assert_eq!(send(&other, b"x", Some(SockAddr::Inet { addr, port: 5312 })), Ok(1));
+        assert_eq!(recv(&sk, 9, 0).0, Ok(1), "{addr:?}");
+    }
+}
+
 /// The ports that the kernel chose are told from those that a program named.
 #[test]
 fn a_port_that_the_kernel_chose_is_automatic() {
@@ -432,6 +453,46 @@ fn lists_left_unread_keep_nobody_from_another() {
     let (mut kinds, mut ports) = (Vec::new(), Vec::new());
     while read_on(&readers[1], 4096, &mut kinds, &mut ports).is_some() {}
     assert_eq!((kinds, ports), (vec![BY_FAMILY, DONE, BY_FAMILY, DONE], vec![port_of(&stays[0]), port_of(&stays[1])]));
+}
+
+/// Defect: a thread that asked for a list while another's first part was made got a first
+/// part too, and no end of it.
+#[test]
+fn a_list_asked_for_meanwhile_is_refused() {
+    let _serial = serial();
+    let _bound: Vec<_> = (0..200)
+        .map(|_| {
+            let sk = endpoint();
+            sk.ops().bind(&sk, &address(0)).unwrap();
+            sk
+        })
+        .collect();
+    let ask = |sk: &Arc<Socket>| {
+        send(sk, &message(BY_FAMILY, DUMP, &wants(2, 17, 0, !0, &[]), &[]), None).unwrap();
+    };
+    // The second asks at each place in turn where the first one lets another thread in.
+    for place in 0.. {
+        let sk = crate::socket::netlink::open(3, 4).unwrap();
+        let (again, left) = (sk.clone(), Arc::new(std::sync::atomic::AtomicIsize::new(place)));
+        let count = left.clone();
+        let meanwhile = move || {
+            if count.fetch_sub(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                ask(&again);
+            }
+        };
+        crate::masked::with_pauses(meanwhile, || ask(&sk));
+        if left.load(std::sync::atomic::Ordering::Relaxed) >= 0 {
+            assert!(place > 3);
+            break;
+        }
+        let (mut kinds, mut ports) = (Vec::new(), Vec::new());
+        while read_on(&sk, 4096, &mut kinds, &mut ports).is_some() {}
+        assert_eq!(sk.common.take_error(), 0, "place {place}");
+        let of = |kind| kinds.iter().filter(|one| **one == kind).count();
+        assert_eq!((of(DONE), of(ERROR)), (1, 1), "place {place}");
+        let listed: std::collections::HashSet<_> = ports.iter().copied().collect();
+        assert!(listed.len() == ports.len() && listed.len() >= 200, "place {place}");
+    }
 }
 
 fn port_of(sk: &Arc<Socket>) -> u16 {
