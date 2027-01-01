@@ -126,10 +126,14 @@ pub fn locks() {
         call(READ, [ends[0], at_mut(&mut [0u8]), 1]);
     });
     close(ends[0]);
-    call(EPOLL_PWAIT2, [call(EPOLL_CREATE1, [0]) as u64, at_mut(&mut [0u8; 16]), 1, at(&[0u64, 100_000_000]), 0, 0]);
+    let waits = call(EPOLL_CREATE1, [0]) as u64;
+    let moment = || call(EPOLL_PWAIT2, [waits, at_mut(&mut [0u8; 16]), 1, at(&[0u64, 100_000_000]), 0, 0]);
+    moment();
     locked(shared);
     close(ends[1]);
     show("the child", ended(child));
+    // Breenix can wait for a child a moment before its share of the pages is gone.
+    moment();
     show("unmap them", call(MUNMAP, [shared, 4 * PAGE]));
     show("unmap half of the others", call(MUNMAP, [lazy, 8 * PAGE]));
     locked(lazy + 8 * PAGE);

@@ -13,6 +13,79 @@ a file system on the folder: 0
 unmount the link, followed: 0
 unmount what is not there: ENOENT
 the folder is empty: 0
+-- locks
+  VmLck: 0
+  Locked: 0
+  lo: 0
+16 pages: 0
+  VmLck: 64
+  Locked: 64
+  lo: 1
+again: 0
+unlock two bytes in two pages: 0
+  VmLck: 56
+unlock all of it: 0
+  VmLck: 0
+  Locked: 0
+  lo: 0
+no page at all: 0
+beyond every address: EINVAL
+where nothing is: ENOMEM
+unlock where nothing is: ENOMEM
+a flag that is none: EINVAL
+16 pages once they are used: 0
+  VmLck: 64
+  Locked: 0
+  lo: 1
+  VmLck: 64
+  Locked: 8
+  lo: 1
+the same now: 0
+  VmLck: 64
+  Locked: 64
+  lo: 1
+  VmLck: 0
+  Locked: 0
+  lo: 0
+a child: 0
+4 pages that a child has too: 0
+  VmLck: 80
+  Locked: 8
+  lo: 1
+the child: 0
+unmap them: 0
+unmap half of the others: 0
+  VmLck: 32
+  Locked: 32
+  lo: 1
+all: EINVAL
+all once they are used, now and later: EINVAL
+all that comes: 0
+  VmLck: 48
+unlock all: 0
+  VmLck: 0
+  Locked: 0
+  lo: 0
+  VmLck: 16
+  Locked: 16
+  lo: 1
+the limit for root: 0
+root goes over it: 0
+unlock all: 0
+another user: 0
+up to the limit: 0
+the same again: 0
+one page more: ENOMEM
+a mapping that is to be locked: EAGAIN
+all: ENOMEM
+no limit but 0: 0
+one page: EPERM
+what is locked can go: 0
+no page at all: EPERM
+all that comes: EPERM
+a mapping that is to be locked: EPERM
+a mapping that is not: 0
+the other user: 0
 -- TCP over IPv4
 the most in a segment: 536
 87 bytes: EINVAL
@@ -173,4 +246,52 @@ what the connection has: 1
 and its peer: 1
 a change while it is open: 0
 changes nothing there: 1
+-- taskstats
+the family's version: 1
+its first request: 1
+and who may: 3
+the family by its number: 1
+a family that is none: ENOENT
+a thread
+  the answer's command: 2
+  whose: 1
+  a version of 14 or later: 1
+  the exit code: 0
+  nice: 3
+  the name is there: 1
+  the policy: 0
+  the user: 0
+  the group: 0
+  the PID is its own: 1
+  the process is its own: 1
+  has a parent: 1
+  began after 2026: 1
+  ran: 1
+  faults: 1
+  the most memory: 1
+a process
+  the answer's command: 2
+  whose: 1
+  a version of 14 or later: 1
+  the exit code: 0
+  nice: 0
+  the name is there: 0
+  the policy: 0
+  the user: 0
+  the group: 0
+  the PID is its own: 0
+  the process is its own: 0
+  has a parent: 0
+  began after 2026: 0
+  ran: 1
+  faults: 0
+  the most memory: 0
+a thread that is none: ESRCH
+a process that is none: ESRCH
+a thread 0: ESRCH
+nobody: EINVAL
+a number cut short: -34
+a request that is none: EOPNOTSUPP
+the family, for a user: 1
+a user of itself: EPERM
 which is empty again: 0

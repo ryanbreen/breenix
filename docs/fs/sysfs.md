@@ -114,5 +114,6 @@ the `profile` cargo feature (`kernel/src/profile/`) is separate and unchanged.
   unique inodes; `src/net.rs` has the network interfaces and their files, `src/hid.rs` the HID devices, and
   `src/usb.rs` the USB devices.
 - `tools/vfs-host-tests` (`statfs_reports_distinct_nonzero_mount_ids`): `/sys` reports `SYSFS_MAGIC`.
-- Users-suite cases `sysfs-cpu`, `sysfs-memory`, `sysfs-node`, `sysfs-block`, `hugepages`, and `no-proc-profile`, selected together as
+- Users-suite cases `sysfs-cpu`, `sysfs-memory`, `sysfs-block`, `hugepages`, and `no-proc-profile`, selected together as
   `--case report-needs`. Each write they make is refused, so the cases leave CPU, memory, and pool state as they found it.
+  `sysfs-node` has the memory node.
