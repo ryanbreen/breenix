@@ -182,7 +182,7 @@ fn set_link_modes(ask: &Ask, link: Link) -> Result<bool, Refusal> {
 fn change_link(link: Link, order: impl FnOnce(&Phy) -> Result<Option<Change>, Refusal>) -> Result<bool, Refusal> {
     let failed = |fault| match fault {
         Fault::Busy => Refusal { errno: EBUSY, why: "The port's last good settings are on their way back" },
-        Fault::Phy(_) => Refusal { errno: EIO, why: "The PHY did not take it" },
+        Fault::Phy(why) => Refusal { errno: EIO, why },
     };
     ports::change_phy(link, order, failed)
         .unwrap_or(Err(EOPNOTSUPP.into()))

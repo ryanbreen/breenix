@@ -22,6 +22,10 @@ struct Card {
     /// It does so many things more, and then no other.
     fails_after: Option<u32>,
     reads: u32,
+    /// The bit that restarts negotiation stays for so many readings of its register.
+    restarts_for: u32,
+    /// What the first readings say after negotiation was restarted.
+    after_restart: Vec<Result<u16, &'static str>>,
 }
 
 impl Card {
@@ -61,7 +65,16 @@ impl Registers for Card {
         if let Some((_, value)) = self.wrong.take_if(|(wrong, _)| *wrong == register) {
             return Ok(value);
         }
-        Ok(self.registers[usize::from(register)])
+        let value = self.registers[usize::from(register)];
+        if register != 0 || value & RESTART == 0 {
+            return Ok(value);
+        }
+        let said = if self.after_restart.is_empty() { Ok(value) } else { self.after_restart.remove(0) };
+        self.restarts_for = self.restarts_for.saturating_sub(1);
+        if self.restarts_for == 0 && self.after_restart.is_empty() {
+            self.registers[0] &= !RESTART;
+        }
+        said
     }
 
     fn write(&mut self, register: u8, value: u16) -> Result<(), &'static str> {
@@ -74,13 +87,16 @@ impl Registers for Card {
             return Err("refused");
         }
         self.writes.push((register, value));
-        // A restart of negotiation is over at once.
-        self.registers[usize::from(register)] = if register == 0 { value & !(1 << 9) } else { value };
+        // A restart of negotiation is over at once, if nothing else was said.
+        let over = register == 0 && self.restarts_for == 0 && self.after_restart.is_empty();
+        self.registers[usize::from(register)] = if over { value & !RESTART } else { value };
         Ok(())
     }
 }
 
 const SECOND: u64 = 1_000_000_000;
+/// The bit of register 0 that restarts negotiation, and clears itself.
+const RESTART: u16 = 1 << 9;
 
 fn look(card: &mut Card) -> Phy {
     Keeper::new().look(card).unwrap()
@@ -402,6 +418,27 @@ fn a_wrong_reading_changes_nothing() {
     card.registers[0] = 0x1140;
     keeper.turn(&mut card, true, false, keeper.due().unwrap());
     assert_eq!(keeper.due(), None);
+}
+
+#[test]
+fn negotiation_restarts_however_long_the_phy_takes_over_it() {
+    const LOST: Result<u16, &str> = Err("lost");
+    let readings: [&[Result<u16, &str>]; 5] = [&[], &[Ok(0)], &[LOST], &[Ok(0xffff), LOST, Ok(0), Ok(0)], &[LOST; 20]];
+    for (restarts_for, after_restart) in [0, 1, 2, 3, 7, u32::MAX].into_iter().flat_map(|n| readings.map(|first| (n, first))) {
+        for (change, page) in [(Change::Restart, 0x0de1), (LESS, 0x0101)] {
+            let mut card = Card { restarts_for, after_restart: after_restart.to_vec(), ..Card::new() };
+            let mut keeper = Keeper::new();
+            let case = format!("{change:?}, {restarts_for}, {after_restart:?}");
+            assert_eq!(keeper.change(&mut card, change, true, 0), Ok(()), "{case}");
+            assert_eq!(card.writes.iter().filter(|(register, _)| *register == 0).count(), 1, "{case}");
+            assert_eq!((card.registers[4], keeper.going_back()), (page, false), "{case}");
+        }
+    }
+    // One that never says that it negotiates did not take it, and the reason is its own.
+    for (says, error) in [(Ok(0), "the PHY did not take a setting"), (LOST, "lost")] {
+        let mut card = Card { after_restart: vec![says; 1000], ..Card::new() };
+        assert_eq!(Keeper::new().change(&mut card, Change::Restart, true, 0), Err(error));
+    }
 }
 
 #[test]
