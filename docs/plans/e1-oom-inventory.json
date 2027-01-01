@@ -193,6 +193,29 @@
    "reason": "ask and Pipe::begin push to rings, which are fixed pages. control_ended and Pipe::take resize within the length that the request reserved. end_programs and unhalt put back what they took out. open_pipes and keep reserve first."
   },
   {
+   "file": "kernel/src/fs/namei.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the path is returned",
+   "functions": [
+    "Resolved::whole_path",
+    "file_path"
+   ],
+   "status": "converted",
+   "reason": "The names are collected by Names::push, which reserves each one."
+  },
+  {
+   "file": "kernel/src/fs/namespace_walk.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the path is returned",
+   "functions": [
+    "climb"
+   ],
+   "status": "converted",
+   "reason": "The names are collected by Names::push, which reserves each one."
+  },
+  {
    "file": "kernel/src/fs/notify/mod.rs",
    "owner": "E1-14",
    "error": "ENOMEM",
@@ -228,6 +251,29 @@
    ],
    "status": "converted",
    "reason": "Queue::push tries to reserve the entry, and pushes nothing when the queue has no room."
+  },
+  {
+   "file": "kernel/src/fs/path_bytes.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished path or pending walk",
+   "functions": [
+    "Names::push",
+    "Pending::follow"
+   ],
+   "status": "converted",
+   "reason": "Each append follows a try_reserve of its length."
+  },
+  {
+   "file": "kernel/src/fs/procfs/holds.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM",
+   "rollback": "before the read consumes its source",
+   "functions": [
+    "HeldName::pathname"
+   ],
+   "status": "converted",
+   "reason": "The suffix follows a try_reserve_exact of its length."
   },
   {
    "file": "kernel/src/fs/procfs/mod.rs",
@@ -283,6 +329,79 @@
    ],
    "status": "converted",
    "reason": "A try_reserve secures the entry; without it, mark ends the file itself."
+  },
+  {
+   "file": "kernel/src/fs/vfs/held_names.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "a rename or a removal is done all the same: the name stays the old one, or has no directory",
+   "functions": [
+    "HeldName::place",
+    "put_before",
+    "renamed"
+   ],
+   "status": "converted",
+   "reason": "Each copy follows a try_reserve of its length."
+  },
+  {
+   "file": "kernel/src/fs/vfs/mount.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "a mount that cannot be told apart is taken for one that the directory leaves",
+   "functions": [
+    "leaves_part"
+   ],
+   "status": "converted",
+   "reason": "The list of mounts is reserved with try_reserve_exact before it is filled."
+  },
+  {
+   "file": "kernel/src/fs/vfs/mount_ops.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the path is returned, or the mount is made",
+   "functions": [
+    "BoundFile::path",
+    "entry::inside"
+   ],
+   "status": "converted",
+   "reason": "Each append follows a try_reserve_exact of its length."
+  },
+  {
+   "file": "kernel/src/fs/vfs/names.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the path is returned",
+   "functions": [
+    "unreachable"
+   ],
+   "status": "converted",
+   "reason": "The text is reserved with try_reserve_exact before it is filled."
+  },
+  {
+   "file": "kernel/src/fs/vfs/places.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the entry has a number",
+   "functions": [
+    "keep"
+   ],
+   "status": "converted",
+   "reason": "The text is reserved with try_reserve_exact before it is filled."
+  },
+  {
+   "file": "kernel/src/fs/walk_stack.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "the stack is the walk's own",
+   "functions": [
+    "Stack::copy",
+    "Stack::of",
+    "Stack::of_virtual",
+    "Stack::path",
+    "Stack::push"
+   ],
+   "status": "converted",
+   "reason": "Each frame follows a try_reserve(1), or a try_reserve_exact of them all."
   },
   {
    "file": "kernel/src/memory/swap/mod.rs",
@@ -2494,15 +2613,7 @@
    "functions": [
     "SharedWorkingDir::copy",
     "SharedWorkingDir::default",
-    "ancestry",
-    "copy_bytes",
-    "copy_frames",
     "copy_string",
-    "frames",
-    "join",
-    "push_components",
-    "text_path",
-    "user_frames",
     "walk_bytes"
    ]
   },
@@ -2512,7 +2623,6 @@
    "error": "ENOMEM",
    "rollback": "drop the unpublished ancestry and mount pins",
    "functions": [
-    "ancestry",
     "virtual_text"
    ],
    "status": "converted",
@@ -2525,23 +2635,10 @@
    "rollback": "discard the unpublished path or pending walk",
    "functions": [
     "copy_bytes",
-    "join",
-    "push_components",
     "text_path"
    ],
    "status": "converted",
    "reason": "#3347 restores the E1-14 rows after byte-path helpers moved from namei.rs."
-  },
-  {
-   "file": "kernel/src/fs/path_bytes.rs",
-   "owner": "E1-14",
-   "error": "ENOMEM",
-   "rollback": "before the walk resolves the components: pending is the walk's own list",
-   "functions": [
-    "extend_components"
-   ],
-   "status": "converted",
-   "reason": "Each push follows try_reserve(1)."
   },
   {
    "file": "kernel/src/fs/permissions.rs",
@@ -2936,9 +3033,7 @@
    "rollback": "before the dentry, fd or lock is published",
    "functions": [
     "HeldName::new",
-    "HeldName::owned",
-    "HeldName::text",
-    "replace_prefix"
+    "HeldName::owned"
    ],
    "status": "converted",
    "reason": "Each copy follows a try_reserve of its length; a rename without memory keeps the old text."
@@ -7552,7 +7647,6 @@
    "error": "ENOMEM",
    "rollback": "before the walk returns a resolution: the stack and paths are the walk's own",
    "functions": [
-    "virtual_frames",
     "walk_in"
    ],
    "status": "converted",
@@ -8367,7 +8461,6 @@
    "error": "ENOMEM",
    "rollback": "before the path is returned",
    "functions": [
-    "below",
     "shown_dir"
    ],
    "status": "converted",

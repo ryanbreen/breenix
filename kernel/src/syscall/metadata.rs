@@ -222,15 +222,17 @@ fn pathname(fd: i32, pathname: u64, follow: bool, empty: bool, change: Change) -
             Err(errno) => SyscallResult::Err(errno as u64),
         };
     }
+    if resolved.is_absent() {
+        return SyscallResult::Err(ENOENT as u64);
+    }
+    if let Err(errno) = resolved.may_change() {
+        return SyscallResult::Err(errno);
+    }
     if let Some(object) = shared_memory(&resolved) {
         return super::fs::tell_at(in_memory(&object, change), &resolved, event(change));
     }
-    match resolved.target {
-        namei::Target::Absent { .. } | namei::Target::User { node: 0, .. } => return SyscallResult::Err(ENOENT as u64),
-        namei::Target::Virtual | namei::Target::User { .. } => return SyscallResult::Err(EOPNOTSUPP as u64),
-        namei::Target::Inode { mount, .. } => {
-            if let Err(error) = vfs::mount::may_write(mount.0) { return SyscallResult::Err(error.into()); }
-        }
+    if resolved.mount().is_none() {
+        return SyscallResult::Err(EOPNOTSUPP as u64);
     }
     match vfs::names::target(&resolved) {
         Ok((fs, node)) => super::fs::tell_at(update(fs.as_ref(), node.ino, change, &cred), &resolved, event(change)),
@@ -268,16 +270,31 @@ pub(crate) fn cwd_inode(cred: &Credentials) -> Result<(Inode, Option<MountPin>),
         namei::WorkingDir::Fs { mount, dir } => {
             vfs::mount::may_write(mount.0).and_then(|()| vfs::names::held(&dir))
         }
-        namei::WorkingDir::Virtual { .. } | namei::WorkingDir::User { .. } => return Err(EOPNOTSUPP as u64),
+        namei::WorkingDir::Virtual { mount, .. } => {
+            mount.map_or(Ok(()), vfs::mount::may_write)?;
+            return Err(EOPNOTSUPP as u64);
+        }
+        namei::WorkingDir::User { .. } => return Err(EOPNOTSUPP as u64),
     };
     target.map(|inode| (inode, on)).map_err(Into::into)
 }
 
-/// The inode of an open file, for a change of its attributes.
-pub(crate) fn entry_inode(entry: &FileDescriptor) -> Result<Inode, u64> {
-    if entry.mount_flags().read_only {
-        return Err(EROFS as u64);
+/// What a change of an open file's times is made to.
+pub(crate) enum Timed<'a> {
+    Memory(&'a crate::ipc::shmem::ShmObject),
+    Inode(Inode),
+}
+
+pub(crate) fn timed(entry: &FileDescriptor) -> Result<Timed<'_>, u64> {
+    entry.may_change()?;
+    match super::fs::memory_file(entry) {
+        Some(file) => Ok(Timed::Memory(file.object())),
+        None => entry_inode(entry).map(Timed::Inode),
     }
+}
+
+/// The inode of an open file, for a change of its attributes.
+fn entry_inode(entry: &FileDescriptor) -> Result<Inode, u64> {
     if let Some(handle) = &entry.namespace_node {
         return vfs::names::held(handle).map_err(Into::into);
     }
@@ -325,6 +342,7 @@ fn by_handle(fd: i32, change: Change) -> SyscallResult {
         && matches!(entry.kind, FdKind::Ipc(_))
     {
         let result = match super::fs::memory_file(&entry) {
+            _ if entry.may_change().is_err() => SyscallResult::Err(EROFS as u64),
             Some(file) => in_memory(file.object(), change),
             None => SyscallResult::Err(EOPNOTSUPP as u64),
         };
@@ -342,8 +360,8 @@ fn by_entry(entry: &FileDescriptor, change: Change) -> SyscallResult {
     if entry.terminal_revoked() {
         return SyscallResult::Err(EIO as u64);
     }
-    if entry.mount_flags().read_only {
-        return SyscallResult::Err(EROFS as u64);
+    if let Err(errno) = entry.may_change() {
+        return SyscallResult::Err(errno);
     }
     if let Some(handle) = &entry.namespace_node {
         return match vfs::names::held(handle) {

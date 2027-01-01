@@ -86,14 +86,14 @@ fn a_chroot_slows_no_other_process_and_shares_no_answer() {
         assert_eq!(cached(b"/a/d/leaf", &own()), Some(inside.0), "a chroot elsewhere slowed this process");
         assert_eq!((cached(b"/d/leaf", &own()), cached(b"/leaf", &own())), (Some(outside.0), Some(outside.1)));
         assert_eq!(cost(), before, "a chroot elsewhere made this process's open longer");
-        assert_eq!(resolve_from(b"/a/d/leaf", true, None, &own()).unwrap().path, b"/a/d/leaf");
+        assert_eq!(resolve_from(b"/a/d/leaf", true, None, &own()).unwrap().whole_path().unwrap(), b"/a/d/leaf");
         let free = become_process(jailed.share());
         // The one in /a.
         assert_eq!((cached(b"/d/leaf", &own()), cached(b"/leaf", &own())), (Some(inside.0), Some(inside.1)));
         assert_eq!(cached(b"/a/d/leaf", &own()), None);
         assert_eq!(stat(b"/a/d/leaf", &own()), Err(ENOENT as u64));
         let found = resolve_from(b"/d/leaf", true, None, &own()).unwrap();
-        assert_eq!(found.path, b"/a/d/leaf", "the pathname from the root of the mount tree");
+        assert_eq!(found.whole_path().unwrap(), b"/a/d/leaf", "the pathname from the root of the mount tree");
         assert_eq!(opened(b"/d/leaf", &own()), Ok((tree.root, inside.0)));
         become_process(free);
     }
@@ -365,13 +365,13 @@ fn every_mount_of_one_filesystem_has_fast_lookups_and_its_own_flags() {
     for (path, mount, ino, flags) in paths {
         let name = String::from_utf8_lossy(path);
         assert_eq!(cached(path, &own()), Some(ino), "{name}: no fast lookup through this mount");
-        let ((found, shown), reads) = registry::acquisition_test::count(|| {
-            let found = resolve_from(path, true, None, &own()).unwrap();
-            (found.mount().unwrap().0, found.path)
+        let (found, reads) = registry::acquisition_test::count(|| {
+            resolve_from(path, true, None, &own()).unwrap().mount().unwrap().0
         });
         // One question, and the use of a mount other than the root's.
-        assert_eq!((found, shown.as_slice(), reads), (mount, path, 1 + u64::from(mount != tree.root)), "{name}");
+        assert_eq!((found, reads), (mount, 1 + u64::from(mount != tree.root)), "{name}");
         let found = resolve_from(path, true, None, &own()).unwrap();
+        assert_eq!(found.whole_path().unwrap(), path);
         assert_eq!(found.exec_flags(registry::INITIAL), Some(flags), "{name}");
         assert_eq!(registry::may_write(mount).is_err(), flags.read_only, "{name}");
     }
@@ -442,12 +442,12 @@ fn a_mount_on_a_mount_is_what_a_pathname_finds_until_it_goes() {
     let high = filled(b"high");
     mount_ops::new_virtual(on(high), "proc", RW, b"p".to_vec(), crate::process::pid_ns::PidNs::FIRST).unwrap();
     let proc = resolve_from(b"/a", true, None, &own()).unwrap().entered.unwrap();
-    assert_eq!(registry::virtual_kind(proc), Some("proc"));
+    assert_eq!(registry::virtual_top(proc), Some("/proc"));
     // getcwd(2) names the one directory that all three are on, once.
     assert_eq!(caller.chdir(b"/a"), Ok("/a".into()));
     tmpfs(on((proc, 0)));
     let last = opened(b"/a", &own()).unwrap();
-    assert_eq!((registry::virtual_kind(last.0), caller.chdir(b"/a")), (None, Ok("/a".into())));
+    assert_eq!((registry::virtual_top(last.0), caller.chdir(b"/a")), (None, Ok("/a".into())));
     directory(root_of(last.0).0.as_ref(), last.1, b"in");
     assert_eq!((caller.chdir(b"in"), caller.chdir(b"../..")), (Ok("/a/in".into()), Ok("/".into())));
     unmount(last.0, 0).unwrap();

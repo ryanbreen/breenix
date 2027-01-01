@@ -2297,7 +2297,13 @@ fn held_directory_parent_is_the_one_the_walk_finds() {
         let below = at(bind.id, child);
         let held = || lookup_held_directory(b"..", &below, &user).map(|(node, mount, _)| (mount.0, node.ino));
         let rename = |from, old: &[u8], to, new: &[u8]| {
-            root.fs.rename(from, old, to, new, RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+            let between = [from, to].map(|ino| root.fs.open(ino).unwrap());
+            crate::fs::native_namei::renaming(
+                Some([&between[0], &between[1]]),
+                || root.fs.rename(from, old, to, new, RenameMode::Replace, &|_, _, _, _| Ok(())),
+                || true,
+            )
+            .unwrap();
         };
         assert_eq!((held(), walked(&below)), (Some((bind.id, deep)), Ok(deep)));
         rename(deep, b"child", source, b"child");
@@ -2317,12 +2323,13 @@ fn held_directory_parent_is_the_one_the_walk_finds() {
     assert_eq!(walked(&start), Ok(new));
 }
 
-/// Two damaged directories that name each other as parent have no top. `..`
-/// below them in a mount of a part of the filesystem ends with an error.
+/// Two damaged directories that name each other as parent have no top. `..` is the
+/// parent that a directory names, and where it has to be known whether that is still
+/// in a mount of a part of the filesystem, it ends with an error.
 #[test]
 fn held_directory_parent_ends_in_a_loop_of_parents() {
     use crate::fs::native_namei::{lookup_held_directory, resolve_directory_open_from, Mount as MountId};
-    use crate::{syscall_errno::ENAMETOOLONG, tmpfs::Tmpfs, vfs::mount_request::TmpfsOptions};
+    use crate::{tmpfs::Tmpfs, vfs::mount_request::TmpfsOptions};
     let (_registry, root) = fixture();
     let cover = root.dir(root.root, b"part");
     let id = mount::allocate_id().unwrap();
@@ -2347,10 +2354,13 @@ fn held_directory_parent_ends_in_a_loop_of_parents() {
     let whole = answers();
     fs.misplace(part, b"one", two);
     let looped = answers();
+    mount::leaves_part(fs.as_ref(), id, [one, part]);
+    let left = answers();
     drop(start);
     mount::unmount(id, true).unwrap();
     assert_eq!(whole, (Some(two), Ok(two)));
-    assert_eq!(looped, (None, Err(ENAMETOOLONG as u64)));
+    assert_eq!(looped, whole);
+    assert_eq!(left, (None, Err(ENOENT as u64)));
 }
 
 #[test]

@@ -21,6 +21,10 @@ use std::sync::Arc;
 mod root_and_mount_lookups;
 #[path = "ending_mounts.rs"]
 mod ending_mounts;
+#[path = "file_mounts.rs"]
+mod file_mounts;
+#[path = "deep_paths.rs"]
+mod deep_paths;
 
 const RW: MountFlags = MountFlags { read_only: false, nosuid: false, nodev: false, noexec: false };
 const RO: MountFlags = MountFlags { read_only: true, ..RW };
@@ -628,7 +632,7 @@ fn walk(space: usize, path: &[u8]) -> Result<(usize, Vec<u8>), u64> {
     cred.space = space;
     let found = resolve_from(path, true, None, &cred)?;
     match found.target {
-        Target::Inode { mount, .. } => Ok((mount.0, found.path)),
+        Target::Inode { mount, .. } => Ok((mount.0, found.whole_path()?)),
         Target::Absent { .. } => Err(ENOENT as u64),
         _ => panic!("{path:?} is on no filesystem"),
     }
@@ -890,7 +894,7 @@ fn a_directory_of_a_virtual_filesystem_is_where_it_is_mounted() {
     caller.chdir(b"/a/proc/1").unwrap();
     registry::unmount(inner, true).unwrap();
     assert_eq!(caller.walk(b"status").unwrap().virtual_path(), Some("/proc/1/status"));
-    assert_eq!(caller.walk(b"../..").map(|found| found.path), Err(ENOENT as u64));
+    assert_eq!(caller.walk(b"../..").map(|found| found.name), Err(ENOENT as u64));
 }
 
 // `mount --bind /dev/pts DIR`. /dev/pts is a directory of devfs, and a filesystem of its own
@@ -914,7 +918,7 @@ fn devpts_is_bound_from_its_directory() {
     let bound = caller.walk(b"/a/pts").unwrap();
     assert_eq!(bound.virtual_path(), Some("/dev/pts"));
     let id = bound.entered.unwrap();
-    assert_eq!((registry::virtual_kind(id), registry::flags_on(id)), (Some("devpts"), Some(nosuid)));
+    assert_eq!((registry::virtual_top(id), registry::flags_on(id)), (Some("/dev/pts"), Some(nosuid)));
     // A terminal there is looked up by the name that devpts has for it, and `..` leads up.
     assert_eq!(caller.chdir(b"/a/pts").unwrap(), b"/a/pts");
     assert_eq!(caller.walk(b"0").unwrap().virtual_path(), Some("/dev/pts/0"));
@@ -970,7 +974,7 @@ fn only_a_chrooted_caller_is_kept_from_another_namespace() {
     caller.chroot(b"/");
     // The caller's root is `/a` still, and every later walk looks roots up.
     *HELD_DIR.lock().unwrap() = Some((copy.of(tree.root), copy.space));
-    let jailed = caller.walk(b"/proc/1/cwd").map(|found| found.path);
+    let jailed = caller.walk(b"/proc/1/cwd").map(|found| found.name);
     crate::process::DIRS.with(|dirs| *dirs.borrow_mut() = Some(SharedWorkingDir::default()));
     let free = caller.walk(b"/proc/1/cwd/a");
     *HELD_DIR.lock().unwrap() = None;

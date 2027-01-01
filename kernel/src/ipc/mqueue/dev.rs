@@ -96,7 +96,7 @@ fn open_directory(flags: u32, through: Option<&MountHold>, opened: &mut Acted) -
     }
     let file: Arc<dyn IpcFile> =
         Arc::try_new(MqDirectory { position: AtomicU64::new(0) }).map_err(|_| ENOMEM as u64)?;
-    let descriptor = FileDescriptor::try_opened(FdKind::Ipc(file), flags)?.on_mount(through.map(MountHold::again));
+    let descriptor = FileDescriptor::try_opened(FdKind::Ipc(file), flags)?.on_mount(through.map(MountHold::same));
     opened.on(&descriptor);
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
     crate::process::with_process_manager(|manager| {

@@ -26,6 +26,8 @@ enum Object {
     File(Arc<VNode>, bool, Option<Named>, #[allow(dead_code)] Option<MountPin>),
     /// A socket, with the name of its protocol.
     Socket(&'static [u8]),
+    /// What has none, and whether its mount is read-only.
+    Bare(bool),
 }
 
 enum Named {
@@ -47,13 +49,13 @@ fn target(nr: u64, arg: u64, cred: &Credentials) -> Result<Object, u64> {
         if let Some(object) = socket(&entry.kind) {
             return Ok(object);
         }
+        let read_only = entry.may_change().is_err();
         let node = match (&entry.namespace_node, &entry.kind) {
             (Some(node), _) => node.clone(),
             (_, FdKind::RegularFile(file)) => file.open.node.clone(),
             (_, FdKind::Directory(dir)) => dir.lock().open.node.clone(),
-            _ => return Err(EOPNOTSUPP as u64),
+            _ => return Ok(Object::Bare(read_only)),
         };
-        let read_only = entry.mount_flags().read_only;
         return Ok(Object::File(node, read_only, notify::wanted(IN_ATTRIB).then_some(Named::Open(entry)), None));
     }
     let path = userptr::copy_path_bytes_from_user(arg)?;
@@ -66,14 +68,16 @@ fn target(nr: u64, arg: u64, cred: &Credentials) -> Result<Object, u64> {
     if let (Target::Virtual, Some(object)) = (resolved.target, resolved.held.as_ref().and_then(|held| socket(&held.kind))) {
         return Ok(object);
     }
+    if resolved.is_absent() {
+        return Err(ENOENT as u64);
+    }
+    let read_only = resolved.may_change().is_err();
     match resolved.target {
-        Target::Absent { .. } | Target::User { node: 0, .. } => Err(ENOENT as u64),
-        Target::User { .. } | Target::Virtual => Err(EOPNOTSUPP as u64),
+        Target::User { .. } | Target::Virtual | Target::Absent { .. } => Ok(Object::Bare(read_only)),
         Target::Inode { .. } => {
             let (_, node) = vfs::names::target(&resolved)?;
-            let flags = resolved.mount_flags().ok_or(ENOENT as u64)?;
             let place = if notify::wanted(IN_ATTRIB) { notify::place(&resolved) } else { None };
-            Ok(Object::File(node, flags.read_only, place.map(Named::Path), resolved.take_use()))
+            Ok(Object::File(node, read_only, place.map(Named::Path), resolved.take_use()))
         }
     }
 }
@@ -123,19 +127,18 @@ fn perform(nr: u64, a: [u64; 6]) -> Result<usize, u64> {
     }
     let object = target(nr, a[0], &cred)?;
     let apply = |op: Xattr<'_>| -> Result<usize, u64> {
-        let (node, read_only) = match &object {
-            Object::File(node, read_only, ..) => (node, *read_only),
+        let changes = matches!(op, Xattr::Set { .. } | Xattr::Remove { .. });
+        let node = match &object {
+            Object::File(_, true, ..) | Object::Bare(true) if changes => return Err(EROFS as u64),
+            Object::File(node, ..) => node,
             Object::Socket(protocol) => return socket_attribute(protocol, op),
+            Object::Bare(_) => return Err(EOPNOTSUPP as u64),
         };
-        if matches!(op, Xattr::Set { .. } | Xattr::Remove { .. }) {
-            if read_only {
-                return Err(EROFS as u64);
-            }
+        if changes {
             // setxattr(2) and removexattr(2): EPERM on an immutable or append-only file.
             let flags = node.filesystem.getattr(node.ino)?.flags;
             crate::fs::attrs::inode_flags::may_change(flags).map_err(|error| error as u64)?;
         }
-        let changes = matches!(op, Xattr::Set { .. } | Xattr::Remove { .. });
         let result = node.filesystem.xattr_as(node.ino, op, Some(&cred))?;
         if changes {
             match &object {

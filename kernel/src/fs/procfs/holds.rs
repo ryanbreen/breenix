@@ -1,12 +1,14 @@
 //! Per-process entries. Check the same process row that supplies the snapshot.
 //! No filesystem call or sleeping cursor lock while PROCESS_MANAGER is held.
 use super::{pid_path, text::Text, Hold};
+use crate::fs::errno::Errno;
 use crate::fs::namei::{self, Mount, WorkingDir};
 use crate::ipc::fd::{FdKind, FileDescriptor};
-use crate::fs::vfs::{exec::Executable, mount, mount_ops};
+use crate::fs::vfs::{exec::Executable, mount, mount_ops, names, path_cache};
 use crate::process::pid_ns::PidNs;
 use crate::process::user_ns::{MapOf, Over, UserNs};
 use crate::process::{namespace, namespaces, privilege, process::Process, ProcessId};
+use crate::syscall::errno::{ENAMETOOLONG, ENOENT, ENOTDIR};
 use crate::syscall::{fs::regular_file, held_open::PathOnly, namespace::NamespaceFile};
 use alloc::{string::String, vec::Vec};
 use core::fmt::{self, Write};
@@ -219,32 +221,58 @@ fn directory(mount: usize, dir: alloc::sync::Arc<crate::fs::vfs::VNode>) -> Work
 
 impl crate::fs::vfs::held_names::HeldName {
     /// The current pathname, with " (deleted)" once it no longer names the
-    /// file: proc_pid_fd(5), proc_pid_maps(5).
+    /// file: proc_pid_fd(5). ENAMETOOLONG for one that no program could be given.
     pub(crate) fn shown(&self) -> Result<Vec<u8>, u64> {
-        let (mut path, inside) = namei::shown_path(self.text()?);
-        if self.deleted(&path, inside) {
+        self.pathname(true, Err(ENAMETOOLONG as u64))
+    }
+
+    /// `shown` for a list, as of proc_pid_maps(5), which has a line for the file all the same.
+    pub(crate) fn listed(&self) -> Result<Vec<u8>, u64> {
+        self.pathname(true, Ok(()))
+    }
+
+    /// The pathname from the top of the mount namespace, as `listed` has one that is too long.
+    pub(crate) fn whole(&self) -> Result<Vec<u8>, Errno> {
+        self.pathname(false, Ok(())).map_err(|errno| Errno(errno as i32))
+    }
+
+    /// `long` is the answer for a pathname that is too long, unless its last name will do.
+    fn pathname(&self, shown: bool, long: Result<(), u64>) -> Result<Vec<u8>, u64> {
+        let (parent, name) = self.place()?;
+        let mounted = || !name.contains(&b'/') && mount::root_inode(self.mount) == Some(self.ino);
+        let mut tries = 0;
+        let path = loop {
+            if parent == 0 && !mounted() {
+                break Err(ENOENT as u64);
+            }
+            match namei::file_path(self.mount, parent, &name, shown) {
+                // A rename above it can hide a name for a moment.
+                Err(errno) if errno == ENOENT as u64 && tries < 16 => tries += 1,
+                path => break path,
+            }
+        };
+        let mut path = match path {
+            Err(errno) if errno == ENAMETOOLONG as u64 => long.and_then(|()| Ok(names::unreachable(&name)?))?,
+            Err(errno) if errno == ENOENT as u64 => names::unreachable(&name)?,
+            path => path?,
+        };
+        if shown && self.deleted(parent, &name) {
             path.try_reserve_exact(10).map_err(|_| 12u64)?;
             path.extend_from_slice(b" (deleted)");
         }
         Ok(path)
     }
 
-    fn deleted(&self, path: &[u8], inside: bool) -> bool {
-        let attrs = crate::fs::vfs::mount::filesystem(self.mount).and_then(|fs| fs.getattr(self.ino));
-        match attrs {
+    fn deleted(&self, parent: u64, name: &[u8]) -> bool {
+        let Ok(fs) = mount::filesystem(self.mount) else { return false };
+        match fs.getattr(self.ino) {
             Ok(attrs) if attrs.nlink == 0 => true,
             // Another hard link can outlive this name.
-            Ok(_) if inside => {
-                let mut cred = crate::fs::permissions::Credentials::kernel();
-                cred.space = mount::space_of(self.mount).unwrap_or(mount::INITIAL);
-                // `path` is as the caller names it.
-                cred.chrooted = !namei::at_namespace_root().unwrap_or(false);
-                match namei::resolve_attrs_from(path, false, None, &cred) {
-                    Ok(found) => !matches!(found.target, namei::Target::Inode { mount, ino, .. }
-                        if mount.0 == self.mount && ino == self.ino),
-                    Err(error) => matches!(error, 2 | 20), // ENOENT, ENOTDIR
-                }
-            }
+            Ok(_) if name.contains(&b'/') => true,
+            Ok(_) if parent != 0 => match fs.open(parent).and_then(|dir| path_cache::lookup_attrs(&dir, name)) {
+                Ok(found) => found.is_none_or(|found| found.ino != self.ino),
+                Err(error) => matches!(error.0, ENOENT | ENOTDIR),
+            },
             _ => false,
         }
     }
@@ -434,7 +462,7 @@ pub(super) fn read(pid: u64, h: Hold, pids: &PidNs) -> Result<Vec<u8>, u64> {
             let (space, exe) = inspect(pid, |p| {
                 Ok((p.address_space.clone().ok_or(2u64)?, p.exe.clone()))
             })?;
-            let label = exe.map(|exe| exe.shown()).transpose()?.unwrap_or_default();
+            let label = exe.map(|exe| exe.listed()).transpose()?.unwrap_or_default();
             super::maps::report(&space, &label, h == Hold::Smaps)
         }
         // proc_pid_mountinfo(5), proc_pid_mounts(5): the mounts of the

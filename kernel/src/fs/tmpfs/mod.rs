@@ -880,12 +880,12 @@ impl FileSystem for Tmpfs {
         let directory = |attrs: NodeAttrs| attrs.kind == NodeKind::Directory;
         // POSIX rename, EINVAL: "the old directory pathname names an ancestor
         // directory of the new directory".
-        if directory(source_attrs) && state.within(to_dir, source) {
+        if directory(source_attrs) && from_dir != to_dir && state.within(to_dir, source) {
             return Err(Errno(EINVAL));
         }
         if mode == RenameMode::Exchange {
             let (Some(other), Some(other_attrs)) = (victim, victim_attrs) else { return Err(Errno(ENOENT)) };
-            if directory(other_attrs) && state.within(from_dir, other) {
+            if directory(other_attrs) && from_dir != to_dir && state.within(from_dir, other) {
                 return Err(Errno(EINVAL));
             }
             place(&mut state, from_dir, from, other, other_attrs.kind)?;
@@ -1177,7 +1177,7 @@ fn empty(state: &State, ino: u64) -> Result<(), Errno> {
 fn unlink(state: &mut State, work: &Arc<Work>, dir: u64, name: &[u8], ino: u64) -> Result<(), Errno> {
     state.dir_mut(dir)?.remove(name);
     let parent = state.node(dir)?;
-    let (place, parent) = (parent.incarnation, parent.live.clone());
+    let (place, above, parent) = (parent.incarnation, parent.map.clone(), parent.live.clone());
     let node = state.node_mut(ino)?;
     node.changed(false);
     if node.kind == NodeKind::Directory {
@@ -1185,11 +1185,14 @@ fn unlink(state: &mut State, work: &Arc<Work>, dir: u64, name: &[u8], ino: u64) 
         // For whoever holds it: `..` still leads to `dir`, which is kept for
         // that. A node would keep the filesystem too, which has this one.
         if let Some(map) = node.map.as_ref().filter(|_| node.live.opens.load(Ordering::SeqCst) != 0) {
-            parent.opens.fetch_add(1, Ordering::SeqCst);
-            parent.below.fetch_add(1, Ordering::SeqCst);
-            let hold = Arc::try_new(Handle { live: parent, work: work.clone(), counts: true, below: true }).ok();
-            let from = hold.and_then(|hold| RemovedFrom::new(dir, place, name, Some(hold)));
-            if let Some(from) = from {
+            let hold: Option<Arc<dyn core::any::Any + Send + Sync>> = if above.is_none_or(|above| map.keeps_above(&above)) {
+                parent.opens.fetch_add(1, Ordering::SeqCst);
+                parent.below.fetch_add(1, Ordering::SeqCst);
+                Arc::try_new(Handle { live: parent, work: work.clone(), counts: true, below: true }).ok().map(|hold| hold as _)
+            } else {
+                None
+            };
+            if let Some(from) = RemovedFrom::new(dir, place, name, hold) {
                 map.set_removed(from);
             }
         }

@@ -4,6 +4,8 @@ pub use crate::{mount_table, syscall_errno as errno, vfs::{mountinfo, FileSystem
 pub mod mount;
 #[path = "../../../kernel/src/fs/vfs/unmount.rs"]
 pub mod unmount;
+#[path = "../../../kernel/src/fs/vfs/places.rs"]
+pub mod places;
 
 /// The maker of a filesystem that a test makes.
 pub const BY_ROOT: (crate::fs::attrs::Kuid, crate::fs::attrs::Kgid) =
@@ -60,9 +62,10 @@ pub mod namei {
         Absent { mount: Mount },
     }
     pub struct Resolved<P> {
-        pub path: P,
+        pub name: P,
         pub target: Target,
         pub virtual_absent: bool,
+        pub virtual_mount: Option<usize>,
     }
 }
 pub mod ufs {
@@ -157,9 +160,10 @@ mod dispatch {
         let mut fsids = Vec::new();
         for (path, id, target, magic) in &mounts {
             let resolved = Resolved {
-                path: path.as_bytes().to_vec(),
+                name: path.as_bytes().to_vec(),
                 target: *target,
                 virtual_absent: false,
+                virtual_mount: matches!(target, Target::Virtual).then_some(*id),
             };
             let stat = resolved_statfs(&resolved).unwrap();
             eprintln!(

@@ -3,19 +3,19 @@
 //! (ioctl_fiemap(2), and FIBMAP from ioctl_list(2)), and FITRIM (fstrim(8)). The encodings are in
 //! `fs::vfs::fiemap` and `fs::attrs::inode_flags`.
 
-use super::errno::{EAGAIN, EINVAL, EOPNOTSUPP, ERANGE, EROFS, ENOTTY};
+use super::errno::{EAGAIN, EINVAL, EOPNOTSUPP, ERANGE, ENOTTY};
 use super::SyscallResult;
 use crate::fs::attrs::inode_flags::{self, FS_IOC32_GETFLAGS, FS_IOC32_SETFLAGS, FS_IOC_FSGETXATTR, FS_IOC_GETFLAGS, FS_IOC_SETFLAGS};
 use crate::fs::vfs::fiemap::{self, Fiemap, FiemapExtent, FstrimRange, FIBMAP, FITRIM, FIEMAP_FLAG_SYNC, FS_IOC_FIEMAP};
 use crate::fs::vfs::VNode;
 use crate::process::privilege::{require, Operation};
 
-/// The control `request` on `node`, open as descriptor `fd`. A request
+/// The control `request` on `node`. A request
 /// this returns no result for goes to the filesystem's own `ioctl`.
-pub fn dispatch(node: &VNode, fd: i32, request: u64, arg: u64) -> Option<SyscallResult> {
+pub fn dispatch(node: &VNode, request: u64, arg: u64) -> Option<SyscallResult> {
     let result = match request {
         FS_IOC_GETFLAGS | FS_IOC32_GETFLAGS => get_flags(node, arg),
-        FS_IOC_SETFLAGS | FS_IOC32_SETFLAGS => set_flags(node, fd, arg),
+        FS_IOC_SETFLAGS | FS_IOC32_SETFLAGS => set_flags(node, arg),
         FS_IOC_FSGETXATTR => get_extended(node, arg),
         FS_IOC_FIEMAP => map(node, arg),
         FIBMAP => fibmap(node, arg),
@@ -54,8 +54,8 @@ fn get_extended(node: &VNode, arg: u64) -> Result<u64, i32> {
 }
 
 /// ioctl_iflags(2): the owner or CAP_FOWNER may change the flags, and only
-/// CAP_LINUX_IMMUTABLE the immutable and append-only ones.
-fn set_flags(node: &VNode, fd: i32, arg: u64) -> Result<u64, i32> {
+/// CAP_LINUX_IMMUTABLE the immutable and append-only ones. `ioctl` has asked the mount.
+fn set_flags(node: &VNode, arg: u64) -> Result<u64, i32> {
     let fs = &node.filesystem;
     let supported = fs.inode_flags();
     if supported == 0 {
@@ -64,9 +64,6 @@ fn set_flags(node: &VNode, fd: i32, arg: u64) -> Result<u64, i32> {
     let new = super::userptr::copy_from_user(arg as *const u32).map_err(fault)?;
     if new & !supported != 0 {
         return Err(EOPNOTSUPP);
-    }
-    if super::metadata::descriptor_entry(fd).map_err(fault)?.mount_flags().read_only {
-        return Err(EROFS);
     }
     let cred = crate::fs::permissions::Credentials::current(false).map_err(fault)?;
     // Bound contention so the call returns to signal delivery, as chmod does.

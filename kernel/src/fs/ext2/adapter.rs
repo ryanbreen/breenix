@@ -974,8 +974,11 @@ impl FileSystem for Ext2Adapter {
         // too, since the inode table would give it another incarnation.
         if let Some(held) = held {
             let incarnation = parent.object.key.incarnation;
-            let from = Arc::try_new(parent).ok()
-                .and_then(|parent| RemovedFrom::new(dir.into(), incarnation, name, Some(parent)));
+            let hold: Option<Arc<dyn core::any::Any + Send + Sync>> = match held.map.keeps_above(&parent.object.map) {
+                true => Arc::try_new(parent).ok().map(|parent| parent as _),
+                false => None,
+            };
+            let from = RemovedFrom::new(dir.into(), incarnation, name, hold);
             if let Some(from) = from {
                 held.map.set_removed(from);
             }

@@ -9,7 +9,7 @@
 pub mod rules;
 
 use crate::fs::namei::{FinalPart, Resolved, Target};
-use crate::fs::vfs::{gone, held_names::HeldName, names, NodeKind, VNode};
+use crate::fs::vfs::{gone, held_names::HeldName, mount, names, NodeKind, VNode};
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::ipc::shmem::{self, ShmFile, ShmObject};
 use crate::sync::SpinLock;
@@ -440,10 +440,18 @@ pub fn place(resolved: &Resolved<Vec<u8>>) -> Option<Place> {
     let name = resolved.final_name();
     match resolved.target {
         _ if resolved.held.is_some() => resolved.held.as_ref().and_then(held),
-        Target::Inode { ino, file_type, .. } => {
-            let mount = resolved.device()?;
-            let above = (resolved.parent != 0).then(|| Key::inode(mount, resolved.parent));
-            Some(Place::own(Key::inode(mount, ino), file_type == NodeKind::Directory).below(above, name))
+        Target::Inode { mount, ino, file_type } => {
+            let device = resolved.device()?;
+            let place = Place::own(Key::inode(device, ino), file_type == NodeKind::Directory);
+            if resolved.final_part == FinalPart::Name || mount::root_inode(mount.0) == Some(ino) {
+                return Some(place.below((resolved.parent != 0).then(|| Key::inode(device, resolved.parent)), name));
+            }
+            // The walk stands in the directory, and looked up no name of it.
+            let found = mount::filesystem(mount.0).and_then(|fs| names::parent_name(&*fs.open(ino)?));
+            Some(match found {
+                Ok((parent, name)) => place.below(Some(Key::node(&parent)), &name),
+                Err(_) => place,
+            })
         }
         Target::User { node: 0, .. } | Target::Absent { .. } => None,
         Target::User { mount, node, parent } => {
