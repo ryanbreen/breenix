@@ -3,7 +3,7 @@
 
 An elidable reschedule request (a thread queued under the target's run-queue
 lock, or a wake inbox entry) to an idle CPU whose idle loop is awake is posted
-and not sent as an SGI (`deliver_resched_sgi`, `note_cpu_left_idle`,
+and not sent as an SGI (`deliver_resched_sgi`, `idle_looks_again`, `note_cpu_left_idle`,
 `idle_mark_asleep`, `idle_mark_awake`, `set_cpu_idle` and `is_cpu_idle` in
 kernel/src/task/scheduler.rs). This test compiles those functions as they
 are, against a memory model in which each thread's plain stores wait in a
@@ -14,13 +14,15 @@ store-buffer drain order within a preemption bound. The run-queue lock is a
 word in that memory whose release waits in the holder's buffer.
 
 One CPU wakes a thread on an idle, awake CPU: queued under that CPU's
-run-queue lock, published to its wake inbox, or behind a request that is not
-elidable. The idle CPU runs the idle loop's order: poll, mark itself asleep
+run-queue lock, published to its wake inbox, behind a request that is not
+elidable, or queued while the idle CPU came for the lock and went round
+(`kick_owed`). A request for a thread that its CPU has already taken is not
+made at all (`work_waits_on`). The idle CPU runs the idle loop's order: poll, mark itself asleep
 and check for work with interrupts masked, wait for an interrupt, take it and
 check again. An interrupt may also arrive during the poll; its return runs a
 scheduling pass under the lock that runs the woken thread if it sees it and
 otherwise leaves idle for another thread. Every run must end with the woken
-thread run, or with an SGI pending at its CPU. Five seeded defects must each
+thread run, or with an SGI pending at its CPU. Seven seeded defects must each
 be caught, and the idle loop must keep the order this model assumes.
 """
 
@@ -260,7 +262,7 @@ static RESCHED_REQUESTED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(fals
 static QUEUED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 /// A wake inbox entry, published without the run-queue lock.
 static INBOX: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
-/// Work behind a request that is not elidable (an owed pass, a global path).
+/// Work behind a request that is not elidable (a global path).
 static OTHER: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 
 /// Which wake the waker makes: queued under the target's run-queue lock
@@ -269,6 +271,8 @@ static OTHER: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CP
 const QUEUED_WAKE: usize = 0;
 const INBOX_WAKE: usize = 1;
 const OTHER_WAKE: usize = 2;
+/// Queued like the first, with a pass owed to the idle CPU (`kick_owed`).
+const OWED_WAKE: usize = 3;
 static WAKE_KIND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(QUEUED_WAKE);
 
 /// The idle loop's gate (`idle_gate_state`): a posted request or queued work.
@@ -322,6 +326,12 @@ fn waker() {
             INBOX[IDLE].store(true, Ordering::Release);
             deliver_resched_sgi(IDLE, true);
         }
+        OWED_WAKE => {
+            rq_lock();
+            QUEUED[IDLE].store(true, Ordering::Release);
+            rq_unlock();
+            kick_owed(IDLE);
+        }
         _ => {
             OTHER[IDLE].store(true, Ordering::Release);
             deliver_resched_sgi(IDLE, false);
@@ -330,8 +340,8 @@ fn waker() {
 }
 
 /// An interrupt taken at a poll check. Its return runs a scheduling pass
-/// under the run-queue lock, which drains the inbox and reads the queue, runs
-/// the woken thread if it sees it, and otherwise commits the CPU to another
+/// under the run-queue lock, which drains the inbox and reads the queue, takes
+/// and runs the woken thread if it sees it, and otherwise commits the CPU to another
 /// thread: the CPU leaves idle (`set_cpu_idle`).
 fn interrupt_may_arrive() {
     let take = { let mut guard = lock(); let state = guard.as_mut().unwrap();
@@ -341,7 +351,10 @@ fn interrupt_may_arrive() {
     rq_lock();
     let sees = INBOX[IDLE].load(Ordering::Acquire) || QUEUED[IDLE].load(Ordering::Acquire)
         || OTHER[IDLE].load(Ordering::Acquire);
-    if !sees {
+    if sees {
+        QUEUED[IDLE].store(false, Ordering::Release);
+        INBOX[IDLE].store(false, Ordering::Release);
+    } else {
         set_cpu_idle(IDLE, false);
     }
     rq_unlock();
@@ -460,11 +473,23 @@ fn another_wake_survives_the_cpu_leaving_idle() {
 }
 """
 
+OWED = r"""
+/// `rq::kick_owed`, once the idle CPU has found the lock held.
+fn kick_owed(cpu: usize) {
+    if !idle_looks_again(cpu) { arch_impl::aarch64::gic::send_sgi(0, cpu as u8); }
+}
+
+#[test]
+fn an_owed_pass_is_never_lost() {
+    eprintln!("owed: {} schedules", explore(OWED_WAKE, 0) + explore(OWED_WAKE, 1));
+}
+"""
+
 START = "/// Per CPU, set while its idle loop"
 END_FN = "pub fn resched_sgi_counts()"
 # Functions outside that section the protocol also uses, extracted whole.
 EXTRA_FNS = ["fn post_resched_arm64(cpu: usize) {", "pub fn is_cpu_idle(cpu_id: usize) -> bool {",
-             "fn set_cpu_idle(cpu_id: usize, idle: bool) {"]
+             "fn set_cpu_idle(cpu_id: usize, idle: bool) {", "fn work_waits_on(target: usize) -> bool {"]
 
 MUTANTS = [
     ("the sender reads the idle loop's state without a fence",
@@ -487,6 +512,14 @@ MUTANTS = [
      "    if elidable {\n",
      "    if elidable || target < MAX_CPUS {\n",
      "another_wake_survives_the_cpu_leaving_idle"),
+    ("the sender takes a wake that is still in the inbox for taken",
+     " || wake_inbox_pending(target)\n",
+     "\n",
+     "an_inbox_wake_survives_the_cpu_leaving_idle"),
+    ("the owed pass is elided without a fence",
+     "    model_fence(Ordering::SeqCst);\n    let again",
+     "    let again",
+     "an_owed_pass_is_never_lost"),
 ]
 
 
@@ -498,7 +531,8 @@ def extract(source):
         at = source.index(head)
         text += "\n" + source[at:source.index("\n}\n", at) + 3]
     return (text.replace('#[cfg(target_arch = "aarch64")]\n', "")
-            .replace("core::sync::atomic::fence(", "model_fence("))
+            .replace("core::sync::atomic::fence(", "model_fence(")
+            .replace("rq::CPU_QUEUE_LEN[target].load(Ordering::Relaxed) != 0", "QUEUED[target].load(Ordering::Relaxed)"))
 
 
 def idle_loop_order():
@@ -530,7 +564,7 @@ def main():
     if not idle_loop_order():
         print("FAIL: idle_loop_arm64 no longer marks itself awake, polls, marks itself asleep, rechecks masked, waits and wakes, in that order")
         failed = True
-    section = extract(SCHEDULER.read_text())
+    section = extract(SCHEDULER.read_text()) + OWED
     with tempfile.TemporaryDirectory(prefix="resched-sgi-") as tmp:
         binary = build(HARNESS + section, tmp, "model")
         if subprocess.run([str(binary), "--test-threads=1", "--nocapture"]).returncode != 0:

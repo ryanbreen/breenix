@@ -537,6 +537,11 @@ fn inject_into_block_after_identifier(
     mutated
 }
 
+/// Whoever puts a packet into the queue either delivers the queue itself before it
+/// sleeps or returns to its program, or wakes the pump (DEV-780). This holds the one
+/// producer to asking `sender_delivers` which of the two it is; that the answer is
+/// right for each way in which a sender stops early is run, not read, by the
+/// `loopback_handoff` tests below.
 fn validate_pump_producer_seam_is_single(source: &str) -> Result<(), String> {
     let producers: Vec<_> = function_spans(source)
         .into_iter()
@@ -551,9 +556,44 @@ fn validate_pump_producer_seam_is_single(source: &str) -> Result<(), String> {
             producers.len()
         ));
     }
-    let body = &source[producers[0].open..=producers[0].close];
-    if !normalized_code(body).contains("wake_loopback_pump()") {
-        return Err("loopback producer does not wake kloopbackd".to_string());
+    let body = normalized_code(&source[producers[0].open..=producers[0].close]);
+    if !body.contains(
+        "kick_loopback_delivery(); if !sender_delivers() { crate::net::loopback_pump::wake_loopback_pump(); } Ok(())",
+    ) {
+        return Err("loopback producer does not wake kloopbackd for a sender that leaves its packet".to_string());
+    }
+    let drain = function_body(source, "drain_loopback_queue").ok_or("missing drain_loopback_queue")?;
+    if !normalized_code(drain).ends_with("leave_rest_to_pump(); }") {
+        return Err("a drain that gives up does not leave the rest to kloopbackd".to_string());
+    }
+    Ok(())
+}
+
+/// The two ends of a system call that `sender_delivers` counts on. Its way back to the
+/// program runs the work posted on its CPU, by the release that looks for it, and a
+/// CPU that leaves the thread instead wakes the pump for what it was to deliver.
+fn validate_a_call_ends_with_its_packets_delivered(
+    arm_exit: &str,
+    x86_exit: &str,
+    schedulers: [&str; 3],
+) -> Result<(), String> {
+    for (source, name) in [(arm_exit, "handle_el0_syscall"), (x86_exit, "rust_syscall_handler")] {
+        let body = function_body(source, name).ok_or_else(|| format!("missing {name}"))?;
+        if !normalized_code(body).ends_with("crate::per_cpu::preemption_release(); }") {
+            return Err(format!("{name} does not run the deferred work of its call"));
+        }
+    }
+    if normalized_code(function_body(arm_exit, "handle_el0_syscall").unwrap()).contains("Aarch64PerCpu::preemption_release") {
+        return Err("a return path of handle_el0_syscall leaves the deferred work of its call".to_string());
+    }
+    for source in schedulers {
+        if normalized_code(source)
+            .matches("if crate::net::loopback_queue_has_work() && crate::net::loopback_delivery_is_due_here() {")
+            .count()
+            != 1
+        {
+            return Err("a scheduling pass does not wake kloopbackd for what its CPU was to deliver".to_string());
+        }
     }
     Ok(())
 }
@@ -1710,6 +1750,162 @@ fn validate_cpu_pin_records_its_reason(source: &str) -> Result<(), String> {
 #[test]
 fn pump_producer_seam_is_single() {
     validate_pump_producer_seam_is_single(&net_source_text()).expect("single producer seam");
+}
+
+#[test]
+fn pump_producer_seam_validator_rejects_a_sender_that_wakes_nobody() {
+    let source = net_source_text();
+    for (old, new) in [
+        ("if !sender_delivers() {\n        crate::net::loopback_pump::wake_loopback_pump();\n    }\n", ""),
+        ("    leave_rest_to_pump();\n}\n\n/// Take back", "}\n\n/// Take back"),
+    ] {
+        assert_eq!(source.matches(old).count(), 1, "fixture mutation target must exist once: {old}");
+        assert!(validate_pump_producer_seam_is_single(&source.replacen(old, new, 1)).is_err());
+    }
+}
+
+#[test]
+fn a_call_ends_with_its_packets_delivered() {
+    let arm = repo_text("kernel/src/arch_impl/aarch64/syscall_entry.rs");
+    let x86 = repo_text("kernel/src/syscall/handler.rs");
+    let schedulers = ["kernel/src/task/scheduler.rs", "kernel/src/task/scheduler/rq.rs", "kernel/src/task/scheduler/rq/arm64.rs"]
+        .map(repo_text);
+    let check = |arm: &str| {
+        validate_a_call_ends_with_its_packets_delivered(arm, &x86, [&schedulers[0], &schedulers[1], &schedulers[2]])
+    };
+    check(&arm).expect("both ends of a call see to its packets");
+    let quiet = arm.replace("crate::per_cpu::preemption_release();", "Aarch64PerCpu::preemption_release();");
+    assert_ne!(quiet, arm);
+    assert!(check(&quiet).is_err());
+}
+
+/// The model of tests/fixtures/loopback_handoff.rs with the kernel's functions, and `cases` as its
+/// main function.
+fn loopback_handoff(edit: impl Fn(String) -> String, syscall_drains: u64, cases: &str) -> String {
+    let (net, pump, deferred) = (
+        repo_text("kernel/src/net/mod.rs"),
+        repo_text("kernel/src/net/loopback_pump.rs"),
+        repo_text("kernel/src/task/deferred_work.rs"),
+    );
+    let item = |source: &str, head: &str| {
+        let at = source.find(&format!("\n{head}")).unwrap_or_else(|| panic!("missing {head}")) + 1;
+        let end = if head.starts_with("const ") { ";\n" } else { "\n}\n" };
+        source[at..at + source[at..].find(end).unwrap() + end.len()].to_string()
+    };
+    let mut text = String::new();
+    for head in [
+        "pub(crate) fn kick_loopback_delivery(", "fn sender_delivers(", "pub(crate) fn loopback_delivery_is_due_here(",
+        "fn leave_rest_to_pump(", "struct LoopbackDrainGuard ", "impl LoopbackDrainGuard ",
+        "impl Drop for LoopbackDrainGuard ", "fn loopback_queue_depth(", "pub(crate) fn loopback_queue_has_work(",
+        "pub(crate) fn loopback_queue_is_empty(", "pub(crate) fn loopback_work_queued(", "pub(crate) fn loopback_work_done(",
+        "fn take_queued_loopback_packets(", "fn return_undelivered_loopback_packets(", "pub(crate) fn drain_loopback_rounds(",
+        "fn rearm_if_work_remains(", "pub fn loopback_drain_completed(", "pub fn drain_loopback_queue(", "fn withdraw_kick(",
+        "fn enqueue(",
+    ] {
+        text.push_str(&item(&net, head));
+    }
+    text.push_str("use task::deferred_work::DeferredKind;\n");
+    text.push_str(&item(&pump, "fn loopback_pump_fn(").replace("super::", ""));
+    text.push_str("pub mod deferred_work {\nuse super::per_cpu;\n#[derive(Clone, Copy, PartialEq)] pub enum DeferredKind { Timer, NetRx }\nimpl DeferredKind { pub fn as_nr(&self) -> u32 { *self as u32 } }\nconst EVERY_KIND: u32 = 3;\n");
+    for head in ["const RX_OWN", "pub fn post_deferred(", "pub(crate) fn withdrawable(", "pub(crate) fn withdraw(", "pub fn deferred_pending(", "fn posted(", "fn own_packets_only("] {
+        text.push_str(&item(&deferred, head));
+    }
+    // `Round::run`, for the one kind.
+    text.push_str("pub fn take_network_work() -> bool {\n    let due = deferred_pending(DeferredKind::NetRx);\n    per_cpu::clear_deferred(DeferredKind::NetRx.as_nr());\n    per_cpu::clear_deferred(RX_OWN);\n    due\n}\n}\n");
+    text.push_str(&format!("const MAX_SYSCALL_DRAINS: u64 = {syscall_drains};\nfn main() {{\n{cases}\n}}\n"));
+    let text = edit(text).replace("core::hint::spin_loop()", "spin_loop()");
+    let context_count = repo_root().join("kernel/src/arch_impl/context_count.rs");
+    repo_text("tests/fixtures/loopback_handoff.rs").replace("@CONTEXT_COUNT@", context_count.to_str().unwrap()) + &text
+}
+
+/// The sender of each case, and whether the pump is woken: never, always, or as the order has it.
+const LOOPBACK_SENDERS: [(&str, u64, &str); 9] = [
+    ("delivers", 64, "fn sends() { enter_syscall(); send(1, 1); drain_loopback_queue(); leave_syscall(); }
+        assert_eq!(explore(0, sends, nobody), (0, 0)); assert_eq!(explore(0, sends, answers), (0, 0));"),
+    ("budget", 1, "fn sends() { enter_syscall(); send(1, 3); drain_loopback_queue(); leave_syscall(); }
+        assert_eq!(explore(0, sends, nobody), (1, 1)); explore(0, sends, answers);"),
+    ("budget_then_sleeps", 1, "fn sends() { enter_syscall(); send(1, 3); drain_loopback_queue(); leave_processor(); }
+        assert_eq!(explore(0, sends, nobody), (1, 1)); explore(0, sends, answers);"),
+    ("lock_held", 1, "fn sends() { enter_syscall(); send(1, 0); drain_loopback_queue(); leave_processor(); }
+        fn holds() { step(); REGISTRY_HELD.store(true, Ordering::SeqCst); for _ in 0..3 { step(); }
+            REGISTRY_HELD.store(false, Ordering::SeqCst); wrote(); }
+        explore(0, sends, holds);"),
+    ("interrupts_off", 1, "fn sends() { arch_without_interrupts(|| send(1, 1)); }
+        assert_eq!(explore(0, sends, nobody), (1, 1)); explore(0, sends, answers); explore(0, sends, sends);"),
+    ("interrupt_handler", 1, "fn sends() { COUNT[me()].fetch_add(INTERRUPT_ONE, Ordering::SeqCst); send(1, 1);
+            COUNT[me()].fetch_sub(INTERRUPT_ONE, Ordering::SeqCst); }
+        explore(0, sends, nobody); explore(0, sends, answers);"),
+    ("nesting", 1, "fn sends() { enter_syscall(); per_cpu::preemption_hold(); send(1, 1); per_cpu::preemption_release(); leave_syscall(); }
+        assert_eq!(explore(0, sends, nobody), (0, 0)); assert_eq!(explore(0, sends, answers).0, 0);"),
+    ("thread_ends", 1, "fn sends() { enter_syscall(); send(1, 1); leave_processor(); }
+        explore(0, sends, nobody); explore(0, sends, answers);"),
+    ("interrupted", 64, "fn sends() { enter_syscall(); send(1, 1); drain_loopback_queue(); leave_syscall(); }
+        assert_eq!(explore(1, sends, nobody), (0, 0)); explore(1, sends, answers);"),
+];
+
+fn loopback_sender(name: &str) -> (u64, &'static str) {
+    let (_, drains, cases) = LOOPBACK_SENDERS.iter().find(|case| case.0 == name).unwrap();
+    (*drains, cases)
+}
+
+fn deliver_in_every_order(name: &str) {
+    let (drains, cases) = loopback_sender(name);
+    run_host_probe(&loopback_handoff(|text| text, drains, cases), &format!("loopback-handoff-{name}"));
+}
+
+#[test]
+fn loopback_handoff_wakes_no_pump_for_a_sender_that_delivers() {
+    deliver_in_every_order("delivers");
+    deliver_in_every_order("interrupted");
+}
+
+#[test]
+fn loopback_handoff_survives_a_used_up_budget() {
+    deliver_in_every_order("budget");
+    deliver_in_every_order("budget_then_sleeps");
+}
+
+#[test]
+fn loopback_handoff_survives_a_held_lock() {
+    deliver_in_every_order("lock_held");
+}
+
+#[test]
+fn loopback_handoff_survives_interrupts_off_and_an_interrupt_handler() {
+    deliver_in_every_order("interrupts_off");
+    deliver_in_every_order("interrupt_handler");
+}
+
+#[test]
+fn loopback_handoff_survives_nesting() {
+    deliver_in_every_order("nesting");
+}
+
+#[test]
+fn loopback_handoff_survives_the_end_of_the_thread() {
+    deliver_in_every_order("thread_ends");
+}
+
+/// The model finds a packet that nobody comes for.
+#[test]
+fn loopback_handoff_finds_each_lost_packet() {
+    for (name, old, new) in [
+        ("interrupts_off", "if !sender_delivers() {", "if false {"),
+        ("thread_ends", "crate::task::deferred_work::deferred_pending(DeferredKind::NetRx)", "false"),
+        ("interrupts_off", "if !loopback_queue_is_empty() {\n                scheduler::unblock_thread", "if false {\n                scheduler::unblock_thread"),
+    ] {
+        let (drains, cases) = loopback_sender(name);
+        let broken = |text: String| {
+            assert_eq!(text.matches(old).count(), 1, "fixture mutation target must exist once: {old}");
+            text.replace(old, new)
+        };
+        let lost = std::panic::catch_unwind(|| {
+            run_host_probe(&loopback_handoff(broken, drains, cases), &format!("loopback-handoff-lost-{name}"))
+        });
+        let said = lost.expect_err("the model lost no packet");
+        let said = said.downcast_ref::<String>().expect("a failed probe says why");
+        assert!(said.contains("LOST: sent"), "{name} with {new} failed for another reason: {said}");
+    }
 }
 
 #[test]
@@ -3833,10 +4029,9 @@ fn loopback_enqueue_owns_its_delivery() {
 #[test]
 fn loopback_enqueue_validator_rejects_a_missing_kick() {
     let source = repo_text("kernel/src/net/mod.rs");
-    let call =
-        "kick_loopback_delivery();\n    crate::net::loopback_pump::wake_loopback_pump();";
+    let call = "kick_loopback_delivery();\n    if !sender_delivers() {";
     assert!(source.contains(call), "fixture mutation target must exist");
-    let mutated = source.replacen(call, "crate::net::loopback_pump::wake_loopback_pump();", 1);
+    let mutated = source.replacen(call, "if !sender_delivers() {", 1);
     assert_ne!(mutated, source, "fixture mutation must apply");
     assert!(validate_loopback_enqueue_owns_its_delivery(&mutated).is_err());
 }

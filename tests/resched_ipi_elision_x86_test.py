@@ -58,6 +58,7 @@ HARNESS_EDITS = [
     ("            deliver_resched_sgi(IDLE, true);\n", "            deliver_resched_ipi_x86(IDLE, true);\n", 2),
     ("            deliver_resched_sgi(IDLE, false);\n", "            deliver_resched_ipi_x86(IDLE, false);\n", 1),
     ("        set_cpu_idle(IDLE, false);\n", "        publish_idle(IDLE, false);\n", 1),
+    ("            kick_owed(IDLE);\n", "            unreachable!(\"ARM64 alone owes a pass\");\n", 1),
 ]
 
 X86_MOCKS = r"""
@@ -91,6 +92,7 @@ SCHEDULER_ITEMS = [
     "fn resched_elided_x86(target: usize) -> bool {",
     "pub(super) fn note_cpu_left_idle(cpu: usize) {",
     "pub fn is_cpu_idle(cpu_id: usize) -> bool {",
+    "fn work_waits_on(target: usize) -> bool {",
 ]
 RQ_ITEMS = ["fn publish_idle(cpu: usize, idle: bool) {"]
 
@@ -144,7 +146,8 @@ def extract():
     text += "\n" + item(rq, RQ_ITEMS[0]).replace("CPU_IDLE[", "CPU_IS_IDLE[").replace("super::", "")
     text = (strip_cfg(text).replace("pub(super) fn", "fn")
             .replace("rq::idle_published(", "is_cpu_idle(")
-            .replace("core::sync::atomic::fence(", "model_fence("))
+            .replace("core::sync::atomic::fence(", "model_fence(")
+            .replace("rq::CPU_QUEUE_LEN[target].load(Ordering::Relaxed) != 0", "QUEUED[target].load(Ordering::Relaxed)"))
     return text
 
 
@@ -210,6 +213,8 @@ fn current_cpu_id_raw() -> usize { CPU.with(Cell::get) }
 mod rq { pub fn idle_published(cpu: usize) -> bool { cpu == 1 } }
 /// The local flag and the IRQ inbox: neither is written by a remote enqueue.
 fn is_resched_wanted() -> bool { false }
+/// The thread that CPU 0 queues is still there.
+fn work_waits_on(_: usize) -> bool { true }
 fn send_reschedule_vector_x86(_target: usize) { SENT.store(true, Ordering::SeqCst); }
 fn write_notices() {}
 #[allow(dead_code)]

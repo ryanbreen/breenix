@@ -6,10 +6,10 @@
 //! test counts the passes the pump makes while the test thread sleeps. A pump
 //! that polls makes passes when no packet is queued.
 //!
-//! Traffic makes passes too. A queued loopback packet wakes the pump from
-//! `enqueue_local_packet`, and again from the scheduler while the packet
-//! waits (`Scheduler::schedule`, and `rq.rs` and `rq/arm64.rs`, wake the pump
-//! whenever `loopback_queue_has_work`), so how many passes a packet costs
+//! Traffic makes passes too. A loopback packet whose sender does not deliver it
+//! itself wakes the pump from `enqueue_local_packet`, and one that its sender
+//! leaves behind wakes it from the scheduler (`Scheduler::schedule`, `rq.rs`, and
+//! `rq/arm64.rs`, by `loopback_delivery_is_due_here`), so how many passes a packet costs
 //! depends on how long it waits. A window therefore tells polling from
 //! traffic only when no loopback work existed in it: no packet in flight when
 //! it opened or when it closed, no packet queued during it, and no softirq

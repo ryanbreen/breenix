@@ -265,10 +265,14 @@ impl Dispatch {
             thread.lockup_progress.record_schedule_entry();
         }
         self.state().last_schedule_ticks = crate::time::get_ticks();
+        // Both kinds of request end with this pass. This CPU's own, left standing by a
+        // thread that blocks, would have the idle loop find work where there is none,
+        // and wait for an interrupt instead of looking out for the next wake.
         scheduler::RESCHED_REQUESTED[cpu].store(false, Ordering::Relaxed);
+        crate::per_cpu_aarch64::set_resched_wanted(false);
         self.resolve_pending_next_locked();
         apply_isr_wakeups(&mut self.0);
-        if crate::net::loopback_queue_has_work() {
+        if crate::net::loopback_queue_has_work() && crate::net::loopback_delivery_is_due_here() {
             let pump = crate::net::loopback_pump_tid();
             if pump != 0 {
                 match wake(&mut self.0, pump, Wake::Generic) {

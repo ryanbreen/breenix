@@ -459,7 +459,7 @@ static DISPATCH_OWED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }
 
 #[cfg(target_arch = "aarch64")]
 fn kick_owed(cpu: usize) {
-    if DISPATCH_OWED[cpu].load(Ordering::SeqCst) {
+    if DISPATCH_OWED[cpu].load(Ordering::SeqCst) && !super::idle_looks_again(cpu) {
         request_resched(cpu);
     }
 }
@@ -942,12 +942,6 @@ fn wake_target(source: &mut Held, tid: u64) -> Target {
             return Target::Hold(pin.cpu);
         }
         PINNED_HOLD_PEN_MIGRATED.fetch_add(1, Ordering::Relaxed);
-    }
-    // The loopback pump is for a packet that this CPU has just queued, and mostly delivers
-    // itself before the pump runs: here it takes a turn after that, and elsewhere another CPU
-    // would be woken to find nothing.
-    if tid == crate::net::loopback_pump_tid() {
-        return Target::Cpu(me, false);
     }
     Target::Cpu(least_loaded(me), false)
 }
@@ -1774,7 +1768,7 @@ pub(super) fn schedule(local: &mut Held) -> Option<(u64, u64)> {
     local.state().last_schedule_ticks = now;
     reclaim_stalled(local);
     apply_isr_wakeups(local);
-    if crate::net::loopback_queue_has_work() {
+    if crate::net::loopback_queue_has_work() && crate::net::loopback_delivery_is_due_here() {
         let pump = crate::net::loopback_pump_tid();
         if pump != 0 {
             match wake(local, pump, Wake::Generic) {

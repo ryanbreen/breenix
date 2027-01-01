@@ -764,7 +764,8 @@ const IDLE_POLL_NS: u64 = 50_000;
 /// path read. An `elidable` request is about a thread just queued on `target`
 /// under `target`'s run-queue lock (`rq::kick_queued`), or an entry just
 /// published to `target`'s wake inbox (`kick_wake_inbox`); its SGI is sent
-/// unless `target` is idle and awake. Other requests are sent.
+/// unless `target` is idle and awake. Other requests are sent. An elidable
+/// request for a thread that `target` has taken already is not made.
 ///
 /// While `target` stays idle, the elision is a store-buffer pair with
 /// `idle_mark_asleep`. Here: post, fence, read `IDLE_AWAKE`. There: clear
@@ -780,6 +781,10 @@ const IDLE_POLL_NS: u64 = 50_000;
 /// inbox (`note_cpu_left_idle`).
 #[cfg(target_arch = "aarch64")]
 fn deliver_resched_sgi(target: usize, elidable: bool) {
+    if elidable && !work_waits_on(target) {
+        RESCHED_SGI_ELIDED.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
     post_resched_arm64(target);
     if elidable {
         core::sync::atomic::fence(Ordering::SeqCst);
@@ -827,6 +832,20 @@ fn note_cpu_left_idle(cpu: usize) {
             cpu as u8,
         );
     }
+}
+
+/// aarch64: post a request to `target`, and say whether its idle loop takes it
+/// without an SGI: `deliver_resched_sgi`'s elision, for an idle CPU that came for
+/// its run queue's lock, found it held, and goes round to try again.
+#[cfg(target_arch = "aarch64")]
+fn idle_looks_again(target: usize) -> bool {
+    post_resched_arm64(target);
+    core::sync::atomic::fence(Ordering::SeqCst);
+    let again = IDLE_AWAKE[target].load(Ordering::Relaxed) && is_cpu_idle(target);
+    if again {
+        RESCHED_SGI_ELIDED.fetch_add(1, Ordering::Relaxed);
+    }
+    again
 }
 
 /// The idle loop on `cpu`, with interrupts masked, is about to check the gate
@@ -2790,6 +2809,10 @@ pub(super) fn request_resched_queued_x86(cpu: usize) {
 /// idle and awake (`resched_elided_x86`). Other requests are sent.
 #[cfg(target_arch = "x86_64")]
 fn deliver_resched_ipi_x86(target: usize, elidable: bool) {
+    if elidable && !work_waits_on(target) {
+        RESCHED_SGI_ELIDED.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
     RESCHED_REQUESTED[target].store(true, Ordering::Release);
     if elidable && resched_elided_x86(target) {
         return;
@@ -4322,7 +4345,7 @@ impl Scheduler {
         }
         self.observe_watched_exit_kicks();
 
-        if crate::net::loopback_queue_has_work() {
+        if crate::net::loopback_queue_has_work() && crate::net::loopback_delivery_is_due_here() {
             let pump_tid = crate::net::loopback_pump_tid();
             if pump_tid != 0 && self.unblock(pump_tid) == UnblockOutcome::Transitioned {
                 crate::net::record_loopback_pump_rearm_from_sched();
@@ -10922,10 +10945,12 @@ fn request_resched_arm64(cpu: usize) {
 
 /// `request_resched_arm64` for a thread just queued on `cpu` under its
 /// run-queue lock (`rq::kick_queued`): an awake idle `cpu` is not sent the SGI.
+/// The request is posted with it, once no lock is held: `cpu` may look out for
+/// work, and would come for a lock that this CPU has yet to release.
 #[cfg(target_arch = "aarch64")]
 pub(super) fn request_resched_queued_arm64(cpu: usize) {
-    post_resched_arm64(cpu);
     if cpu == current_cpu_id_raw() {
+        post_resched_arm64(cpu);
         set_resched_wanted();
     } else if cpu < online_cpus() {
         send_elidable_resched_outside_scheduler_lock(cpu);
@@ -11155,6 +11180,14 @@ fn drain_wake_inbox(cpu: usize, apply: impl FnMut(u64, u64)) {
 /// Whether `cpu`'s wake inbox holds entries (`note_cpu_left_idle`).
 fn wake_inbox_pending(cpu: usize) -> bool {
     WAKE_INBOXES.get(cpu).is_some_and(WakeInbox::has_work)
+}
+
+/// Whether a thread waits on `target`'s queue, as of its lock's last release, or
+/// a wake in its inbox. A caller that has just put one there and reads neither
+/// knows that it has been taken: a CPU that looks out for work is quicker than
+/// the request for it, which would only interrupt the thread it now runs.
+fn work_waits_on(target: usize) -> bool {
+    rq::CPU_QUEUE_LEN[target].load(Ordering::Relaxed) != 0 || wake_inbox_pending(target)
 }
 
 fn wake_inbox_pending_here() -> bool {

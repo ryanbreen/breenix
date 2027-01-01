@@ -612,17 +612,57 @@ pub fn loopback_softirq_raises() -> u64 {
     LOOPBACK_SOFTIRQ_RAISES.load(Ordering::Relaxed)
 }
 
-/// Hand the loopback queue to the NetRx softirq, which owns its delivery.
+/// Have the NetRx softirq deliver the loopback queue, should nobody do so first.
 ///
 /// This is the enqueue's own kick, and the one that does not depend on any
-/// scheduling decision: `device_irq_end()` runs pending softirqs on the way out of
-/// the next interrupt whenever the interrupted context was preemptible, so a
-/// queued loopback packet is delivered within a timer tick of being queued
-/// rather than whenever some unrelated thread next happens to drain.
+/// scheduling decision: the work runs at the end of the next interrupt on this
+/// CPU or of the system call that posted it, whichever comes first
+/// (`deferred_work`). A sender that delivers its packets before that takes it
+/// back (`drain_loopback_queue`).
 #[inline]
 pub(crate) fn kick_loopback_delivery() {
     LOOPBACK_SOFTIRQ_RAISES.fetch_add(1, Ordering::Relaxed);
-    crate::task::deferred_work::post_deferred(DeferredKind::NetRx);
+    crate::task::deferred_work::withdrawable(|| {
+        crate::task::deferred_work::post_deferred(DeferredKind::NetRx)
+    });
+}
+
+/// Whether what the running context has queued is delivered without the pump
+/// (DEV-780). Two kinds of sender see to that themselves:
+///
+/// * Deferred work: the kick posted its next run, which comes before it ends.
+/// * A program's system call: it delivers the queue, as a rule at once. If it
+///   stops early, its way back to the program runs the kick's work
+///   (`preemption_release`), and if it sleeps or ends instead, `schedule` finds
+///   that work posted and wakes the pump.
+///
+/// Nobody else has an end that runs the work: a kernel thread can go on for as
+/// long as it likes, with interrupts masked or not, and an interrupt handler may
+/// have come in on top of it.
+#[inline]
+fn sender_delivers() -> bool {
+    use crate::arch_impl::context_count::{DEFERRED_RUNNING, INTERRUPT_MASK, NMI};
+
+    // A preemptible call must not be moved while it reads its CPU's words.
+    crate::arch_without_interrupts(|| {
+        let count = crate::per_cpu::context_count();
+        count & (INTERRUPT_MASK | NMI) == 0
+            && (count & DEFERRED_RUNNING != 0 || crate::task::thread::current_in_syscall())
+    })
+}
+
+/// True when this CPU is still to deliver what a thread queued on it. Packets
+/// that wait while another CPU is to deliver them are no business of this one.
+#[inline]
+pub(crate) fn loopback_delivery_is_due_here() -> bool {
+    crate::task::deferred_work::deferred_pending(DeferredKind::NetRx)
+}
+
+/// Wake the pump for packets that the caller leaves in the queue.
+fn leave_rest_to_pump() {
+    if loopback_queue_has_work() {
+        crate::net::loopback_pump::wake_loopback_pump();
+    }
 }
 
 pub fn loopback_slow_deliveries() -> u64 {
@@ -899,13 +939,13 @@ fn rearm_if_work_remains() -> bool {
 /// context.
 ///
 /// Others can add packets for as long as they like, so this returns after
-/// `MAX_SYSCALL_DRAINS`. Each drain leaves what it did not deliver to the
-/// softirq (`rearm_if_work_remains`).
+/// `MAX_SYSCALL_DRAINS`, and leaves the rest to the pump.
 pub fn drain_loopback_queue() {
     let start = loopback_drain_completed();
     while loopback_drain_completed().wrapping_sub(start) < MAX_SYSCALL_DRAINS {
         let _ = drain_loopback_rounds(MAX_DRAIN_ROUNDS, LoopbackDrainSource::Syscall);
         if LOOPBACK_IN_FLIGHT.load(Ordering::Acquire) == 0 {
+            withdraw_kick();
             return;
         }
         while LOOPBACK_DRAIN_OWNER.load(Ordering::Acquire) != 0
@@ -916,12 +956,23 @@ pub fn drain_loopback_queue() {
         }
         core::hint::spin_loop();
     }
+    leave_rest_to_pump();
+}
+
+/// Take back the kick of packets that have been delivered.
+fn withdraw_kick() {
+    crate::per_cpu::preemption_hold();
+    crate::task::deferred_work::withdraw(|| {
+        LOOPBACK_IN_FLIGHT.load(Ordering::Acquire) != 0 || tcp::output_waits()
+    });
+    crate::per_cpu::preemption_release();
 }
 
 /// Drain loopback delivery from a general thread-context idle backstop.
 pub fn drain_loopback_from_idle() {
     IDLE_LOOPBACK_DRAIN_CALLS.fetch_add(1, Ordering::Relaxed);
     let _ = drain_loopback_rounds(MAX_DRAIN_ROUNDS, LoopbackDrainSource::Idle);
+    leave_rest_to_pump();
 }
 
 pub fn idle_loopback_drain_calls() -> u64 {
@@ -2126,7 +2177,9 @@ fn enqueue(
         LOOPBACK_QUEUE_DEPTH.store(queue.len(), Ordering::Release);
     }
     kick_loopback_delivery();
-    crate::net::loopback_pump::wake_loopback_pump();
+    if !sender_delivers() {
+        crate::net::loopback_pump::wake_loopback_pump();
+    }
     Ok(())
 }
 

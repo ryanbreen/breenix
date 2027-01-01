@@ -1777,6 +1777,17 @@ impl Drop for TrapTime {
     }
 }
 
+/// Whether the calling thread is a program's, in a system call: between the two
+/// ends of its `KillCustody`, without a lock. Its way out of the kernel then runs
+/// the deferred work posted on its CPU. Called with interrupts masked.
+#[inline]
+pub(crate) fn current_in_syscall() -> bool {
+    current_cpu_thread().is_some_and(|thread| {
+        thread.privilege == ThreadPrivilege::User
+            && thread.kill_custody.load(Ordering::Relaxed) & CUSTODY_COUNT != 0
+    })
+}
+
 /// The calling thread's lock-free signal words. None from a kernel thread.
 pub fn current_thread_signals() -> Option<&'static crate::signal::ThreadSignals> {
     current_cpu_thread().map(|thread| &*thread.signals)
