@@ -25,7 +25,9 @@ fn configured_breengel_clock_uses_only_page_and_frames_keep_their_render_epoch()
     assert!(body(provider, "pub fn wall_ns(").contains("if let Some(p) = page()"));
     assert!(!body(provider, "fn page(").contains("clock_gettime"));
     let facade = include_str!("../libs/breengel/src/clock.rs");
-    assert!(facade.contains("pub use libbreenix::ui_clock::*"));
+    assert!(facade.contains("pub use breengel_system::ui_clock::*"));
+    let system = include_str!("../libs/system/src/lib.rs");
+    assert!(system.contains("pub use libbreenix::{") && system.contains("ui_clock}"));
     let window = include_str!("../libs/breengel/src/window.rs");
     assert!(body(window, "pub fn acquire(").contains("crate::clock::stamp()"));
     assert!(body(window, "fn meta(").contains("m.epoch = stamp.epoch"));
