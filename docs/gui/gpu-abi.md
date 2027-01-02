@@ -187,6 +187,11 @@ created without it with EINVAL. Targets are B8G8R8A8 or R8G8B8A8; textures add R
 `max_width`. Buffers are 1 byte to 128 MiB.
 ENOMEM past 256 MiB of guest backing per process, or 12 screens if they are larger; EMFILE past 256 resource handles. A new resource is
 attached to every context of the process, and a new context to every resource.
+Every texel of a new target or texture is 0. The kernel writes that, on every backend, before the call
+returns the handle, and does not rely on what the device hands out: native backend 6 fills it on the copy
+engine, and backends 4 and 5 upload its zeroed backing. The kernel never gives a resource that one handle
+named to another handle, so each is made once and emptied once. A window's buffers are drawn opaque black
+when they are made.
 
 **`UPLOAD` (64 bytes):** `context: u64`, `resource: u64`, `x, y, width, height: u32` at 16, `pixels: u64`
 (address) at 32, `pixels_len: u64` at 40, `stride: u32` at 48, `source: u32` at 52, `purpose: u32` at 56,
@@ -574,8 +579,8 @@ its index is its position in the stream.
 | 7 | `PROBE` | `7, 24, routine, word, x0, y0, x1, y1, a0, …, a15`: draw one rectangle using `probe_int`; the sixteen input words are integer bit patterns |
 | 8 | `SCISSOR` | `8, 6, x0, y0, x1, y1`: intersect later draws with this half-open rectangle, until another SCISSOR or BEGIN; BEGIN restores the whole target |
 | 9 | `DRAW_PIPELINE` | [G5 parameterized draws](#g5-parameterized-draws) |
-| 10 | `PAINT` | one shape with a color, a gradient, a picture, a shadow, or a blur ([Paints and clips](#paints-and-clips)) |
-| 11 | `CLIP` | up to 8 boxes with round corners, whose coverage holds for what is drawn until the next `CLIP` or BEGIN |
+| 10 | `PAINT` | one shape with a color, a gradient, a picture, a shadow, or a blur ([Paints and clips](#paints-and-clips)); `COMPOSITE` refuses it |
+| 11 | `CLIP` | up to 8 boxes with round corners, whose coverage holds for what is drawn until the next `CLIP` or BEGIN; `COMPOSITE` refuses it |
 
 <!-- claim-lint:ok: Proposed interface requirements implementing docs/gui/gpu.md section 1.5. -->
 G4 defines PROBE and SCISSOR before their implementation. PROBE needs a current target and
@@ -805,7 +810,12 @@ On VirGL each source of a paint is a fragment program, which `tools/gpu-profile/
 with the ends that a pipeline gets where clips hold. A paint blends with a copy of the target, as the older blended pipelines
 do. What reads no target is mixed by the device under a clip, by the second colour. A context keeps one texture per target
 format for these copies, and its submissions share it, as the device runs them in order and each fills its part before it reads
-it. It is charged to the process as vertex storage is, and goes with the context.
+it. Every submission that uses it empties all of it first. It is charged to the process as vertex storage is, and goes with the
+context. Backend 5 makes a texture for the copies of each submission, and backend 6 keeps one for each target, and both are
+emptied in the same way.
+
+Neither command is for a scene: `COMPOSITE` ([414/19](#41419-composite-compositesubmit-112-bytes)) returns EINVAL for a stream
+that has a `PAINT` or a `CLIP` in its scene part, and sends nothing. The compositor draws its scene with the older commands.
 
 The layers of groups and of blurs are targets that `libgfx` creates, so they have a handle, a charge, and an end as every other
 target has. `device/nothing-old` of the suite looks for an earlier program's picture in new targets and layers.
@@ -985,7 +995,7 @@ Errors, exhaustively for the new path:
 | EFAULT 14 | Inaccessible descriptor/stream/parameter ranges or output. Preflight failure sends nothing. Post-send copyout race follows the explicit GPU exception below. | <!-- claim-lint:ok: Normative requirement adopted by B13 in docs/gui/breengel-gpu-rulings.md, not measured implementation acceptance. -->
 | EBUSY 16 | Another composite is already admitted; scene/destination is being read or used by a conflicting composition/ownership transition. Caller may wait in the library, killably. A target that is the current or saved scanout cannot be overwritten through this call. |
 | ENODEV 19 | GPU is not admitted. No resource work sent. |
-| EINVAL 22 | Bad layout/flags, wrong context/handle/kind/format/size, bad stream, attempted write through an alias, or illegal scene-to-scanout relation. Ordinary stream codes/index remain those in gpu-abi.md. |
+| EINVAL 22 | Bad layout/flags, wrong context/handle/kind/format/size, bad stream, attempted write through an alias, a command that is not for a scene (`DRAW_BUFFER`, `PROBE`, `PAINT`, or `CLIP`), or illegal scene-to-scanout relation. Ordinary stream codes/index remain those in gpu-abi.md. |
 | EDQUOT 122 | Existing submission work cap, validation code 12. Nothing sent; this errno is included in the window contract's errno list. | <!-- claim-lint:ok: Normative requirement adopted by B13 in docs/gui/breengel-gpu-rulings.md, not measured implementation acceptance. -->
 
 There is no ETIMEDOUT for this synchronous operation: its device waits use the core watchdog; hangs yield EIO, and signals EINTR. The existing 250 ms kill/wakeup, 2 s watchdog, 100 ms reset budget and 500 µs IRQ-masking limits bind. None of these waits holds the registry or core lock with IRQs masked. <!-- claim-lint:ok: Normative requirement adopted by B13 in docs/gui/breengel-gpu-rulings.md, not measured implementation acceptance. -->

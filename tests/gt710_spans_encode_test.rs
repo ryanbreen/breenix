@@ -226,7 +226,7 @@ fn spans_constants_match_virgl_and_sampler_two_has_its_own_tic_tsc() {
     let mut f=native::translate(w.as_slice(),&v).unwrap();
     assert_eq!(f.chunks.len(),6); // each command's destination snapshot precedes its draw
     let mut enc=virgl::encode::Enc::new();
-    virgl::encode::translate(&mut enc,&mut virgl::encode::Objects::new(),w.as_slice(),&v,virgl::encode::Extras {vertex_buffer:27,scratch:[20,0],data:21,data_width:8,flip_y:false,corrupt:None,suppress:None,swap:None});
+    virgl::encode::translate(&mut enc,&mut virgl::encode::Objects::new(),w.as_slice(),&v,virgl::encode::Extras {vertex_buffer:27,scratch:[20,0],clears:[false;3],data:21,data_width:8,flip_y:false,corrupt:None,suppress:None,swap:None});
     let mut constants=Vec::new();let mut uploads=Vec::new();
     for chunk in enc.finish().unwrap(){let mut at=0;while at<chunk.len(){let h=chunk.word(at);let n=(h>>16) as usize;
         if h&255==virgl::wire::ccmd::SET_CONSTANT_BUFFER {constants.push((at+3..at+1+n).map(|j|chunk.word(j)).collect::<Vec<_>>());}
@@ -236,6 +236,7 @@ fn spans_constants_match_virgl_and_sampler_two_has_its_own_tic_tsc() {
     assert_eq!(constants.len(),3);
     for (n,pair) in f.chunks.chunks_exact(2).enumerate(){
         assert_eq!(pair[0].copy,Some((19,20,[n as u32+1,1,1,1,n as u32+1,1])));
+        assert_eq!((pair[0].clears,pair[1].clears),(n==0,false),"the copy is emptied before the frame's first use of it");
         let p=packets(&pair[1].words);
         let cb=&p.iter().find(|(m,_)|*m==0x2380).unwrap().1;
         let actual=u32s(&f.data[cb[2] as usize..cb[2] as usize+128]);

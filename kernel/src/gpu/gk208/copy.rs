@@ -184,12 +184,17 @@ pub struct Linear {
 enum Surface { Tiled(Image, [u32; 2]), Pitch(Linear) }
 #[derive(Clone, Copy)]
 struct Blit { src: Surface, dst: Surface, width: u32, height: u32, bpp: u32 }
-/// At most two non-pipelined launches. The sole completion follows both.
+/// At most one fill and two copies, each a non-pipelined launch. The sole completion follows them.
 #[derive(Clone, Copy)]
 pub struct Plan { copies: [Option<Blit>; 2], zero: Option<Image>, stale_fence: bool }
 #[derive(Clone, Copy, Default)]
 pub struct Extras { pub skip: bool, pub stale_fence: bool }
 impl Plan {
+    /// The same copies, into an image that is 0 everywhere else: one fill goes before them.
+    pub fn into_empty(mut self, image: Image) -> Result<Self, &'static str> {
+        self.zero = zero(image)?.zero;
+        Ok(self)
+    }
     /// Apply one request's controls to its engine work before publication.
     pub fn with_extras(mut self, x: Extras) -> Self {
         if x.skip { self.copies = [None, None]; self.zero = None; }

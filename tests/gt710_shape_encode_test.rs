@@ -66,7 +66,7 @@ fn shape_constants_programs_and_clipped_quads_match_shared_encoder() {
         assert_eq!(packets.iter().find(|(m,_)| *m == 0x214c).unwrap().1, [gprs]);
         let cb = &packets.iter().find(|(m,_)| *m == 0x2380).unwrap().1;
         let mut enc = virgl::encode::Enc::new();
-        virgl::encode::translate(&mut enc, &mut virgl::encode::Objects::new(), words.as_slice(), &View, virgl::encode::Extras { vertex_buffer: 27, scratch: [0;2], data: 0, data_width: gpu_abi::gk208::MAX_2D_SIZE, flip_y: false, corrupt: None, suppress: None, swap: None });
+        virgl::encode::translate(&mut enc, &mut virgl::encode::Objects::new(), words.as_slice(), &View, virgl::encode::Extras { vertex_buffer: 27, scratch: [0;2], clears: [false;3], data: 0, data_width: gpu_abi::gk208::MAX_2D_SIZE, flip_y: false, corrupt: None, suppress: None, swap: None });
         let mut virgl_constants = Vec::new();
         for chunk in enc.finish().unwrap() { let mut at = 0; while at < chunk.len() { let h = chunk.word(at); let n = (h >> 16) as usize; if h & 255 == virgl::wire::ccmd::SET_CONSTANT_BUFFER { virgl_constants = (at+3..at+1+n).map(|j| chunk.word(j)).collect(); } at += 1+n; } }
         assert_eq!(virgl_constants.len(), 32);

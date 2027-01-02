@@ -256,21 +256,27 @@ impl World {
         let mut enc = encode::Enc::new();
         let mut objects = encode::Objects::new();
         encode::translate(&mut enc, &mut objects, words, &*self, encode::Extras {
-            vertex_buffer: VERTICES, scratch: SCRATCH, data: DATA, data_width: DATA_WIDTH, flip_y: false, corrupt: None, suppress: None, swap: None });
-        for id in SCRATCH {
-            // What an earlier submission left there.
+            vertex_buffer: VERTICES, scratch: SCRATCH, clears: [true; 3], data: DATA, data_width: DATA_WIDTH, flip_y: false, corrupt: None, suppress: None, swap: None });
+        for id in SCRATCH.into_iter().chain([DATA]) {
+            // What an earlier submission left there, or a texture's storage before it was made.
             self.images.insert(id, Image { target: true, format: format::B8G8R8A8, width: 64, height: 64, pixels: vec![[0xee, 0x11, 0xdd, 0x77]; 64 * 64] });
         }
         let (mut vertices, mut constants, mut texts) = (vec![0u32; 1 << 18], Vec::new(), BTreeMap::<u32, Vec<u32>>::new());
         let (mut surfaces, mut views, mut blends) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
         let (mut slots, mut program, mut blending, mut target) = ([0u32; 3], None, false, 0u32);
         let (mut drawn, mut copies, mut copying) = (Vec::new(), 0, false);
+        let mut own = SCRATCH.into_iter().chain([DATA]).collect::<std::collections::BTreeSet<_>>();
         for chunk in enc.finish().unwrap() {
             let mut at = 0;
             while at < chunk.len() {
                 let head = chunk.word(at);
                 let w: Vec<u32> = (at + 1..at + 1 + (head >> 16) as usize).map(|k| chunk.word(k)).collect();
                 at += 1 + w.len();
+                if matches!(head & 255, ccmd::DRAW_VBO | ccmd::RESOURCE_COPY_REGION) {
+                    for id in core::mem::take(&mut own) {
+                        assert!(self.images[&id].pixels.iter().all(|&p| p == [0; 4]), "{id} holds what was there before");
+                    }
+                }
                 match (head & 255, head >> 8 & 255) {
                     (ccmd::CREATE_OBJECT, obj::SHADER) => texts.entry(w[0]).or_default().extend_from_slice(&w[5..]),
                     (ccmd::CREATE_OBJECT, obj::SURFACE) => { surfaces.insert(w[0], w[1]); }
@@ -342,7 +348,7 @@ impl World {
                 }
             }
         }
-        for id in SCRATCH { self.images.remove(&id); }
+        for id in SCRATCH.into_iter().chain([DATA]) { self.images.remove(&id); }
         (drawn, copies)
     }
 
@@ -732,7 +738,7 @@ fn a_damaged_stream_is_refused_or_translated() {
             taken += 1;
             let (mut enc, mut objects) = (encode::Enc::new(), encode::Objects::new());
             encode::translate(&mut enc, &mut objects, &words[..], &world, encode::Extras {
-                vertex_buffer: VERTICES, scratch: SCRATCH, data: DATA, data_width: DATA_WIDTH, flip_y: false, corrupt: None, suppress: None, swap: None });
+                vertex_buffer: VERTICES, scratch: SCRATCH, clears: [true; 3], data: DATA, data_width: DATA_WIDTH, flip_y: false, corrupt: None, suppress: None, swap: None });
             assert!(enc.finish().is_some(), "{words:?}");
         }
         taken

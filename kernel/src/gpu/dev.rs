@@ -420,7 +420,7 @@ pub fn transfer_to_host(tag: Tag, ctx: u32, fence: u64, id: u32, backing: Arc<Pa
 }
 
 /// Initialize a fresh image before its handle is visible. Native CE fills a
-/// constant; ARM VirGL uses the zeroed attached backing through its upload path.
+/// constant; the others upload the zeroed attached backing.
 #[allow(clippy::too_many_arguments)]
 pub fn initialize_image(tag: Tag, ctx: u32, fence: u64, id: u32, backing: Arc<Pages>,
     x: u32, y: u32, w: u32, h: u32, offset: u64, stride: u32,

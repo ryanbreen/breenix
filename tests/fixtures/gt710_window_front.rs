@@ -167,7 +167,7 @@ mod encode {
     pub trait Bindings{fn target(&self,h:u64)->Option<TargetRes>;fn source(&self,h:u64)->Option<SourceRes>;fn buffer_rect(&self,h:u64,o:u64)->[i32;4];fn buffer_word(&self,h:u64,o:u64)->u32;}
     pub struct Enc;
     impl Enc{pub fn new()->Self{Self}pub fn finish(self)->Option<Vec<()>>{Some(vec![()])}pub fn completion_read(&mut self,_:u32,_:u32){panic!("native fixture entered a QEMU completion drain")}}
-    pub struct Extras{pub vertex_buffer:u32,pub scratch:[u32;2],pub data:u32,pub data_width:u32,pub flip_y:bool,pub corrupt:Option<u64>,pub suppress:Option<u64>,pub swap:Option<(usize,u64)>}
+    pub struct Extras{pub vertex_buffer:u32,pub scratch:[u32;2],pub clears:[bool;3],pub data:u32,pub data_width:u32,pub flip_y:bool,pub corrupt:Option<u64>,pub suppress:Option<u64>,pub swap:Option<(usize,u64)>}
     pub fn translate(_: &mut Enc,_:&mut Objects,_:&[u32],_:&impl Bindings,_:Extras){}
 }
 mod svga {pub mod encode{

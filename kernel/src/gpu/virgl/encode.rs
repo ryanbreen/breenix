@@ -492,6 +492,19 @@ fn clip_coord(p: u32) -> u32 {
 }
 
 /// Draw into `surface`: framebuffer and viewport.
+/// The surface by which resource `id` is drawn into, made on first use. None is for want of memory, which `enc` has noted.
+fn surface_of(enc: &mut Enc, o: &mut Objects, id: u32, format: u32) -> Option<u32> {
+    if let Some(&s) = o.surfaces.get(&id) { return Some(s); }
+    let s = o.take();
+    // CREATE_OBJECT SURFACE: handle, resource, format, level 0, layers 0.
+    enc.cmd(ccmd::CREATE_OBJECT, obj::SURFACE, &[s, id, format, 0, 0]);
+    if o.surfaces.try_insert(id, s).is_err() {
+        enc.oom = true;
+        return None;
+    }
+    Some(s)
+}
+
 fn bind_target(enc: &mut Enc, surface: u32, flip_y: bool) {
     // SET_FRAMEBUFFER_STATE: colour buffer count, depth surface (none), colour surfaces.
     enc.cmd(ccmd::SET_FRAMEBUFFER_STATE, 0, &[1, 0, surface]);
@@ -777,6 +790,8 @@ pub trait Bindings {
 pub struct Extras {
     pub vertex_buffer: u32,
     pub scratch: [u32; 2],
+    /// Which of `scratch` and `data` are emptied before the stream's first command.
+    pub clears: [bool; 3],
     pub data: u32,
     pub data_width: u32,
     pub flip_y: bool,
@@ -805,13 +820,19 @@ pub fn translate(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized), 
 
 /// As `translate`, in a reserved byte range of the context's reusable arena.
 pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized), b: &impl Bindings, x: Extras, vertex_offset: u32) -> Vec<u32> {
-    let Extras { vertex_buffer, scratch, data, data_width, flip_y, corrupt, mut suppress, swap } = x;
+    let Extras { vertex_buffer, scratch, clears, data, data_width, flip_y, corrupt, mut suppress, swap } = x;
     enc.begin_vertices();
     let mut written: Vec<u32> = Vec::new();
     let mut current: Option<TargetRes> = None;
     let mut current_handle = 0u64;
     let mut scissor = None;
     let mut corrupted = false;
+    let own = [(scratch[0], wire::format::B8G8R8A8_UNORM), (scratch[1], wire::format::R8G8B8A8_UNORM), (data, wire::format::R8G8B8A8_UNORM)];
+    for ((id, format), _) in own.into_iter().zip(clears).filter(|&(_, clear)| clear) {
+        let Some(surface) = surface_of(enc, o, id, format) else { return Vec::new() };
+        enc.cmd(ccmd::SET_FRAMEBUFFER_STATE, 0, &[1, 0, surface]);
+        enc.cmd(ccmd::CLEAR, 0, &[pipe::CLEAR_COLOR0, 0, 0, 0, 0, 0, 0, 0]);
+    }
     // Pack each distinct crossing buffer once, before any draw can sample it.
     let mut tables = [(0u64, 0u32, 0u32); gpu_abi::limits::BUFFERS];
     let mut table_count = 0;
@@ -870,19 +891,7 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                     corrupted = true;
                 }
                 if let Some(t) = b.target(handle) {
-                    let surface = match o.surfaces.get(&t.id) {
-                        Some(&s) => s,
-                        None => {
-                            let s = o.take();
-                            // CREATE_OBJECT SURFACE: handle, resource, format, level 0, layers 0.
-                            enc.cmd(ccmd::CREATE_OBJECT, obj::SURFACE, &[s, t.id, t.format, 0, 0]);
-                            if o.surfaces.try_insert(t.id, s).is_err() {
-                                enc.oom = true;
-                                return Vec::new();
-                            }
-                            s
-                        }
-                    };
+                    let Some(surface) = surface_of(enc, o, t.id, t.format) else { return Vec::new() };
                     bind_target(enc, surface, flip_y);
                     if !written.contains(&t.id) {
                         if written.try_reserve(1).is_err() { enc.oom = true; return Vec::new(); }

@@ -495,6 +495,7 @@ impl Console {
                 encode::Extras {
                     vertex_buffer: self.vertices,
                     scratch: [self.scratch, 0],
+                    clears: [false; 3],
                     data: 0,
                     data_width: 0,
                     flip_y: FLIP_Y,

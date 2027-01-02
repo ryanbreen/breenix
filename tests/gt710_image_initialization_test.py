@@ -1,4 +1,4 @@
-"""Native image creation completes a zero-backing CE copy before publication."""
+"""Every new image is emptied by the kernel, on every device, before its handle exists."""
 from pathlib import Path
 import subprocess
 import sys
@@ -14,16 +14,15 @@ class ImageInitialization(unittest.TestCase):
     def test_native_creation_and_completion(self):
         source = (ROOT / 'kernel/src/gpu/mod.rs').read_text()
         create = item(source, 'fn op_resource_create(')
-        self.assertIn('initialize_native_image(', create,
-                      'native creation publishes uninitialized VRAM')
-        self.assertLess(create.index('dev::attach_backing'), create.index('initialize_native_image('))
-        self.assertLess(create.index('initialize_native_image('), create.index('let handle ='))
+        self.assertIn(' initialize_image(', create, 'creation publishes what the storage held')
+        self.assertLess(create.index('dev::attach_backing'), create.index(' initialize_image('))
+        self.assertLess(create.index(' initialize_image('), create.index('let handle ='))
         admission = create[create.index('dev::attach_backing'):create.index('let handle =')]
-        self.assertIn('if outcome.is_ok() && dev::backend() == abi::backend::GK208 && a.kind != kind::BUFFER {\n'
-                      '        outcome = initialize_native_image(', admission)
+        self.assertIn('    }\n    if outcome.is_ok() && a.kind != kind::BUFFER {\n'
+                      '        outcome = initialize_image(', admission)
         self.assertIn('let publish = outcome.is_ok() && c.procs.contains_key(&tgid);', create)
         self.assertLess(create.index('if publish {'), create.index('resources.insert_reserved(h, id)'))
-        helper = item(source, 'fn initialize_native_image(')
+        helper = item(source, 'fn initialize_image(')
         code = r'''
 extern crate alloc;
 use alloc::sync::Arc;
@@ -49,9 +48,9 @@ VRAM.with(|v|for row in 0..h as usize{v.borrow_mut()[row*16..row*16+w as usize*4
 let (answer,fence)=RESPONSE.with(Cell::get);Ok(Done{answer,fence})}
 HELPER
 fn main(){let backing=Arc::new(Pages(vec![0;256]));
-assert_eq!(initialize_native_image(42,backing.clone(),3,4,64),Ok(()));
+assert_eq!(initialize_image(42,backing.clone(),3,4,64),Ok(()));
 VRAM.with(|v|for row in v.borrow().chunks_exact(16){assert_eq!(&row[..12],&[0;12]);assert_eq!(&row[12..],&[0x55;4]);});
-for response in [(0x60000000,106),(0x60010000,107)]{RESPONSE.with(|r|r.set(response));assert_eq!(initialize_native_image(42,backing.clone(),3,4,64),Err(EIO));}}
+for response in [(0x60000000,106),(0x60010000,107)]{RESPONSE.with(|r|r.set(response));assert_eq!(initialize_image(42,backing.clone(),3,4,64),Err(EIO));}}
 '''.replace('HELPER', helper)
         with tempfile.TemporaryDirectory(prefix='gt710-image-init-') as tmp:
             p = Path(tmp)

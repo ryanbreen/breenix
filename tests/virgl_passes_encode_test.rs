@@ -94,7 +94,7 @@ fn meaning(words: &[u32]) -> Picture {
 fn device(words: &[u32]) -> (Picture, usize, usize) {
     let mut enc = encode::Enc::new();
     encode::translate(&mut enc, &mut encode::Objects::new(), words, &View, encode::Extras {
-        vertex_buffer: VERTICES, scratch: [SCRATCH; 2], data: 0, data_width: 1024, flip_y: false, corrupt: None, suppress: None, swap: None });
+        vertex_buffer: VERTICES, scratch: [SCRATCH; 2], clears: [false; 3], data: 0, data_width: 1024, flip_y: false, corrupt: None, suppress: None, swap: None });
     let (mut target, mut scratch, mut vertices, mut constants) = (blank(), blank(), vec![0u32; 1 << 18], Vec::new());
     let (mut draws, mut copies) = (0, 0);
     for chunk in enc.finish().unwrap() {
@@ -194,7 +194,7 @@ impl stream::Resolver for Wide {
 fn copied(words: &[u32]) -> Vec<Vec<u64>> {
     let mut enc = encode::Enc::new();
     encode::translate(&mut enc, &mut encode::Objects::new(), words, &Wide, encode::Extras {
-        vertex_buffer: VERTICES, scratch: [SCRATCH; 2], data: 0, data_width: 1024, flip_y: false, corrupt: None, suppress: None, swap: None });
+        vertex_buffer: VERTICES, scratch: [SCRATCH; 2], clears: [false; 3], data: 0, data_width: 1024, flip_y: false, corrupt: None, suppress: None, swap: None });
     let (mut sizes, mut drawn) = (Vec::<Vec<u64>>::new(), true);
     for chunk in enc.finish().unwrap() {
         let mut at = 0;

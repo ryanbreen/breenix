@@ -3969,11 +3969,10 @@ fn destroy_context(tgid: u64, handle: u64) -> bool {
     .unwrap_or(false)
 }
 
-/// A new native image must have texels initialized to 0 before its handle
-/// becomes visible. A storage acknowledgement alone leaves recycled VRAM intact.
-/// This CE initialization does not count as a caller's render or publish a frame.
-#[cfg(target_arch = "x86_64")]
-fn initialize_native_image(id: u32, backing: Arc<Pages>, width: u32, height: u32, pitch: u32) -> Result<(), i64> {
+/// Every texel of a new image is 0 before its handle becomes visible, because the kernel writes it, on every device: that
+/// the device has made the image says nothing about what its storage held before. This does not count as a caller's render
+/// or publish a frame.
+fn initialize_image(id: u32, backing: Arc<Pages>, width: u32, height: u32, pitch: u32) -> Result<(), i64> {
     backing.maintain(0, backing.bytes(), false);
     let (serial, fence) = with_core(|c| (c.serial(), c.device_fence())).ok_or(ENODEV)?;
     let request = dev::initialize_image(Tag::Sync(serial), 0, fence, id, backing,
@@ -4063,9 +4062,8 @@ fn op_resource_create(arg: u64, len: u64) -> Result<u64, i64> {
     if outcome.is_ok() {
         outcome = exec_ok(|t| dev::attach_backing(t, id, pages.clone()), 0, &[]).map(drop);
     }
-    #[cfg(target_arch = "x86_64")]
-    if outcome.is_ok() && dev::backend() == abi::backend::GK208 && a.kind != kind::BUFFER {
-        outcome = initialize_native_image(id, pages.clone(), width, height, pitch);
+    if outcome.is_ok() && a.kind != kind::BUFFER {
+        outcome = initialize_image(id, pages.clone(), width, height, pitch);
     }
     if outcome.is_ok() {
         outcome = (|| {
@@ -5140,12 +5138,16 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
         }
         at += words.word(at + 1) as usize;
     }
+    // The copies are emptied each time: they hold what the submission before left. The crossing table is written before it
+    // is read, so it is emptied when it is made.
+    let data_is_new = data_texture != 0 && with_core(|c| c.resources.get(&data_texture).is_some_and(|r| r.lost)).unwrap_or(true);
     let translate = |enc: &mut encode::Enc, objects: &mut encode::Objects| {
         if fixed_quads { enc.fixed_quads(); }
         encode::forget_surfaces(enc, objects, &stale);
         encode::translate_at(enc, objects, &words, &resolved, encode::Extras {
             vertex_buffer: vertex_buffer.unwrap_or(default_vb),
             scratch: copy_scratch,
+            clears: [copy_scratch[0] != 0, copy_scratch[1] != 0, data_is_new],
             data: data_texture,
             data_width,
             flip_y: FLIP_Y,
