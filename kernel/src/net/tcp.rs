@@ -1594,8 +1594,17 @@ impl TcpConnection {
             .saturating_sub(self.tx_buffer.fragment_count())
     }
 
-    /// Double the send buffer where it is what holds the sender back: it is
-    /// full, all but a short tail is on its way, and both windows would take
+    /// Whether a third of the send buffer is free, which is when poll tells of room, as
+    /// Linux's does. With less, a program that hears of it and sends with a call that
+    /// blocks could stand there until the peer reads, deaf to what the peer says.
+    fn tx_has_room(&self) -> bool {
+        let (held, pieces) = (self.tx_buffer.len(), self.tx_buffer.fragment_count());
+        let free = (self.snd_cap << self.tx_growth.doublings).saturating_sub(held);
+        self.tx_space() != 0 && 2 * free >= held && 2 * self.tx_fragment_space() >= pieces
+    }
+
+    /// Double the send buffer where it is what holds the sender back: poll tells of
+    /// no room, all but a short tail is on its way, and both windows would take
     /// more. One buffer goes per round trip, so over a long one a small buffer
     /// sets the rate, whatever the line takes. A connection keeps what it gained
     /// until the peer has acknowledged everything (`process_ack`).
@@ -1604,7 +1613,7 @@ impl TcpConnection {
         if self.tx_growth.doublings < TX_DOUBLINGS
             && self.snd_cap == DEFAULT_SNDBUF
             && self.srtt_ms >= TX_GROWS_FROM_MS
-            && self.tx_space() < usize::from(self.mss)
+            && !self.tx_has_room()
             && self.tx_buffer.len() - self.tx_sent < usize::from(self.mss)
             && self.tx_sent < windows
         {
@@ -1625,8 +1634,8 @@ impl TcpConnection {
     }
 
     /// Whether `tcp_send_permit` would answer now rather than have the sender
-    /// wait. When it would not, the wake that ends the wait is asked for here
-    /// too, since a poller never calls it.
+    /// wait, and has room to spare (`tx_has_room`). When it would not, the wake
+    /// that ends the wait is asked for here too, since a poller never calls it.
     fn send_ready(&mut self) -> bool {
         if !self.may_send_data() {
             return false;
@@ -1635,7 +1644,7 @@ impl TcpConnection {
             // It fails with ENOBUFS.
             return true;
         }
-        if self.tx_space() == 0 {
+        if !self.tx_has_room() {
             // The ACK that makes room tells the owner.
             return false;
         }
