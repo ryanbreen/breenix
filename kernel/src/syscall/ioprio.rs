@@ -53,7 +53,7 @@ impl Target {
     }
 
     fn priority(&self, row: &Process) -> u16 {
-        // A single-thread query reports the raw reset value. Group and user
+        // A single-thread query reports the raw value, also without a class. Group and user
         // queries compare effective priorities (tools/bcapture/ioprio.txt).
         // A zombie has released its I/O context (tools/bcapture/ioprio.txt).
         let raw = if row.is_terminated() {
@@ -61,7 +61,7 @@ impl Target {
         } else {
             row.ioprio
         };
-        if raw == NONE && !matches!(self, Self::Thread(_)) {
+        if raw >> IOPRIO_CLASS_SHIFT == NONE && !matches!(self, Self::Thread(_)) {
             (BE << IOPRIO_CLASS_SHIFT) | ((row.nice + 20) as u16 / 5)
         } else {
             raw
