@@ -64,6 +64,7 @@ impl Program {
     fn parse(text: &str) -> Program {
         let mut program = Program { instructions: vec![], immediates: vec![], temps: 0 };
         let mut declared = [false; 256];
+        let mut others = std::collections::BTreeSet::new();
         let mut open: Vec<usize> = Vec::new();
         for line in text.trim_end_matches('\0').lines().map(str::trim).filter(|l| !l.is_empty() && *l != "FRAG") {
             if let Some(range) = line.strip_prefix("DCL TEMP[") {
@@ -74,7 +75,13 @@ impl Program {
                 }
                 continue;
             }
-            if line.starts_with("DCL") { continue; }
+            if let Some(what) = line.strip_prefix("DCL ") {
+                let (file, rest) = what.split_once('[').unwrap();
+                let range = &rest[..rest.find(']').unwrap()];
+                let (from, to) = range.split_once("..").unwrap_or((range, range));
+                others.extend((from.parse::<usize>().unwrap()..=to.parse().unwrap()).map(|i| (file.to_string(), i)));
+                continue;
+            }
             if line.starts_with("IMM[") {
                 let values = line[line.find('{').unwrap() + 1..line.find('}').unwrap()].split(", ").map(|v| v.parse::<u32>().unwrap());
                 program.immediates.push(values.collect::<Vec<_>>().try_into().unwrap());
@@ -112,7 +119,21 @@ impl Program {
             program.instructions.push(Instruction { op: op.into(), saturate, to, from: operands.into_iter().map(operand).collect(), sampler, jump });
         }
         assert!(open.is_empty());
-        assert!(program.instructions.iter().flat_map(|i| i.from.iter().chain(i.to.iter().map(|t| &t.0))).all(|r| r.file != File::Temp || declared[r.index]));
+        // The host refuses a program that uses what it does not declare.
+        for r in program.instructions.iter().flat_map(|i| i.from.iter().chain(i.to.iter().map(|t| &t.0))) {
+            let has = |file: &str| others.contains(&(file.to_string(), r.index));
+            assert!(match r.file {
+                File::Temp => declared[r.index],
+                File::Immediate => r.index < program.immediates.len(),
+                File::Constant => r.by_address || has("CONST"),
+                File::Input => has("IN"),
+                File::Output => has("OUT"),
+                File::Address => has("ADDR"),
+            } && (!r.by_address || others.contains(&("ADDR".to_string(), 0))), "a register that is not declared, in\n{text}");
+        }
+        for i in program.instructions.iter().filter(|i| i.op == "TXF") {
+            assert!(["SAMP", "SVIEW"].iter().all(|file| others.contains(&(file.to_string(), i.sampler))));
+        }
         program
     }
 

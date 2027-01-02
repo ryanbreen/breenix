@@ -450,14 +450,17 @@ fn shader_text(enc: &mut Enc, handle: u32, kind: u32, source: &[u8], tokens: u32
 /// `tools/gpu-profile/paints.rs` wrote takes it from there. `None` when there is no memory for it.
 fn clipped_text(program: &Program, [declared, end]: [&Program; 2]) -> Option<Vec<u8>> {
     let name = b"OUT[0]";
+    // `solid`'s does not ask where its pixel is, and the end does.
+    let place = b"DCL IN[0], POSITION, LINEAR\n";
     let text = program.text.strip_suffix(&[0]).unwrap_or(program.text);
     let lines = || text.split(|&b| b == b'\n').filter(|l| !l.is_empty() && *l != b"END");
     let outputs = text.windows(name.len()).filter(|w| w == name).count();
     let mut out = Vec::new();
-    out.try_reserve_exact(text.len() + 1 + outputs * paints::COLOR.len() + declared.text.len() + end.text.len()).ok()?;
+    out.try_reserve_exact(text.len() + 1 + place.len() + outputs * paints::COLOR.len() + declared.text.len() + end.text.len()).ok()?;
     let mut head = true;
     for line in lines() {
         if head && !line.starts_with(b"FRAG") && !line.starts_with(b"DCL") {
+            if !out.windows(place.len()).any(|w| w == place) { out.extend_from_slice(place); }
             out.extend_from_slice(declared.text);
             head = false;
         }
@@ -691,7 +694,7 @@ fn bind_programs(enc: &mut Enc, o: &mut Objects, bound: &mut Bound, want: Bound)
         if let Bound::Clipped(p) = want {
             let (declared, end) = &paints::ENDS[usize::from(gpu_abi::draw::blended(p))];
             match clipped_text(fp, [declared, end]) {
-                Some(text) => shader_text(enc, fs, fp.kind, &text, fp.tokens + end.tokens),
+                Some(text) => shader_text(enc, fs, fp.kind, &text, fp.tokens + 4 + end.tokens),
                 None => enc.oom = true,
             }
         } else {
