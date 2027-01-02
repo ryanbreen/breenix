@@ -926,8 +926,9 @@ pub fn r8_atlas() -> CaseResult {
         upload_all(ctx, atlas, format::R8, &img)?;
         for fmt in [format::B8G8R8A8, format::R8G8B8A8] {
             let t = scanout_target(fmt, 40, 12)?;
-            // The whole atlas, one cell of it, and a cell clipped by the atlas's edge.
-            let inst = [[1, 1, 1 + w as i32, 1 + h as i32, 0, 0], [2, 7, 10, 10, 8, 1], [30, 6, 40, 12, w as i32 - 4, 0]];
+            // The whole atlas, one cell of it, and a cell at the atlas's edge.
+            let (wide, high) = (w as i32, h as i32);
+            let inst = [[1, 1, 1 + wide, 1 + high, 0, 0], [2, 7, 10, 6 + high.min(4), 8, 1], [30, 6, 34, 6 + high, wide - 4, 0]];
             frame(ctx, &sampled_frame(t, BG, atlas, &inst))?;
             show(ctx, t)?;
             let mut model = Image::filled(fmt, 40, 12, &colour_bytes(BG));

@@ -705,7 +705,7 @@ fn filtered(inject: bool) -> CaseResult {
     let mut s = Vec::new();
     if let Some(o) = other {
         encode::begin(&mut s, o);
-        encode::draw_sampled(&mut s, pipeline::COPY, tex, &[[1, 1, 7, 5, 0, 0]]);
+        encode::draw_sampled(&mut s, pipeline::COPY, tex, &[[1, 1, 5, 5, 0, 0]]);
     }
     encode::begin(&mut s, t);
     encode::draw_sampled(
@@ -716,7 +716,7 @@ fn filtered(inject: bool) -> CaseResult {
             pipeline::COPY | 0x80000000
         },
         tex,
-        &[[1, 1, 7, 5, 0, 0]],
+        &[[1, 1, 5, 5, 0, 0]],
     );
     if inject {
         let r = gpu::tc_arm(24, 0, 0);
@@ -771,7 +771,7 @@ fn filtered(inject: bool) -> CaseResult {
     }
     let mut clean = Vec::new();
     encode::begin(&mut clean, t);
-    encode::draw_sampled(&mut clean, pipeline::COPY, tex, &[[1, 1, 7, 5, 0, 0]]);
+    encode::draw_sampled(&mut clean, pipeline::COPY, tex, &[[1, 1, 5, 5, 0, 0]]);
     let r = frame(run.ctx, &clean);
     if inject {
         let fired = fired(24);

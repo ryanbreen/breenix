@@ -1116,15 +1116,18 @@ pub fn fuzz_streams() -> CaseResult {
     pass()
 }
 
-/// One unit of `bounded-validation`'s mix, about 1 KiB: a draw, a buffer draw at a falling
-/// offset, a copy, a sampled draw, a shape, a coverage table of its own, and scissor fill.
+/// One unit of `bounded-validation`'s mix, about 2 KiB: a draw, a buffer draw at a falling
+/// offset, a sampled draw, a shape, a coverage table of its own, eight scissors, and shapes outside
+/// the target. Every 32nd has a copy: with one in each, the passes would be more than a stream may ask for.
 fn validation_unit(s: &mut Vec<u32>, f: &FuzzSet, buffer_slots: u32, i: u32, table: Option<(u64, u32, u32)>) {
     let start = s.len();
     encode::begin(s, f.target);
     encode::draw(s, pipeline::SOLID, RED, &[[0, 0, 2, 2], [1, 1, 3, 3]]);
     // 32-byte steps, falling: each buffer draw is its own snapshot range, named out of order.
     encode::draw_buffer(s, pipeline::SOLID, BLUE, f.buffer, 32 * (buffer_slots - 1 - i % buffer_slots), 1);
-    encode::copy(s, f.texture, [0, 0, 2, 2], f.target, [4, 4]);
+    if i % 32 == 0 {
+        encode::copy(s, f.texture, [0, 0, 2, 2], f.target, [4, 4]);
+    }
     encode::draw_sampled(s, pipeline::COPY, f.texture, &[[6, 6, 8, 8, 0, 0]]);
     let mut params = [0u32; 16];
     params[..3].copy_from_slice(&[4, 4, 2]);
@@ -1134,9 +1137,17 @@ fn validation_unit(s: &mut Vec<u32>, f: &FuzzSet, buffer_slots: u32, i: u32, tab
         params[..5].copy_from_slice(&[0, 0, 1, 1, offset]);
         abi::draw::encode(s, pipeline::COVERAGE_SPANS, GREEN, 0, buffer, data_bytes, &[abi::draw::Instance { rect: [0, 0, 1, 1], params }]);
     }
-    while (s.len() - start) < 500 {
+    for _ in 0..8 {
         s.extend_from_slice(&[stream::cmd::SCISSOR, 6, 0, 0, 8, 8]);
     }
+    shapes_outside(s, (500 - (s.len() - start)).div_ceil(20));
+}
+
+/// A draw of `count` shapes beside the 8 by 8 target: each is checked, and costs an instance alone.
+fn shapes_outside(s: &mut Vec<u32>, count: usize) {
+    let mut params = [0u32; 16];
+    params[..3].copy_from_slice(&[4, 4, 2]);
+    abi::draw::encode(s, pipeline::CIRCLE_FILL, GREEN, 0, 0, 0, &vec![abi::draw::Instance { rect: [8, 8, 9, 9], params }; count]);
 }
 
 /// A stream of about `bytes`, its units (2 KiB each) then one unknown command: refused at
@@ -1206,7 +1217,15 @@ pub fn bounded_validation() -> CaseResult {
     ensure(large_per <= 2.0 * small_per,
         || format!("16 MiB took {large_us} us ({large_per:.4} us a word), 1 MiB {small_us} us ({small_per:.4} us a word): more than twice the time per word"))?;
     // The 80 MiB maximum, refused at its last command within 1 s.
-    let mut max = filler(f.target, 8, 8, (80 << 20) - 8);
+    // It has as many instances as a stream may: as commands alone it would be too much work.
+    let mut shapes = Vec::new();
+    shapes_outside(&mut shapes, 16_384);
+    let bytes = (80 << 20) - 8;
+    let draws = (bytes - 4096) / (4 * shapes.len());
+    let mut max = filler(f.target, 8, 8, bytes - draws * 4 * shapes.len());
+    for _ in 0..draws {
+        max.extend_from_slice(&shapes);
+    }
     max.extend_from_slice(&[0x55AA, 2]);
     let start = now_ns();
     let (r, a) = gpu::submit(ctx, &max);
