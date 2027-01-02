@@ -25,6 +25,7 @@ class TerminalRender(unittest.TestCase):
         paint = (ROOT / 'userspace/programs/src/bterm/paint.rs').read_text()
         model = 'use paint::{Look, Paint};\nuse selection::Selection;\nmod paint {\n' + paint + '\n}\n' + model
         fixture = fixture.replace('SELECTION_PATH', str(ROOT / 'userspace/programs/src/bterm/selection.rs'))
+        fixture = fixture.replace('PRICE_PATH', str(ROOT / 'libs/libgfx/src/price.rs'))
         fixture = fixture.replace('RECT_PATH', str(ROOT / 'libs/libbui/src/rect.rs'))
         fixture = fixture.replace('// FONT_CODE', code).replace('// TERMINAL_CODE', model)
         with tempfile.TemporaryDirectory(prefix='bterm-render-') as directory:

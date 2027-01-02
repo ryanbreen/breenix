@@ -45,10 +45,24 @@ suite=[]
 ''')
             (path / 'system/lib.rs').write_text(f'''
 #[path="{ROOT}/libs/libbreenix/src/gpu.rs"] mod calls;
-pub mod gpu {{ pub use crate::calls::*; pub const BLENDS_IN_ORDER: bool = false; }}
+pub mod gpu {{
+    pub use crate::calls::*;
+    pub const BLENDS_IN_ORDER: bool = false;
+    pub mod abi {{ pub use gpu_abi::breengel::paint; pub use crate::calls::abi::*; }}
+    // The check here is the one of a device without paints.
+    pub fn paints() -> bool {{ false }}
+    pub fn steps(pipe: u32) -> Option<u64> {{ abi::stream::steps(pipe, false) }}
+    pub fn depth(pipe: u32) -> u64 {{ abi::stream::depth(pipe, false) }}
+}}
 #[path="{ROOT}/libs/system/src/shared/slot.rs"] pub mod slot;
 #[path="{ROOT}/libs/system/src/shared/memory.rs"] pub mod memory;
 #[path="{ROOT}/libs/system/src/shared/tree_page.rs"] pub mod tree_page;
+#[path="{ROOT}/libs/system/src/shared/font_file.rs"] mod font_file;
+pub mod fonts {{
+    pub use super::font_file::*;
+    pub fn holding(_: &str) -> Vec<FontFile> {{ Vec::new() }}
+    pub fn open(_: &std::path::Path) -> std::io::Result<FontBytes> {{ Err(std::io::ErrorKind::NotFound.into()) }}
+}}
 
 #[path="{ROOT}/libs/libbreenix/src/errno.rs"] pub mod errno;
 #[path="{ROOT}/tests/fixtures/blauncher_gpu_admission.rs"] mod host;

@@ -30,6 +30,7 @@ mod breengel_system {
     }
 }
 mod bgl {
+    pub mod paint { pub mod block { pub const SHAPE: usize = 20; } }
     #[derive(Clone, Copy, Debug, PartialEq)] pub struct Fence(pub usize);
     impl Fence {
         pub fn context(self) -> u64 { super::FENCES.lock().unwrap().0 }
@@ -44,7 +45,9 @@ mod bgl {
             Ok(Context { id: *made, target: 0, words: Vec::new() })
         }
         pub fn begin(&mut self, target: u64, _: u32, _: u32) { self.target = target; self.words.push(0); }
+        pub fn set_origin(&mut self, _: [i32; 2]) {}
         pub fn set_clip(&mut self, _: [i32; 4]) {}
+        pub fn round_clips(&mut self, _: &[[u32; paint::block::SHAPE]]) {}
         pub fn put(&mut self, word: u32) { self.words.push(word); }
         pub fn append(&mut self, words: &[u32]) { self.words.extend_from_slice(words); }
         pub fn commands(&self) -> &[u32] { &self.words }
@@ -64,7 +67,7 @@ mod surface {
     }
 }
 @DEVICE@
-fn shape(target: u64, word: u32) { keep(target, 8, 8, [0, 0, 8, 8], |c| c.put(word)).unwrap(); }
+fn shape(target: u64, word: u32) { keep(target, 8, 8, [0, 0], [0, 0, 8, 8], &[], |c| c.put(word)).unwrap(); }
 fn sent() -> Vec<(u64, Vec<u32>)> { std::mem::take(&mut *SENT.lock().unwrap()) }
 
 #[test]
