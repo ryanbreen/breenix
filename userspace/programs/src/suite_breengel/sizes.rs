@@ -14,6 +14,16 @@ const OUTLINE: i32 = 540;
 
 fn cpu_color(c: Color) -> cpu::color::Color { cpu::color::Color::rgb(c.r, c.g, c.b) }
 
+/// The rows of `surface`, in two halves: a readback of the largest window in one piece is, with what blending keeps
+/// of it, more than a process may hold on a screen of 2560 by 1600.
+fn read(surface: &Surface, w: usize, h: usize, pixels: &mut [u8]) -> Result<(), i64> {
+    let high = h.div_ceil(2);
+    for (n, rows) in pixels.chunks_mut(high * w * 4).enumerate() {
+        surface.read_rect([0, n * high, w, rows.len() / (w * 4)], rows, w * 4)?;
+    }
+    Ok(())
+}
+
 struct Window { w: i32, h: i32, device: Surface, reference: FrameBuf, got: Vec<u8> }
 
 impl Window {
@@ -32,7 +42,7 @@ impl Window {
         f(&mut self.device);
         let named = |e: i64| format!("{what} at {} x {}: error {e}", self.w, self.h);
         self.device.wait().map_err(named)?;
-        self.device.read(&mut self.got, self.w as usize * 4).map_err(named)
+        read(&self.device, self.w as usize, self.h as usize, &mut self.got).map_err(named)
     }
 
     fn both(&mut self, what: &str, f: impl FnOnce(&mut Surface), g: impl FnOnce(&mut FrameBuf)) -> Result<(), String> {
@@ -86,7 +96,7 @@ fn picture(w: usize, h: usize) -> Result<(Surface, FrameBuf), String> {
     shapes::fill_rects(&mut device, &stripes[..8], PAPER);
     shapes::clear_rects(&mut device, &stripes[8..]);
     let mut bytes = vec![0; w * h * 4];
-    device.wait().and_then(|()| device.read(&mut bytes, w * 4)).map_err(|e| format!("the picture: error {e}"))?;
+    device.wait().and_then(|()| read(&device, w, h, &mut bytes)).map_err(|e| format!("the picture: error {e}"))?;
     let mut reference = FrameBuf::new(w, h, cpu::framebuf::Format::BGRA_PREMULTIPLIED).map_err(|e| format!("the picture: {e:?}"))?;
     for (y, row) in bytes.chunks_exact(w * 4).enumerate() {
         reference.copy_row_from(0, y, row, w * 4);
