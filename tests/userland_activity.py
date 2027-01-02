@@ -23,10 +23,13 @@ def setUpModule():
         BIN = Path(os.environ["BU_BIN"]).resolve()
         return
     target = LAND / "target/fixture-root"
-    argv = ["cargo", "build", "--locked", "--features", FEATURES, "--target-dir", str(target)]
+    # By the manifest's path, which leads to this tree's libbreenix and its libraries. Cargo adds
+    # those to the lock file, so that it is not held to it.
+    argv = ["cargo", "build", "--manifest-path", str(LAND / "Cargo.toml"), "--features", FEATURES,
+            "--target-dir", str(target)]
     for package in PACKAGES:
         argv += ["-p", package]
-    subprocess.run(argv, cwd=LAND, check=True, capture_output=True)
+    subprocess.run(argv, cwd=LAND.parent, check=True, capture_output=True)
     BIN = target / "debug"
 
 
@@ -46,7 +49,8 @@ class Activity(unittest.TestCase):
                     path.write_text(item["text"])
 
     def command(self, tool, *args, check=True):
-        env = dict(os.environ, BREENIX_SYSROOT=".", SA_DIR=".", TZ="UTC")
+        # sa2 reports the day before, unless YESTERDAY says no.
+        env = dict(os.environ, BREENIX_SYSROOT=".", SA_DIR=".", TZ="UTC", YESTERDAY="no")
         env.pop("POSIXLY_CORRECT", None)
         return subprocess.run([BIN / tool, *args], cwd=self.root, env=env,
                               check=check, capture_output=True, text=True, timeout=5)
@@ -62,7 +66,8 @@ class Activity(unittest.TestCase):
         self.assertEqual(disk[i+1:i+3], ["10.00", "100.00"])
         rows = self.output("pidstat", "-urd", "-p", "1").splitlines()
         self.assertEqual([x.split()[3:-1] for x in rows if x.endswith(" init")], [
-            "10.00 0.00 0.00 0.00 10.00 0".split(),
+            # The recorded tree tells neither the time that the task waited nor its processor.
+            "10.00 0.00 0.00 - 10.00 -".split(),
             "0.70 0.30 12 8 0.20".split(),
             "0.20 0.05 0.00 0".split(),
         ])
@@ -72,7 +77,9 @@ class Activity(unittest.TestCase):
         self.assertIn("utime: 100", self.output("prtstat", "-r", "1"))
         batch = self.output("irqtop", "-b", "-n", "1", "-c", "never",
                             "-s", "TOTAL", "-o", "IRQ,TOTAL,DELTA")
-        self.assertEqual(batch.split(), "IRQ TOTAL DELTA 7 45 0 4 42 0".split())
+        # A line above the table tells the sums, the host, and the time.
+        self.assertIn("total: 87 ", batch.splitlines()[0])
+        self.assertEqual(" ".join(batch.splitlines()[1:]).split(), "IRQ TOTAL DELTA 7 45 0 4 42 0".split())
 
     def archive(self):
         self.output("sa1", "--boot")
@@ -89,10 +96,10 @@ class Activity(unittest.TestCase):
 
     def test_daily(self):
         report = self.output("sar", "-C", "-urd", "-f", self.archive())
-        for text in ("LINUX RESTART", "Sleep mode", "marker"):
+        for text in ("LINUX RESTART", "LINUX SLEEP MODE", "marker"):
             self.assertIn(text, report)
-        # kB columns are whole numbers, as the reference prints them.
-        for text in (" 200 0 800 80.00 ", " 900 0 100 10.00 "):
+        # kB columns are whole numbers, as the reference prints them. The tree has no MemAvailable.
+        for text in (" 200 - 800 80.00 ", " 900 - 100 10.00 "):
             self.assertIn(text, " ".join(report.split()))
         self.output("sa2", "-A")
         daily, = self.root.glob("sar*")
@@ -103,13 +110,14 @@ class Activity(unittest.TestCase):
 
     def test_average(self):
         report = self.output("sar", "-r", "-f", self.archive())
-        self.assertIn("Average: 550 0 450 45.00 ", " ".join(report.split()))
+        self.assertIn("Average: 550 - 450 45.00 ", " ".join(report.split()))
 
     def test_unavailable(self):
         (self.proc / "1/io").unlink()
-        for args in ([], ["-p", "1"]):
-            self.assertIn("-1.00 -1.00 -1.00 0 init",
-                          " ".join(self.output("pidstat", "-d", *args).split()))
+        # As the reference does, it lists such a task only when it is asked for.
+        self.assertNotIn("init", self.output("pidstat", "-d"))
+        self.assertIn("-1.00 -1.00 -1.00 0 init",
+                      " ".join(self.output("pidstat", "-d", "-p", "1").split()))
 
     def test_cpu_selection(self):
         for option in ("-x", "-p", "sda"):
@@ -161,7 +169,7 @@ class Activity(unittest.TestCase):
             file.truncate(16 * 1024 * 1024 + 1)
         result = self.command("lsirq", "-i", table, check=False)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("too large", result.stderr)
+        self.assertIn("larger than 16 MiB", result.stderr)
 
 
 if __name__ == "__main__":
