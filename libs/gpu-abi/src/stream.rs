@@ -7,7 +7,8 @@
 
 use crate::breengel::stream as shared;
 #[cfg(feature = "alloc")]
-use crate::{limits, pipeline};
+use crate::limits;
+use crate::pipeline;
 pub use shared::{clip, clipped, copy_overlaps, encode, Plan, Refusal, Resolver, SourceInfo, TargetInfo, Words};
 
 /// Command codes.
@@ -25,6 +26,26 @@ pub mod error {
     pub const BAD_PROBE: u32 = 18;
 }
 
+/// The steps of work of one pixel of a pipeline (of a texel for `BOX_FILTER`, and of a crossing for `COVERAGE_SPANS`): what
+/// BreenGL's other systems count, or more where VirGL was measured to take longer, so that no stream that the limits let
+/// through comes near the watchdog's time (`docs/gui/gpu-abi.md`).
+pub fn steps(pipe: u32) -> Option<u64> {
+    match pipe {
+        pipeline::GRADIENT_V => Some(32),
+        pipeline::BITMAP_TEXT | pipeline::LINE => Some(8),
+        _ => crate::draw::steps(pipe),
+    }
+}
+/// What a rectangle counts beside that for each texel or crossing of its deepest pixel, for the same reason: a host's GPU
+/// waits for one of them before it comes to the next.
+pub fn depth(pipe: u32) -> u64 {
+    match pipe {
+        pipeline::BOX_FILTER => 32,
+        pipeline::COVERAGE_SPANS => 2048,
+        _ => 0,
+    }
+}
+
 /// What Breenix's check has of its own. `PAINTS` says whether the backend draws `PAINT` and `CLIP`.
 #[cfg(feature = "alloc")]
 struct Breenix<const PAINTS: bool>;
@@ -32,6 +53,12 @@ struct Breenix<const PAINTS: bool>;
 impl<const PAINTS: bool> shared::Rules for Breenix<PAINTS> {
     const PIXEL: u64 = limits::PIXEL;
     const PAINTS: bool = PAINTS;
+    fn steps(pipe: u32) -> Option<u64> {
+        steps(pipe)
+    }
+    fn depth(pipe: u32) -> u64 {
+        depth(pipe)
+    }
     const PIPELINES: u32 = if PAINTS { pipeline::COUNT } else { pipeline::SHARED };
     const OWN_PIPELINE: Option<u32> = Some(pipeline::PROBE_INT);
     fn command(code: u32, length: usize, has_target: bool, word: &dyn Fn(usize) -> u32) -> Result<([i32; 4], u64), u32> {
