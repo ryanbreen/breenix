@@ -400,6 +400,10 @@ fn picture() -> String {
         FLR e.zw, e
         MUL e.zw, e, size.xxxy
         ADD e.xy, e.xy, -e.zw
+        // A host may divide less exactly, and come to the next lower number for a place where the picture begins again.
+        SGE k.xy, e, size
+        MUL e.zw, k.xxxy, size.xxxy
+        ADD e.xy, e.xy, -e.zw
         ENDIF
         MAX e.xy, e, -1
         MIN e.xy, e, size

@@ -594,6 +594,24 @@ impl Random {
         draw::encode(out, pipe, color, texture.into(), 0, 0, &instances);
     }
 
+    fn damage(&mut self, words: &mut Vec<u32>) {
+        for _ in 0..self.within(1, 2) {
+            if words.is_empty() { return; }
+            let at = self.next() as usize % words.len();
+            match self.next() % 9 {
+                0 => words.truncate(at),
+                1 => words.insert(at, self.color()),
+                2 => { words.remove(at); }
+                3 => { let to = (at + self.within(1, 24) as usize).min(words.len()); words.extend_from_within(at..to) }
+                4 => words[at] = self.color(),
+                5 => words[at] ^= 1 << (self.next() % 32),
+                6 => words[at] = self.of(&[0, 1, u32::MAX, i32::MAX as u32, i32::MIN as u32, 1 << 16, 1 << 14]),
+                7 => words[at] = self.within(-70, 70) as u32,
+                _ => words[at] = self.of(&words[..]),
+            }
+        }
+    }
+
     fn stream(&mut self, world: &World) -> Vec<u32> {
         let mut words = Vec::new();
         let mut target = self.of(&[1, 2, 3]);
@@ -695,6 +713,33 @@ fn every_pixel_of_a_paint_and_of_a_clip_is_the_references() {
     println!("{taken} streams, {pixels} pixels, {apart:?} apart by one and by more; paints {paints:?}, clipped {clipped:?}");
     assert!(paints.iter().all(|&n| n > 5) && [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16, 17].iter().all(|&i| clipped[i] > 0));
     assert_eq!(apart, [0, 0]);
+}
+
+/// A stranger's streams, two of three with damage: the check refuses each or lets the encoder have it, which translates all
+/// that it gets. `CHECKS` is how many, for each of eight threads.
+#[test]
+fn a_damaged_stream_is_refused_or_translated() {
+    let checks: usize = std::env::var("CHECKS").map_or(3_000, |n| n.parse().unwrap());
+    let some = |seed: u64| {
+        let mut random = Random((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let world = world(&mut random);
+        let mut taken = 0;
+        for n in 0..checks {
+            let mut words = random.stream(&world);
+            if n % 3 != 0 { random.damage(&mut words); }
+            let Ok(plan) = stream::validate_paints(&words[..], &world) else { continue };
+            assert!(plan.work() <= gpu_abi::limits::WORK);
+            taken += 1;
+            let (mut enc, mut objects) = (encode::Enc::new(), encode::Objects::new());
+            encode::translate(&mut enc, &mut objects, &words[..], &world, encode::Extras {
+                vertex_buffer: VERTICES, scratch: SCRATCH, data: DATA, data_width: DATA_WIDTH, flip_y: false, corrupt: None, suppress: None, swap: None });
+            assert!(enc.finish().is_some(), "{words:?}");
+        }
+        taken
+    };
+    let taken: Vec<usize> = std::thread::scope(|s| (0..8).map(|seed| s.spawn(move || some(seed))).collect::<Vec<_>>().into_iter().map(|t| t.join().unwrap()).collect());
+    println!("{taken:?} of {checks} each were taken");
+    assert!(taken.iter().all(|&n| n > checks / 4 && n < checks * 9 / 10));
 }
 
 fn commands(words: &[u32]) -> Vec<(u32, u32, u32)> {

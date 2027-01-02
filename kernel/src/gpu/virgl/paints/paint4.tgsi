@@ -292,6 +292,9 @@ DIV TEMP[2].zw, TEMP[2].xxxy, TEMP[15].xxxy
 FLR TEMP[2].zw, TEMP[2]
 MUL TEMP[2].zw, TEMP[2], TEMP[15].xxxy
 ADD TEMP[2].xy, TEMP[2].xyyy, -TEMP[2].zwww
+SGE TEMP[9].xy, TEMP[2], TEMP[15]
+MUL TEMP[2].zw, TEMP[9].xxxy, TEMP[15].xxxy
+ADD TEMP[2].xy, TEMP[2].xyyy, -TEMP[2].zwww
 ENDIF
 MAX TEMP[2].xy, TEMP[2], IMM[0].yyyy
 MIN TEMP[2].xy, TEMP[2], TEMP[15]

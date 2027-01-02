@@ -7,7 +7,7 @@ pub const PAINTS: [Program; 7] = [
     Program { kind: pipe::SHADER_FRAGMENT, text: include_bytes!("paint1.tgsi"), tokens: 3282 },
     Program { kind: pipe::SHADER_FRAGMENT, text: include_bytes!("paint2.tgsi"), tokens: 3297 },
     Program { kind: pipe::SHADER_FRAGMENT, text: include_bytes!("paint3.tgsi"), tokens: 3417 },
-    Program { kind: pipe::SHADER_FRAGMENT, text: include_bytes!("paint4.tgsi"), tokens: 3671 },
+    Program { kind: pipe::SHADER_FRAGMENT, text: include_bytes!("paint4.tgsi"), tokens: 3686 },
     Program { kind: pipe::SHADER_FRAGMENT, text: include_bytes!("paint5.tgsi"), tokens: 4069 },
     Program { kind: pipe::SHADER_FRAGMENT, text: include_bytes!("paint6.tgsi"), tokens: 3334 },
 ];
