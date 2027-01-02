@@ -5702,42 +5702,30 @@ fn private_vertex_storage(tgid: u64, ctx: u32, capacity: u32, holds: u32, ranges
     }).ok_or(ENODEV)?
 }
 
-/// Reuse an idle context-private copy/data texture. At most four per class can be
-/// needed by the four in-flight submissions; the owner pays their page-rounded storage.
-/// A submission's hold prevents reuse until device access and fence publication end.
+/// The context's private copy or data texture of this class, one for all its submissions: the host runs a context's
+/// commands in order, and each submission writes what it reads there. So a submission in flight does not keep the next
+/// from it, except on Parallels (ruling B30). One that is too small gives way to one of the largest width and height
+/// that the class has held, so requests whose sizes vary (a run of glyphs) fit it rather than each replacing the last;
+/// its memory comes back when the submissions that hold it end. The owner pays the page-rounded storage.
 fn scratch_for(tgid: u64, ctx: u32, class: u32, w: u32, h: u32) -> Result<u32, i64> {
-    let reused = with_core(|c| {
-        let context = c.contexts.get(&ctx)?;
-        let rid = context.private_scratch.iter().find_map(|s| {
-            let r = c.resources.get(&s.id)?;
-            (s.class == class && !r.lost && r.holds == 1 && r.width >= w && r.height >= h).then_some(s.id)
-        })?;
-        c.resources.get_mut(&rid)?.holds += 1;
-        Some(rid)
-    }).flatten();
+    let (reused, w, h) = with_core(|c| {
+        let held = c.contexts.get(&ctx).and_then(|x| {
+            x.private_scratch.iter().enumerate().find_map(|(at, s)| (s.class == class).then_some((at, s.id)))
+        });
+        let Some((at, rid)) = held else { return (None, w, h) };
+        let (mut w, mut h) = (w, h);
+        if let Some(r) = c.resources.get_mut(&rid) {
+            if !r.lost && r.width >= w && r.height >= h && (r.holds == 1 || !platform_config::is_parallels()) {
+                r.holds += 1;
+                return (Some(rid), w, h);
+            }
+            (w, h) = (w.max(r.width), h.max(r.height));
+        }
+        if let Some(context) = c.contexts.get_mut(&ctx) { context.private_scratch.swap_remove(at); }
+        c.unhold(rid);
+        (None, w, h)
+    }).unwrap_or((None, w, h));
     if let Some(rid) = reused { return Ok(rid); }
-    // Retire idle entries that cannot fit before growing the class. Busy entries keep
-    // their submission holds and remain in the cache until they become idle. The new
-    // entry takes the largest width and height the class has held, so requests whose
-    // sizes vary (a run of glyphs) fit it rather than each replacing the last.
-    let (w, h) = with_core(|c| {
-        let Some(context) = c.contexts.get(&ctx) else { return (w, h) };
-        let class_ids = || context.private_scratch.iter().filter(|s| s.class == class).map(|s| s.id);
-        let (w, h) = class_ids().filter_map(|id| c.resources.get(&id))
-            .fold((w, h), |(w, h), r| (w.max(r.width), h.max(r.height)));
-        let mut idle = [0; limits::IN_FLIGHT];
-        let mut count = 0;
-        for rid in class_ids().filter(|id| c.resources.get(id).is_some_and(|r| r.holds == 1)) {
-            idle[count] = rid;
-            count += 1;
-        }
-        let idle = &idle[..count];
-        if let Some(context) = c.contexts.get_mut(&ctx) {
-            context.private_scratch.retain(|s| !idle.contains(&s.id));
-        }
-        for &rid in idle { c.unhold(rid); }
-        (w, h)
-    }).unwrap_or((w, h));
     let bytes = (w as u64 * 4).next_multiple_of(256).checked_mul(h as u64).ok_or(ENOMEM)?;
     let charge = Charge::new(tgid, bytes.div_ceil(PAGE as u64) * PAGE as u64, true)?;
     let mut backing = Pages::none(); backing.charge_copy(charge);
@@ -5746,7 +5734,6 @@ fn scratch_for(tgid: u64, ctx: u32, class: u32, w: u32, h: u32) -> Result<u32, i
     with_core(|c| {
         let context = c.contexts.get_mut(&ctx).ok_or(ESTALE)?;
         if context.state != CtxState::Live || context.dropped { return Err(ESTALE); }
-        if context.private_scratch.iter().filter(|s| s.class == class).count() >= limits::IN_FLIGHT { return Err(ENOMEM); }
         context.private_scratch.try_reserve(1).map_err(|_| ENOMEM)?;
         let rid = c.next_res; c.next_res += 1;
         let mut r = new_res(0, kind::TEXTURE, format::B8G8R8A8, w, h, 0, 0, backing, c.epoch);
