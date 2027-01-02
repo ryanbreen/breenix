@@ -314,6 +314,38 @@ impl Plan {
         }
         self.price(limits::INSTANCE * instances as u64)
     }
+    /// Count the boxes that `rect` names, clipped to `bounds`, with `weight` steps a pixel. Frames have thousands
+    /// of them, so what is the same for all is worked out once.
+    #[inline(always)]
+    fn boxes(&mut self, count: usize, weight: u64, bounds: Option<[u32; 4]>, at_it: &mut bool, rect: impl Fn(usize) -> Result<[i32; 4], u32>) -> Result<(), u32> {
+        let bounds = bounds.unwrap_or_default().map(|v| v as i32);
+        let room = |plan: &Plan| (limits::WORK - plan.work()) / weight;
+        let (mut most, mut pixels, mut drawn) = (room(self), 0, 0);
+        for n in 0..count {
+            let r = rect(n)?;
+            if r[2] < r[0] || r[3] < r[1] {
+                return Err(error::BAD_RECT);
+            }
+            let (x0, y0) = (r[0].max(bounds[0]), r[1].max(bounds[1]));
+            let (x1, y1) = (r[2].min(bounds[2]), r[3].min(bounds[3]));
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            if !*at_it {
+                self.begin(at_it)?;
+                most = room(self);
+            }
+            pixels += (x1 - x0) as u64 * (y1 - y0) as u64;
+            if pixels > most {
+                return Err(error::WORK_LIMIT);
+            }
+            drawn += 1;
+        }
+        self.estimate += pixels * weight;
+        self.area += pixels;
+        self.drawn += drawn;
+        Ok(())
+    }
     /// Count that the device begins on a target, if it is not at it.
     fn begin(&mut self, at_it: &mut bool) -> Result<(), u32> {
         if core::mem::replace(at_it, true) { Ok(()) } else { self.price(limits::PASS) }
@@ -570,31 +602,23 @@ fn walk(words: &(impl Words + ?Sized), resolver: &impl Resolver, plan: &mut Plan
                     source = Some(s);
                 }
                 plan.draw(count)?;
-                for n in 0..count {
-                    let base = at + header + each * n;
-                    let rect = if code == cmd::DRAW_BUFFER {
-                        resolver.buffer_rect(buffer, offset + 16 * n as u64)
-                    } else {
-                        core::array::from_fn(|k| words.word(base + k) as i32)
-                    };
-                    if rect[2] < rect[0] || rect[3] < rect[1] {
-                        return Err(error::BAD_RECT);
-                    }
-                    if let Some(s) = source {
+                let bounds = clipped([0, 0, t.width as i32, t.height as i32], t.width, t.height, scissor);
+                let named = |n: usize, k: usize| words.word(at + header + each * n + k) as i32;
+                match source {
+                    None if code == cmd::DRAW => plan.boxes(count, weight, bounds, &mut at_it, |n| Ok(core::array::from_fn(|k| named(n, k))))?,
+                    None => plan.boxes(count, weight, bounds, &mut at_it, |n| Ok(resolver.buffer_rect(buffer, offset + 16 * n as u64)))?,
+                    Some(s) => plan.boxes(count, weight, bounds, &mut at_it, |n| {
+                        let rect: [i32; 4] = core::array::from_fn(|k| named(n, k));
                         let inside = |k: usize, side: u32| {
-                            let first = words.word(base + 4 + k) as i32;
+                            let first = named(n, 4 + k);
                             first >= 0 && first as i64 + rect[k + 2] as i64 - rect[k] as i64 <= side as i64
                         };
+                        // A box without a pixel reads none, and `boxes` refuses one that is turned around.
                         if rect[2] > rect[0] && rect[3] > rect[1] && !(inside(0, s.width) && inside(1, s.height)) {
                             return Err(error::SOURCE_RECT);
                         }
-                    }
-                    if let Some(r) = clipped(rect, t.width, t.height, scissor) {
-                        plan.begin(&mut at_it)?;
-                        plan.pixels(area(r) * weight)?;
-                        plan.area += area(r);
-                        plan.drawn += 1;
-                    }
+                        Ok(rect)
+                    })?,
                 }
             }
             cmd::COPY => {
