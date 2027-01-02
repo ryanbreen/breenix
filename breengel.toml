@@ -2,4 +2,4 @@
 # breengel, and the kernel checks drawing commands with its crates/stream. `scripts/lanes.py breengel`
 # puts it in build/breengel. To take a newer BreenGL, change the commit here.
 repo = "https://github.com/ryanbreen/breengel"
-commit = "f7253e393db60ab8d7b38089e7734b05ee8fb2e6"
+commit = "bef22ca80415c3aba74dfca52bafcc7b50018bae"
