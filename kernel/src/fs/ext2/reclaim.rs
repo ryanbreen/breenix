@@ -86,6 +86,15 @@ impl Quarantine {
             }
         }
         self.held.retain(|(_, count)| *count != 0);
+        self.give_room_back();
+    }
+
+    /// The room of the most that was ever held at once is not kept: many files that
+    /// went together would have left 192 KB and more taken for good.
+    fn give_room_back(&mut self) {
+        if self.held.is_empty() {
+            self.held = Vec::new();
+        }
     }
 }
 
@@ -116,6 +125,7 @@ fn let_go<B: BlockDevice + ?Sized>(device: &B, inode: bool, numbers: &[u32]) {
 pub(super) fn forget<B: BlockDevice + ?Sized>(device: &B) {
     let (mut quarantine, key) = (QUARANTINE.lock(), device_key(device));
     quarantine.held.retain(|((of, _, _), _)| *of != key);
+    quarantine.give_room_back();
     quarantine.all = quarantine.all.filter(|of| *of != key);
 }
 
@@ -730,5 +740,7 @@ mod tests {
             assert!(quarantine.held.iter().copied().eq(plain.iter().map(|(number, count)| (*number, *count))));
         }
         assert!(held.len() > 50);
+        held.iter().for_each(|(inode, numbers)| quarantine.leave(7, *inode, numbers));
+        assert_eq!(quarantine.held.capacity(), 0, "room was kept for nothing");
     }
 }
