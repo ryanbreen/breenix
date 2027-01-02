@@ -120,7 +120,8 @@ fn process_limit_and_frame_failure_roll_back_the_quota() {
 #[test]
 fn concurrent_upload_staging_cannot_escape_the_process_budget() {
     const UPLOAD: usize = 64 << 20;
-    setup(UPLOAD as u64, u64::MAX);
+    let base = MEMORY_QUOTA - 2 * UPLOAD as u64;
+    setup(base, u64::MAX);
     let first = staging::Staging::new(1, UPLOAD).unwrap();
     let second = staging::Staging::new(1, UPLOAD).unwrap();
     assert_eq!(held(), (MEMORY_QUOTA, 2 * UPLOAD as u64));
@@ -130,7 +131,7 @@ fn concurrent_upload_staging_cannot_escape_the_process_budget() {
     let replacement = staging::Staging::new(1, UPLOAD).unwrap();
     drop(second);
     drop(replacement);
-    assert_eq!(held(), (UPLOAD as u64, 0));
+    assert_eq!(held(), (base, 0));
 }
 
 #[test]
