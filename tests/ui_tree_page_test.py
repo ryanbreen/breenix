@@ -15,11 +15,18 @@ while depth:
     depth += (source[end] == "{") - (source[end] == "}")
     end += 1
 method = source[start:end]
+seam = (ROOT / "libs/system/src/window.rs").read_text()
+start = seam.index("    pub fn page_len(")
+page = seam[start:seam.index("\n    }\n", seam.index("    pub fn page(")) + 7]
 harness = r'''
 #[derive(Debug,PartialEq,Eq)] enum Errno { EINVAL, EIO }
 #[derive(Debug,PartialEq,Eq)] enum Error { Os(Errno) }
 struct Acquired {buffer:u32}
-struct Window {tree:u64,tree_bytes:usize,next:u32,calls:usize,refuse:bool}
+struct Trees {pages:*mut u8,page:usize,buffers:usize}
+impl Trees {
+PAGE
+}
+struct Window {trees:Trees,next:u32,calls:usize,refuse:bool}
 impl Window {
  fn acquire(&mut self, deadline:u64)->Result<Acquired,Error> {
   assert_eq!(deadline,u64::MAX);self.calls+=1;
@@ -30,7 +37,7 @@ impl Window {
 }
 #[test] fn acquired_page_only_and_refusals_preserve_front() {
  let mut pages=[0xa5u8;3*64];
- let mut window=Window {tree:pages.as_mut_ptr() as u64,tree_bytes:64,next:2,calls:0,refuse:false};
+ let mut window=Window {trees:Trees {pages:pages.as_mut_ptr(),page:64,buffers:3},next:2,calls:0,refuse:false};
  let serialized=b"root generation 7\0";
  window.write_tree(serialized).unwrap();
  assert_eq!(window.calls,1);
@@ -44,7 +51,7 @@ impl Window {
  assert_eq!(window.write_tree(serialized),Err(Error::Os(Errno::EIO)));
  assert_eq!(pages,before);
 }
-'''.replace("METHOD", method)
+'''.replace("METHOD", method).replace("PAGE", page)
 with tempfile.TemporaryDirectory(prefix="ui-tree-page-") as directory:
     path = Path(directory) / "check.rs"
     path.write_text(harness)

@@ -125,9 +125,9 @@ if [ "$MODE" = "prove" ]; then
     # dependency embeds just these two ELFs; this scan never boots them. Small
     # no_std fixtures avoid the forked std dependency and never touch a gate's
     # userspace binaries, disk inputs or Cargo targets.
-    # The links userland and guskit lead to checkouts of their own below build, in
+    # The links userland, guskit, and breengel lead to checkouts of their own below build, in
     # one of which a link takes the place of tracked files, which git calls deleted.
-    for part in . build/wonderland build/guskit; do
+    for part in . build/wonderland build/guskit build/breengel; do
         mkdir -p "$PROVE_TREE/$part"
         paths=(.)
         while IFS= read -r gone; do

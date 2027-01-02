@@ -6,12 +6,13 @@ what a machine someone works on needs and a suite boot must not have: BreenFS
 disks that outlive a stop, 4 GiB of memory, a fixed loopback SSH port, a host
 key known before the first login and a launcher detached from its shell.
 
-  devvm.sh build --toolchain VERSION [--wonderland W] [--guskit W]
+  devvm.sh build --toolchain VERSION [--wonderland W] [--guskit W] [--breengel W]
                                        build the disks (VERSION: a staged <out>/<id>), with the
                                        commands of a Wonderland branch, commit, or path (main),
-                                       and Gus Kit from one of its own
+                                       Gus Kit from one of its own, and the libraries that draw
+                                       from one of BreenGL (the one that breengel.toml names)
   devvm.sh kernel                      build this checkout's kernel for the VM's next start
-  devvm.sh upgrade --sha COMMIT [--wonderland W] [--guskit W]
+  devvm.sh upgrade --sha COMMIT [--wonderland W] [--guskit W] [--breengel W]
                                        replace the stopped VM's system and kernel, keeping home
   devvm.sh start [--no-display] [--collab-host PORT | --no-collab-host] [--resolution WxH[@SCALE]]
                                        boot, detached, and wait for SSH, in a window that fills
@@ -279,7 +280,7 @@ def home_volume(run):
     return str(uuid.UUID(home_id))
 
 
-def build(vm, version, wonderland=None, guskit=None):
+def build(vm, version, wonderland=None, guskit=None, breengel=None):
     if vm.run.exists():
         raise ValueError(f'{vm.run} holds the dev VM already; its disks are not rebuilt in place')
     path = named_site(vm)
@@ -287,7 +288,7 @@ def build(vm, version, wonderland=None, guskit=None):
         if vm.base != default_base():
             # Written before the disks, so no VM here lacks it.
             (vm.base / SITE_RECORD).write_text(f'{path}\n')
-        site = assemble(vm, version, path=path, wonderland=wonderland, guskit=guskit)
+        site = assemble(vm, version, path=path, wonderland=wonderland, guskit=guskit, breengel=breengel)
     if vm.base != default_base():
         # A VM built in another directory, such as one for another Mac, is not bdev's arm64-dev.
         print(f'built {vm.run}')
@@ -319,7 +320,7 @@ def write_host_config(vm, user, hosts):
     hosts.write_text(json.dumps({**config, 'btest_path': '/usr/bin/btest'}, indent=2) + '\n')
 
 
-def upgrade(vm, sha, wonderland=None, guskit=None):
+def upgrade(vm, sha, wonderland=None, guskit=None, breengel=None):
     path = named_site(vm)
     if vm.base != default_base() and recorded_site(vm) != path:
         raise ValueError(f'BREENIX_VM_SITE names {path}, but {vm.base} was built from {recorded_site(vm)}')
@@ -335,7 +336,7 @@ def upgrade(vm, sha, wonderland=None, guskit=None):
             if len(versions) != 1:
                 raise ValueError('expected one staged ARM64 toolchain under toolchain/')
             version = versions[0].parent
-        site = assemble(vm, version, commit, path, wonderland, guskit)
+        site = assemble(vm, version, commit, path, wonderland, guskit, breengel)
         if vm.base == default_base():
             write_host_config(vm, site['OPERATOR_USER'], host_config())
         print(f'upgraded to {commit}; start and provision with --toolchain {version}')
@@ -392,7 +393,7 @@ def kernel(vm):
           f'stop --force, cp {previous} {current}, start')
 
 
-def assemble(vm, version, commit=None, path=None, wonderland=None, guskit=None):
+def assemble(vm, version, commit=None, path=None, wonderland=None, guskit=None, breengel=None):
     site = vm_site.load_site(path)
     # Read before the long build, so a bad share file fails at once.
     share = devvm_share.load(site)
@@ -425,9 +426,10 @@ def assemble(vm, version, commit=None, path=None, wonderland=None, guskit=None):
                 subprocess.run([source / 'scripts/rust-fork.sh', 'snapshot', fork, source / 'rust-fork'],
                                check=True)
             subprocess.run([source / 'scripts/rust-fork.sh', 'verify'], env=environment, check=True)
-        for repository, link, name in (('wonderland', 'userland', wonderland), ('guskit', 'guskit', guskit)):
+        for repository, link, name in (('wonderland', 'userland', wonderland), ('guskit', 'guskit', guskit),
+                                       ('breengel', 'breengel', breengel)):
             if (source / link).is_symlink():
-                subprocess.run([source / 'scripts/lanes.py', repository, 'main' if name is None else name], check=True)
+                subprocess.run([source / 'scripts/lanes.py', repository, *([] if name is None else [name])], check=True)
             elif name is not None:
                 sys.exit(f'{commit or "this Breenix"} is from before --{repository}, so it cannot take {name}')
         account = scratch / 'account'
@@ -929,6 +931,7 @@ def main():
     for command in (building, upgrading):
         command.add_argument('--wonderland', metavar='W')
         command.add_argument('--guskit', metavar='W')
+        command.add_argument('--breengel', metavar='W')
     starting = commands.add_parser('start')
     starting.add_argument('--no-display', action='store_true')
     sharing = starting.add_mutually_exclusive_group()
@@ -947,13 +950,13 @@ def main():
     vm = DevVm(os.environ.get('BREENIX_DEVVM_DIR') or default_base())
     try:
         if args.command == 'build':
-            build(vm, args.toolchain.resolve(), args.wonderland, args.guskit)
+            build(vm, args.toolchain.resolve(), args.wonderland, args.guskit, args.breengel)
         elif args.command == 'provision':
             provision(vm, args.toolchain.resolve())
         elif args.command == 'kernel':
             kernel(vm)
         elif args.command == 'upgrade':
-            upgrade(vm, args.sha, args.wonderland, args.guskit)
+            upgrade(vm, args.sha, args.wonderland, args.guskit, args.breengel)
         elif args.command == 'start':
             asked = 'collab_host' in args
             start(vm, not args.no_display, args.collab_host if asked else COLLAB_PORT, args.resolution, asked)

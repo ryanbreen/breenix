@@ -17,22 +17,22 @@ class LauncherPresent(unittest.TestCase):
     def test_first_frame_is_admitted(self):
         with tempfile.TemporaryDirectory(prefix='blauncher-present-') as directory:
             path = Path(directory)
-            for name in ('libgfx', 'bgl', 'libbui', 'libbreenix', 'app'):
+            for name in ('libgfx', 'bgl', 'libbui', 'system', 'app'):
                 (path / name).mkdir()
             # Build the unchanged libraries against a host GPU syscall boundary.
             for name in ('libgfx', 'bgl', 'libbui'):
                 manifest = (ROOT / f'libs/{name}/Cargo.toml').read_text()
                 def dependency(match):
                     dep = match[1]
-                    target = path / dep if dep in ('libbreenix', 'bgl', 'libgfx') else ROOT / 'libs' / dep
+                    target = path / dep if dep in ('system', 'bgl', 'libgfx') else ROOT / 'libs' / dep
                     return f'path = "{target}"'
                 manifest = re.sub(r'path = "../([^\"]+)"', dependency, manifest)
                 library = f'path = "{ROOT}/libs/{name}/src/lib.rs"'
                 manifest = (manifest.replace('[lib]', f'[lib]\n{library}') if '[lib]' in manifest
                             else manifest + f'\n[lib]\n{library}\n')
                 (path / name / 'Cargo.toml').write_text(manifest)
-            (path / 'libbreenix/Cargo.toml').write_text(f'''[package]
-name="libbreenix"
+            (path / 'system/Cargo.toml').write_text(f'''[package]
+name="breengel-system"
 version="0.1.0"
 edition="2021"
 [workspace]
@@ -43,8 +43,13 @@ gpu-abi={{path="{ROOT}/libs/gpu-abi",features=["alloc"]}}
 [features]
 suite=[]
 ''')
-            (path / 'libbreenix/lib.rs').write_text(f'''
-#[path="{ROOT}/libs/libbreenix/src/gpu.rs"] pub mod gpu;
+            (path / 'system/lib.rs').write_text(f'''
+#[path="{ROOT}/libs/libbreenix/src/gpu.rs"] mod calls;
+pub mod gpu {{ pub use crate::calls::*; pub const BLENDS_IN_ORDER: bool = false; }}
+#[path="{ROOT}/libs/system/src/shared/slot.rs"] pub mod slot;
+#[path="{ROOT}/libs/system/src/shared/memory.rs"] pub mod memory;
+#[path="{ROOT}/libs/system/src/shared/tree_page.rs"] pub mod tree_page;
+
 #[path="{ROOT}/libs/libbreenix/src/errno.rs"] pub mod errno;
 #[path="{ROOT}/tests/fixtures/blauncher_gpu_admission.rs"] mod host;
 pub use host::SCALE;
@@ -77,7 +82,7 @@ path="main.rs"
 [dependencies]
 libgfx={path="../libgfx"}
 libbui={path="../libbui"}
-libbreenix={path="../libbreenix"}
+breengel-system={path="../system"}
 libjson={path="@ROOT@/libs/libjson"}
 '''.replace('@ROOT@', str(ROOT)))
             launcher = ROOT / 'userspace/programs/src/blauncher'
@@ -91,13 +96,13 @@ fn main() {{
     let font=Font::parse(include_bytes!("{ROOT}/fonts/DejaVuSans.ttf")).unwrap();
     libbui::text::set_font(Some(CachedFont::with_default_cache(font)),14.0);
     for scale in [1,2] {{
-        libbreenix::SCALE.store(scale,std::sync::atomic::Ordering::Relaxed);
+        breengel_system::SCALE.store(scale,std::sync::atomic::Ordering::Relaxed);
         let (w,h)=layout::window(800,0);
         let mut view=view::View::new(catalog::parse(include_str!("{ROOT}/userspace/programs/share/applications/catalog")));
         view.layout((w,h));
         let mut fb=Surface::new((w as u32*scale) as usize,(h as u32*scale) as usize,Format::BGRX).unwrap();
         view.draw(&mut fb,libbui::Theme::active());
-        let mapped=fb.error().map(|e|libbreenix::errno::Errno::from_raw(-e));
+        let mapped=fb.error().map(|e|breengel_system::errno::Errno::from_raw(-e));
         assert_eq!(fb.error(),None,"launcher first frame at scale {{scale}}: raw GPU error {{:?}}, Window maps it to {{mapped:?}}",fb.error());
     }}
 }}

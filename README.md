@@ -155,6 +155,18 @@ repository, or set `GUSKIT` to its path. Its worktree is `build/guskit`, where `
 leads, `scripts/lanes.py guskit REF` moves it, and its `app/Cargo.toml` names the oldest
 Breenix commit it needs.
 
+The libraries that draw are [BreenGL](https://github.com/ryanbreen/breengel)'s, which the
+kernel needs as well. Clone it beside this repository, or set `BREENGEL` to its path, and run
+this once before the first build:
+
+```sh
+scripts/lanes.py breengel
+```
+
+It makes a worktree in `build/breengel`, where `breengel` leads, and through it a link in
+`libs/` for each library. `breengel.toml` names the commit, so each Breenix has the BreenGL that
+it was tried with, and a newer BreenGL comes with a change of that line.
+
 ### QEMU
 
 Build the production kernel and userspace image without starting a VM, then
@@ -244,10 +256,11 @@ an ext2 image. An application can build outside the Breenix source tree.
 | Path | Contents |
 | --- | --- |
 | `kernel/` | ARM64 and x86-64 kernel, drivers, and filesystem code |
-| `libs/` | Syscall wrappers, C library, graphics, and UI libraries |
+| `libs/` | Syscall wrappers, the C library, and links to the graphics and UI libraries |
 | `userspace/` | System programs, desktop apps, the `bbench` benchmarks, and guest suites |
 | `userland` | Commands, including the shell and the SSH server: a link to a Wonderland checkout |
 | `guskit` | Gus Kit, the drawing app: a link to its checkout |
+| `breengel` | BreenGL, the graphics and UI libraries: a link to its checkout |
 | `toolchain/` | Native C toolchain and its test corpus |
 | `sdk/` | SDK builder, drivers, templates, and tests |
 | `parallels-loader/` | ARM64 UEFI loader |
@@ -291,11 +304,12 @@ Programs you write for Breenix are yours, under any license you like.
 [EXCEPTIONS.md](EXCEPTIONS.md) says so properly.
 
 Wonderland and its terminal library, libvt, are MIT OR Apache-2.0, with notices of their
-own, and so is Gus Kit.
+own, and so is Gus Kit. So is BreenGL, which lists the licenses of its fonts and its test data.
 [Wonderland's](https://github.com/ryanbreen/wonderland/blob/main/NOTICE) ·
 [its commands'](https://github.com/ryanbreen/wonderland/blob/main/userland/NOTICE) ·
 [libvt's](https://github.com/ryanbreen/wonderland/blob/main/libs/libvt/NOTICE) ·
-[Gus Kit's](https://github.com/ryanbreen/guskit/blob/main/NOTICE)
+[Gus Kit's](https://github.com/ryanbreen/guskit/blob/main/NOTICE) ·
+[BreenGL's](https://github.com/ryanbreen/breengel/blob/main/docs/origin.md)
 
 ### Why the GPL
 

@@ -170,6 +170,29 @@ class LanesTest(unittest.TestCase):
         asked.communicate(timeout=60)
         self.assertNotEqual(asked.returncode, 0)
 
+    def test_breengel_is_the_commit_that_breenix_names_until_another_is_asked_for(self):
+        shared, network, at = self.repo.parent / 'breengel', self.repo.parent / 'network', self.repo / 'breengel'
+        at.symlink_to('build/breengel')
+        def commit(repo, text):
+            repo.mkdir(exist_ok=True)
+            (repo / 'lib.rs').write_text(text)
+            for words in (['init', '--quiet', '-b', 'main'], ['add', '.'],
+                          ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'x']):
+                subprocess.run(['git', '-C', repo, *words], check=True)
+            return subprocess.check_output(['git', '-C', repo, 'rev-parse', 'HEAD'], text=True).strip()
+        def move(*name):
+            commit = subprocess.check_output([self.repo / 'scripts/lanes.py', 'breengel', *name], text=True).strip()
+            return commit, (at / 'lib.rs').read_text()
+        def name(commit):
+            (self.repo / 'breengel.toml').write_text(f'repo = "{network}"\ncommit = "{commit}"\n')
+        old, new = commit(shared, 'one'), commit(shared, 'two')
+        name(old)
+        self.assertEqual((move(), move('main'), move()), ((old, 'one'), (new, 'two'), (old, 'one')))
+        # The clone beside Breenix has not fetched the commit yet.
+        newer = commit(network, 'three')
+        name(newer)
+        self.assertEqual(move(), (newer, 'three'))
+
     def test_a_pinned_program_with_local_changes_is_refused(self):
         shared, at = self.repo.parent / 'yescrypt-hash', self.repo / 'build/yescrypt-hash'
         def commit(**files):

@@ -22,7 +22,6 @@ extern crate alloc;
 pub mod console_picture;
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 
@@ -443,13 +442,13 @@ fn publish_picture(width: usize, height: usize, pixels: &[u8]) {
 
 /// Hand the last judged frame, if any, to the runner; whether one was handed.
 fn hand_off_judged() -> Result<bool, String> {
-    let Some((width, height, mut pixels, mut expected)) = LAST_JUDGED.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+    let Some((width, height, pixels, expected)) = LAST_JUDGED.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         return Ok(false);
     };
-    // SAFETY: `pixels` holds width × height canonical BGRX pixels and outlives the surface.
-    let frame = unsafe { FrameBuf::from_raw(pixels.as_mut_ptr(), width, height, width * 4, 4, true) }
+    let bgrx = libgfx_ref::framebuf::Format { bpp: 4, is_bgr: true, premultiplied: false };
+    let frame = FrameBuf::over(pixels.clone(), width, height, width * 4, bgrx)
         .map_err(|e| format!("the judged {width} x {height} frame is not a valid surface: {e}"))?;
-    let reference=expected.as_mut().map(|bytes|unsafe{FrameBuf::from_raw(bytes.as_mut_ptr(),width,height,width*4,4,true).unwrap()});
+    let reference=expected.map(|bytes|FrameBuf::over(bytes,width,height,width*4,bgrx).unwrap());
     breenix_suite::suite::judged_with_reference(&frame,reference.as_ref()).map_err(|e| format!("handing the judged frame to the runner failed: {e:?}"))?;
     publish_picture(width, height, &pixels);
     Ok(true)
@@ -553,193 +552,10 @@ fn now_ms() -> u64 {
 
 const PAGE: usize = 4096;
 
-/// A surface in its own mapping: a sentinel run before the first row, a sentinel in each
-/// row's padding, and a `PROT_NONE` guard page right after the last row's last byte.
-struct Guarded {
-    map: *mut u8,
-    map_len: usize,
-    base: *mut u8,
-    width: usize,
-    height: usize,
-    stride: usize,
-    bpp: usize,
-    bgr: bool,
-    lead: usize,
-    /// Whether a check has read its pixels: such a surface is a judged frame.
-    read: Cell<bool>,
-    reference: std::cell::RefCell<Option<Vec<u8>>>,
-}
-
-const LEAD_BYTES: usize = 64;
-
-fn sentinel(row: usize, i: usize) -> u8 {
-    (0xA5 ^ (row as u8).wrapping_mul(29) ^ (i as u8).wrapping_mul(7)) | 1
-}
-
-impl Guarded {
-    fn new(width: usize, height: usize, stride: usize, bpp: usize, bgr: bool) -> Guarded {
-        let bytes = stride * height;
-        let body = (bytes + LEAD_BYTES).div_ceil(PAGE) * PAGE;
-        let map_len = body + PAGE;
-        let map = memory::mmap(core::ptr::null_mut(), map_len, memory::PROT_READ | memory::PROT_WRITE,
-            memory::MAP_PRIVATE | memory::MAP_ANONYMOUS, -1, 0).expect("mmap for a guarded surface");
-        // SAFETY: the mapping is `map_len` bytes; the guard is its last page.
-        unsafe {
-            memory::mprotect(map.add(body), PAGE, memory::PROT_NONE).expect("mprotect guard page");
-        }
-        // The pixels end at the guard; with stride a multiple of 4 the base stays aligned.
-        let base = unsafe { map.add(body - bytes) };
-        let lead = body - bytes;
-        let mut g = Guarded { map, map_len, base, width, height, stride, bpp, bgr, lead, read: Cell::new(false), reference:std::cell::RefCell::new(None) };
-        g.reset(Color::rgb(0, 0, 0));
-        g
-    }
-
-    /// A 4-byte canonical BGRX surface with no padding.
-    fn bgrx(width: usize, height: usize) -> Guarded {
-        Guarded::new(width, height, width * 4, 4, true)
-    }
-
-    /// Fill every pixel with `c` (X byte 0xFF) and rewrite every sentinel.
-    fn reset(&mut self, c: Color) {
-        // SAFETY: all offsets lie in the mapping's writable part.
-        unsafe {
-            for i in 0..self.lead {
-                *self.map.add(i) = sentinel(usize::MAX, i);
-            }
-            for y in 0..self.height {
-                let row = self.base.add(y * self.stride);
-                for x in 0..self.width {
-                    let p = row.add(x * self.bpp);
-                    let (b0, b1, b2) = if self.bgr { (c.b, c.g, c.r) } else { (c.r, c.g, c.b) };
-                    *p = b0;
-                    *p.add(1) = b1;
-                    *p.add(2) = b2;
-                    if self.bpp == 4 {
-                        *p.add(3) = 0xFF;
-                    }
-                }
-                for i in self.width * self.bpp..self.stride {
-                    *row.add(i) = sentinel(y, i);
-                }
-            }
-        }
-    }
-
-    fn fb(&self) -> FrameBuf {
-        // SAFETY: base addresses stride * height writable bytes that outlive the FrameBuf,
-        // which is used only while this Guarded is alive.
-        unsafe { FrameBuf::from_raw(self.base, self.width, self.height, self.stride, self.bpp, self.bgr).expect("a guarded surface is valid") }
-    }
-
-    /// The pixel's colour channels, decoded by the surface's channel order.
-    fn rgb(&self, x: usize, y: usize) -> [u8; 3] {
-        self.read.set(true);
-        // SAFETY: x < width, y < height by the callers.
-        unsafe {
-            let p = self.base.add(y * self.stride + x * self.bpp);
-            if self.bgr { [*p.add(2), *p.add(1), *p] } else { [*p, *p.add(1), *p.add(2)] }
-        }
-    }
-
-    fn color(&self, x: usize, y: usize) -> Color {
-        let [r, g, b] = self.rgb(x, y);
-        Color::rgb(r, g, b)
-    }
-
-    fn x_byte(&self, x: usize, y: usize) -> u8 {
-        self.read.set(true);
-        // SAFETY: as for rgb, on a 4-byte surface.
-        unsafe { *self.base.add(y * self.stride + x * self.bpp + 3) }
-    }
-
-    /// Every sentinel is intact: the run before the first row and each row's padding.
-    fn sentinels(&self) -> Result<(), String> {
-        // SAFETY: the offsets are inside the mapping.
-        unsafe {
-            for i in 0..self.lead {
-                if *self.map.add(i) != sentinel(usize::MAX, i) {
-                    return Err(format!("the sentinel {} bytes before the first row was overwritten", self.lead - i));
-                }
-            }
-            for y in 0..self.height {
-                let row = self.base.add(y * self.stride);
-                for i in self.width * self.bpp..self.stride {
-                    if *row.add(i) != sentinel(y, i) {
-                        return Err(format!("row {y}'s padding byte {} was overwritten", i - self.width * self.bpp));
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Hand this surface, as it is now, to the runner as the case's judged frame (section
-    /// 23.8): the surface a check decides on, never a control or reference read beside it. A
-    /// judged frame is kept whatever surfaces are dropped after it, failure unwinding included.
-    fn judge(&self) {
-        if !PICTURES.load(Relaxed) || self.width == 0 || self.height == 0 {
-            return;
-        }
-        remember_frame(&canonical_pixels(self), self.width, self.height, self.reference.borrow().clone());
-    }
-
-    /// The first pixel whose colour differs from `want(x, y)`, as a message. The surface is the
-    /// case's judged frame from here on.
-    fn compare(&self, what: &str, want: impl Fn(usize, usize) -> Color) -> Result<(), String> {
-        if PICTURES.load(Relaxed) {
-            let mut reference=Vec::with_capacity(self.width*self.height*4);
-            for y in 0..self.height {for x in 0..self.width {let p=want(x,y);reference.extend_from_slice(&[p.b,p.g,p.r,255]);}}
-            *self.reference.borrow_mut()=Some(reference);
-        }
-        self.judge();
-        for y in 0..self.height {
-            for x in 0..self.width {
-                let (got, w) = (self.color(x, y), want(x, y));
-                if got != w {
-                    return Err(format!("{what}: pixel ({x},{y}) is {} where the contract gives {}", hex(got), hex(w)));
-                }
-            }
-        }
-        self.sentinels()
-    }
-}
-
-impl Drop for Guarded {
-    /// A case that judges a single surface by reading its pixels, with no `compare` or `judge`,
-    /// has that surface as its frame. Once a case has judged a surface explicitly, no dropped
-    /// surface replaces it.
-    fn drop(&mut self) {
-        if !EXPLICIT_FRAME.load(Relaxed) && self.read.get() && PICTURES.load(Relaxed) && self.width > 0 && self.height > 0 {
-            let mut pixels = Vec::with_capacity(self.width * self.height * 4);
-            for y in 0..self.height {
-                for x in 0..self.width {
-                    let [r, g, b] = self.rgb(x, y);
-                    pixels.extend_from_slice(&[b, g, r, 0xFF]);
-                }
-            }
-            *LAST_JUDGED.lock().unwrap_or_else(|e| e.into_inner()) = Some((self.width, self.height, pixels, self.reference.borrow_mut().take()));
-        }
-        let _ = memory::munmap(self.map, self.map_len);
-    }
-}
-
-/// A surface's pixels as canonical BGRX rows, X 0xFF, decoded by its channel order.
-fn canonical_pixels(g: &Guarded) -> Vec<u8> {
-    let mut pixels = Vec::with_capacity(g.width * g.height * 4);
-    for y in 0..g.height {
-        for x in 0..g.width {
-            let [r, gr, b] = g.rgb(x, y);
-            pixels.extend_from_slice(&[b, gr, r, 0xFF]);
-        }
-    }
-    pixels
-}
-
-/// How many pixels differ from `bg`: the positive control that a drawing drew something.
-fn drawn_pixels(g: &Guarded, bg: Color) -> usize {
-    (0..g.height).flat_map(|y| (0..g.width).map(move |x| (x, y))).filter(|&(x, y)| g.color(x, y) != bg).count()
-}
+/// A surface in memory with a pattern in each row's padding. It is BreenGL's suite's own.
+#[path = "../../../../breengel/crates/suite/src/guarded.rs"]
+mod guarded;
+use guarded::{canonical_pixels, drawn_pixels, Guarded};
 
 fn hex(c: Color) -> String {
     format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)

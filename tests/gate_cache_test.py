@@ -128,7 +128,7 @@ class CacheTests(unittest.TestCase):
         names = ['Cargo.lock', 'userspace/programs/Cargo.lock', 'userspace/source.rs', 'scripts/create_ext2_disk.sh', 'scripts/libc-clean-archive.py', 'rust-toolchain.toml']
         names += ['userland/sshd/src/main.rs', 'userland/Cargo.toml', 'userland/Cargo.lock']
         names += ['scripts/licenses.py', 'THIRD_PARTY_NOTICES', 'EXCEPTIONS.md', 'licenses/New.txt',
-                  'build/wonderland/LICENSE-MIT', 'build/guskit/NOTICE']
+                  'build/wonderland/LICENSE-MIT', 'build/guskit/NOTICE', 'build/breengel/LICENSE-MIT', 'breengel.toml']
         names += ['scripts/userland_programs.py', 'userspace/programs/build_plan.py',
                   'userland/sshd/Cargo.toml', 'libs/libbreenix/src/layout.tsv']
         console = ROOT / 'userspace/programs/src/suite_breengel/console_picture.rs'

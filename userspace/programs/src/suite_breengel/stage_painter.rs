@@ -132,7 +132,7 @@ impl breenix_suite::suite::Painter for StagePainter {
                     next += 1;
                     gpu::Thumbnail::Picture(picture(p, &held[next - 1]))
                 }
-                ThumbRef::Solid { width, height, rgb: c } => gpu::Thumbnail::Solid { width: *width, height: *height, colour: rgb(*c) },
+                ThumbRef::Solid { width, height, rgb: c } => gpu::Thumbnail::Solid { width: *width, height: *height, color: rgb(*c) },
             }),
         }).collect();
         let spot_held = &held[thumb_refs.len()..];

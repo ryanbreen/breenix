@@ -521,8 +521,7 @@ fn text_fontwatch_idle() -> CaseResult {
             .map_err(|e| format!("capture idle commit: {e:?}")).cite("9.3")?;
         ensure(capture.commit_id == commit.commit_id, "9.3", "capture is not the first idle epoch commit")?;
         let got = crate::Guarded::bgrx(200, 70);
-        // CAPTURE supplied exactly the checked frame's extent.
-        unsafe { std::ptr::copy_nonoverlapping(pixels.as_ptr(), got.base, pixels.len()); }
+        got.fb().memory_mut()[..pixels.len()].copy_from_slice(&pixels);
         f.assert_frame(&got, expected_font, 16.0)?;
         snapshot(&got)?;
     }

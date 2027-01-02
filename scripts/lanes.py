@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Six permanent folders to build in, whose target folders stay warm (docs/lanes.md).
 
-  lanes.py run --task WORDS (--branch NAME | --commit REF) [--wonderland W] [--guskit W] -- COMMAND...
+  lanes.py run --task WORDS (--branch NAME | --commit REF) [--wonderland W] [--guskit W] [--breengel W] -- COMMAND...
   lanes.py wonderland [W]
   lanes.py guskit [W]
+  lanes.py breengel [W]
   lanes.py bcrypt-pbkdf
   lanes.py yescrypt-hash
   lanes.py status
@@ -13,6 +14,11 @@ this checkout's own worktree of the Wonderland repository beside the main Breeni
 at $WONDERLAND). W is what to put there: a commit or a branch, or the path of a checkout, whose
 commit it takes. It is main by default. Gus Kit is a repository of its own too: guskit leads to
 build/guskit, from the repository beside the main checkout or at $GUSKIT.
+
+The libraries that draw are BreenGL's: breengel, and through it a link of libs/ for each of them,
+leads to build/breengel, from the repository beside the main checkout or at $BREENGEL. The kernel
+takes its check of drawing commands from there too, so breengel.toml names the commit that W is by
+default.
 
 The programs bcrypt-pbkdf and yescrypt-hash have repositories of their own too. bcrypt-pbkdf.toml names
 the commit that build/bcrypt-pbkdf holds, from a clone beside the main Breenix checkout, or else from
@@ -35,8 +41,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DIRECTORY = Path(os.environ.get('BREENIX_LANES_DIR') or Path.home() / 'Library/Caches/breenix-lanes')
 LANES = range(1, 7)
 # The repositories whose programs Breenix builds: each one's name, and the link here that leads to it.
-LINKS = {'wonderland': 'userland', 'guskit': 'guskit'}
-TITLES = {'wonderland': 'Wonderland', 'guskit': 'Gus Kit'}
+LINKS = {'wonderland': 'userland', 'guskit': 'guskit', 'breengel': 'breengel'}
+TITLES = {'wonderland': 'Wonderland', 'guskit': 'Gus Kit', 'breengel': 'BreenGL'}
 # The programs with a repository of their own, each at the commit that its .toml names.
 APART = ('bcrypt-pbkdf', 'yescrypt-hash')
 
@@ -56,9 +62,25 @@ def beside(root, repository):
     return beside(origin, repository) if not repo.exists() and Path(origin).is_absolute() else repo
 
 
-def place(root, repository, name='main', held=()):
-    """Put the commit `name` of Wonderland or Gus Kit in build/ of the Breenix checkout `root`."""
-    title, variable = TITLES[repository], repository.upper()
+def pin(root, name):
+    """What `name`.toml says: a repository on the network, and the commit of it that this Breenix takes."""
+    path = Path(root, f'{name}.toml')
+    # Not tomllib: the SDK's build comes here too, and its Python can be 3.9.
+    return dict(re.findall(r'^(\w+) = "(.*)"$', path.read_text(), re.MULTILINE)) if path.exists() else {}
+
+
+def lacks(store, commit):
+    """Whether a git directory is without a commit."""
+    return subprocess.run(['git', '-C', store, 'cat-file', '-e', f'{commit}^{{commit}}'],
+                          stderr=subprocess.DEVNULL).returncode != 0
+
+
+def place(root, repository, name=None, held=()):
+    """Put the commit `name` of one of LINKS in build/ of the Breenix checkout `root`, or else the one that a .toml
+    names, or else main."""
+    title, variable, pinned = TITLES[repository], repository.upper(), pin(root, repository)
+    if name is None:
+        name = pinned.get('commit', 'main')
     repo = Path(os.environ.get(variable) or beside(root, repository)).resolve()
     if not repo.exists():
         sys.exit(f'lanes: no {title} at {repo}. Put it there, or set {variable} to its checkout: '
@@ -70,12 +92,14 @@ def place(root, repository, name='main', held=()):
         if git(name, 'status', '--porcelain'):
             sys.exit(f'lanes: {name} has uncommitted changes. Commit them, so that a machine can say what it runs')
         source, name = Path(name).resolve(), 'HEAD'
-    commit = git(source, 'rev-parse', '--verify', f'{name}^{{commit}}')
+    if name == pinned.get('commit'):
+        commit, source = name, pinned['repo'] if lacks(repo, name) else repo
+    else:
+        commit = git(source, 'rev-parse', '--verify', f'{name}^{{commit}}')
     folder = Path(root, 'build', repository)
     # Another clone, the one named or the one in the environment now, has commits that the folder's own does not.
     store = folder if folder.exists() else repo
-    if subprocess.run(['git', '-C', store, 'cat-file', '-e', f'{commit}^{{commit}}'],
-                      stderr=subprocess.DEVNULL).returncode:
+    if lacks(store, commit):
         git(store, 'fetch', '--quiet', '--no-write-fetch-head', source, commit)
     placeholder = folder / 'libs/libbreenix'
     if not folder.exists():
@@ -104,18 +128,15 @@ def place(root, repository, name='main', held=()):
 
 def pinned(root, name, held=()):
     """Put the pinned commit of `name`, one of APART, in build/ of the Breenix checkout `root`."""
-    # Not tomllib: the SDK's build comes here too, and its Python can be 3.9.
-    pin = dict(re.findall(r'^(\w+) = "(.*)"$', Path(root, f'{name}.toml').read_text(), re.MULTILINE))
-    commit, folder, clone = pin['commit'], Path(root, 'build', name), beside(root, name)
+    (repo, commit), folder, clone = map(pin(root, name).get, ('repo', 'commit')), Path(root, 'build', name), beside(root, name)
     new = not (folder / '.git').exists()
     if new:
         folder.parent.mkdir(exist_ok=True)
-        source = clone if clone.exists() else pin['repo']
+        source = clone if clone.exists() else repo
         subprocess.run(['git', 'clone', '--quiet', '--no-checkout', source, folder], check=True, pass_fds=held)
     if new or git(folder, 'rev-parse', 'HEAD') != commit:
-        if subprocess.run(['git', '-C', folder, 'cat-file', '-e', f'{commit}^{{commit}}'],
-                          stderr=subprocess.DEVNULL).returncode:
-            git(folder, 'fetch', '--quiet', pin['repo'], commit, held=held)
+        if lacks(folder, commit):
+            git(folder, 'fetch', '--quiet', repo, commit, held=held)
         git(folder, 'switch', '--quiet', '--detach', commit, held=held)
     # git switch takes local changes along, so only now is it known what the folder holds.
     if git(folder, 'status', '--porcelain', '--untracked-files=normal', held=held):
@@ -202,7 +223,7 @@ def run(task, branch, commit, names, command):
         subprocess.run([folder / 'scripts/rust-fork.sh', 'sync'], check=True, stdout=sys.stderr, pass_fds=held)
         for repository, name in names.items():
             if (folder / LINKS[repository]).is_symlink():
-                commit = place(folder, repository, 'main' if name is None else name, held)
+                commit = place(folder, repository, name, held)
                 print(f'lanes: {TITLES[repository]} {commit}', file=sys.stderr)
             elif name is not None:
                 sys.exit(f'lanes: this Breenix has a {TITLES[repository]} of its own, so it cannot take {name}')
@@ -234,7 +255,7 @@ def main():
     action.add_argument('command', nargs='+')
     for repository in LINKS:
         action = actions.add_parser(repository)
-        action.add_argument('name', nargs='?', default='main', metavar='W')
+        action.add_argument('name', nargs='?', metavar='W')
     for name in APART:
         actions.add_parser(name)
     options = parser.parse_args()

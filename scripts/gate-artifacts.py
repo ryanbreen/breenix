@@ -43,16 +43,18 @@ def digest(path):
 
 
 def tracked(repo, *paths):
-    """The names of the files at `paths`, with Wonderland's and Gus Kit's for the links that lead to their worktrees."""
+    """The names of the files at `paths`, with those of other repositories for the links that lead to their worktrees."""
     def listed(folder, paths):
         return subprocess.check_output(['git', '-C', str(folder), 'ls-files', '-z', '--', *paths]).split(b'\0')
     links = [name for name in ('userland', 'libs/libvt') if (repo / name).is_symlink()]
-    names = {name for name in listed(repo, paths) if name and os.fsdecode(name) not in [*links, 'guskit']}
+    names = {name for name in listed(repo, paths) if name and not (repo / os.fsdecode(name)).is_dir()}
     if links:
         # Cargo adds the libraries of Breenix's libbreenix to its lock file.
         names |= set(filter(None, listed(repo / 'build/wonderland', links))) - {b'userland/Cargo.lock'}
     if (repo / 'guskit').is_symlink():
         names |= {b'guskit/' + name for name in listed(repo / 'build/guskit', ['app', 'libs']) if name}
+    if (repo / 'breengel').is_symlink():
+        names |= {b'breengel/' + name for name in listed(repo / 'build/breengel', ['crates', 'breenix']) if name}
     return sorted(names)
 
 
@@ -64,13 +66,14 @@ def inputs(repo):
     """The names of the files of `repo` that the programs and the disks are made of."""
     names = tracked(repo,
         'userspace', 'userland', 'libs', 'toolchain/corpus/cases', 'fonts', 'xtask', *BREENFS,
-        'rust-fork.toml', 'bcrypt-pbkdf.toml', 'yescrypt-hash.toml', 'scripts/lanes.py', 'scripts/rust-fork.sh', 'scripts/gate-artifacts.py', 'scripts/create_ext2_disk.sh',
+        'rust-fork.toml', 'bcrypt-pbkdf.toml', 'yescrypt-hash.toml', 'breengel.toml', 'scripts/lanes.py', 'scripts/rust-fork.sh', 'scripts/gate-artifacts.py', 'scripts/create_ext2_disk.sh',
         'scripts/install-layout.sh', 'scripts/check-layout.py', 'scripts/test_authorities.py', 'scripts/cloud/left_out.py', 'scripts/ca-certificates.py', 'scripts/licenses.py', 'scripts/manuals.py', *LICENSE_TEXTS, 'scripts/userland_programs.py',
         '.cargo', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'x86_64-breenix.json',
         'x86_64-breenix-c.json', 'x86_64-breenix-hosted.json', 'toolchain/targets/e6', 'scripts/breenix-cc', 'scripts/libc-symbol-audit.py',
         'scripts/libc-clean-archive.py', *CONSOLE_PICTURE_SOURCES)
-    # Wonderland's and Gus Kit's own texts are beside the folders that the links lead to.
+    # The texts of each of these repositories are beside the folders that the links lead to.
     texts = [f'build/{name}/{text}' for name in ('guskit', 'wonderland') for text in ('LICENSE-APACHE', 'LICENSE-MIT', 'NOTICE')]
+    texts += ['build/breengel/LICENSE-APACHE', 'build/breengel/LICENSE-MIT']
     return names + [os.fsencode(name) for name in texts if (repo / name).is_file()]
 
 
@@ -419,6 +422,8 @@ def main():
         subprocess.run([str(repo / 'scripts/lanes.py'), 'wonderland'], check=True)
     if (repo / 'guskit').is_symlink() and not (repo / 'guskit').exists():
         subprocess.run([str(repo / 'scripts/lanes.py'), 'guskit'], check=True)
+    if (repo / 'breengel').is_symlink() and not (repo / 'breengel').exists():
+        subprocess.run([str(repo / 'scripts/lanes.py'), 'breengel'], check=True)
     if metal and sys.platform == 'darwin':
         # No Linux mount namespaces on macOS. One private, clean build, with
         # the same warning refusal and disk builders, without publishing a

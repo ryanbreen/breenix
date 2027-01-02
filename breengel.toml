@@ -1,0 +1,5 @@
+# The commit of BreenGL that Breenix draws with: its libraries are the links of libs/ that lead to
+# breengel, and the kernel checks drawing commands with its crates/stream. `scripts/lanes.py breengel`
+# puts it in build/breengel. To take a newer BreenGL, change the commit here.
+repo = "https://github.com/ryanbreen/breengel"
+commit = "f7ef8869f43ac32a83fbcafc2aa75408c0136a69"

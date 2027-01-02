@@ -69,9 +69,10 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-# A new checkout has no commands and no Gus Kit yet.
+# A new checkout has no commands, no Gus Kit, and no BreenGL yet.
 [ -e "$PROJECT_ROOT/userland/Cargo.toml" ] || "$PROJECT_ROOT/scripts/lanes.py" wonderland >&2
 [ -e "$PROJECT_ROOT/guskit/app/Cargo.toml" ] || "$PROJECT_ROOT/scripts/lanes.py" guskit >&2
+[ -e "$PROJECT_ROOT/breengel/Cargo.toml" ] || "$PROJECT_ROOT/scripts/lanes.py" breengel >&2
 
 # One run of this script per checkout at a time. Each run rebuilds
 # libs/libbreenix-libc, and cargo republishes the uncleaned libc.a (with

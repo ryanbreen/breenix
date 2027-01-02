@@ -532,7 +532,7 @@ class DevVmTest(unittest.TestCase):
         words = ['devvm.py', 'build', '--toolchain', '/unused', '--wonderland', 'topic']
         with patch.object(devvm, 'build') as build, patch.object(devvm.sys, 'argv', words):
             devvm.main()
-        self.assertEqual(build.call_args.args[1:], (Path('/unused'), 'topic', None))
+        self.assertEqual(build.call_args.args[1:], (Path('/unused'), 'topic', None, None))
 
     def provisioned(self, program):
         """Provision a stand-in for the machine whose compiler makes `program`; give what it then selects.

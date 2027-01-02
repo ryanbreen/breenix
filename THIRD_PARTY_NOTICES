@@ -12,7 +12,9 @@ this tree; distributions containing them also need their respective notices.
 Neither is Wonderland, whose commands a Breenix image holds: its
 [NOTICE](https://github.com/ryanbreen/wonderland/blob/main/NOTICE) lists the
 third-party data in them.
-Nor is [Gus Kit](https://github.com/ryanbreen/guskit), which has a NOTICE of its own.
+Nor is [Gus Kit](https://github.com/ryanbreen/guskit), which has a NOTICE of its own, or
+[BreenGL](https://github.com/ryanbreen/breengel), whose
+[docs/origin.md](https://github.com/ryanbreen/breengel/blob/main/docs/origin.md) lists its fonts and its test data.
 
 ## Fonts in fonts/
 

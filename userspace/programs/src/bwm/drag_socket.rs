@@ -3,7 +3,7 @@
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::{fs::PermissionsExt, net::{UnixListener, UnixStream}};
-use breengel::drag::{Request, Requests, PATH};
+use breengel::{drag::{Request, Requests}, system::drag::PATH};
 use libbreenix::io::{PollFd, poll_events};
 
 const MAX_CLIENTS: usize = 64;

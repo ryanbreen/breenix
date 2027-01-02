@@ -9,12 +9,13 @@
                     lead there. The notices name the text of each font.
   wonderland/       the licenses and notices of the commands, at their paths in that repository
   guskit/           the licenses and the notice of Gus Kit
+  breengel/         the licenses of BreenGL, whose libraries the programs that draw are built with
   bcrypt-pbkdf/     the license of that program
   yescrypt-hash/    the license of that program
 
 DESTINATION is /usr/share/doc of the image. The SDK holds no command and no font, but it has the
-notices whole. Each text is a file of a repository; none is written here. A font of fonts/ without
-one stops the script.
+notices whole, and BreenGL's licenses, for the drawing commands in libbreenix. Each text is a file
+of a repository; none is written here. A font of fonts/ without one stops the script.
 """
 import argparse
 from pathlib import Path
@@ -32,6 +33,7 @@ WONDERLAND = ('LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE', 'userland/NOTICE', 'lib
               'userland/data/unicode/LICENSE.txt', 'userland/data/collation/LICENSE.txt')
 
 GUSKIT = ('LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE')
+BREENGEL = ('LICENSE-MIT', 'LICENSE-APACHE')
 
 
 def font_texts(notices, fonts):
@@ -51,6 +53,7 @@ def texts(sdk):
     names = {'LICENSE', 'EXCEPTIONS.md', 'THIRD_PARTY_NOTICES'}
     names.update(link for link in re.findall(r'\]\(([^):]+)\)', notices) if LICENSE.search(link))
     found = {f'breenix/{name}': ROOT / name for name in names}
+    found.update({f'breengel/{name}': ROOT / 'build/breengel' / name for name in BREENGEL})
     if not sdk:
         found.update({f'wonderland/{name}': path for name, path in wonderland(ROOT / 'build/wonderland').items()})
         found.update({f'guskit/{name}': ROOT / 'build/guskit' / name for name in GUSKIT})

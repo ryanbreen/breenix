@@ -32,6 +32,11 @@ checkout. Wonderland is the repository beside the main checkout, or the one `WON
 [Gus Kit](https://github.com/ryanbreen/guskit) works the same way: `build/guskit`, `--guskit`,
 `scripts/lanes.py guskit [NAME]`, and `GUSKIT`.
 
+So does [BreenGL](https://github.com/ryanbreen/breengel), whose libraries the links of `libs/` lead to: `build/breengel`, `--breengel`,
+`scripts/lanes.py breengel [NAME]`, and `BREENGEL`. Without a name it is the commit that `breengel.toml` names, and not main, because
+the kernel checks drawing commands with it too. If the repository beside the main checkout does not have that commit yet, it comes from the
+network.
+
 The programs bcrypt-pbkdf and yescrypt-hash have repositories of their own. `bcrypt-pbkdf.toml` names the
 commit to build, and a build of all programs, or of that one, puts it in `build/bcrypt-pbkdf`
 (`scripts/lanes.py bcrypt-pbkdf`), from a clone beside the main checkout if there is one. `yescrypt-hash.toml`,

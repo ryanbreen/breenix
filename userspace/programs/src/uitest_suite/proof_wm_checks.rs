@@ -181,7 +181,7 @@ pub fn screen(frame: Frame<'_>, tree: &Tree, ids: [u64; 2], scale: u32, top: usi
             },
             Predicate::Uniform {
                 region: 0,
-                colour: color,
+                color,
             },
             None,
         )

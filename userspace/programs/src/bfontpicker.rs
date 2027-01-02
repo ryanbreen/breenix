@@ -45,7 +45,7 @@ fn scan(dir: &str, worker: &Worker) -> std::io::Result<Vec<Entry>> {
     }
     let mut fonts = Vec::new();
     for (done, path) in files.iter().enumerate() {
-        if worker.cancelled() {
+        if worker.canceled() {
             break;
         }
         worker.progress(done, files.len());

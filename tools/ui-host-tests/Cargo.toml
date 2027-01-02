@@ -16,6 +16,7 @@ libgfx-ref = { path = "../../libs/libgfx-ref" }
 breengel = { path = "../../libs/breengel" }
 libbui = { path = "../../libs/libbui" }
 libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
+breengel-system = { path = "../../libs/system" }
 libfont = { path = "../../libs/libfont" }
 libgfx = { path = "../../libs/libgfx" }
 libpixcheck = { path = "../../libs/libpixcheck" }

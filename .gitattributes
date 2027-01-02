@@ -19,7 +19,3 @@ userspace/programs/src/suite_loop_needs/volume.pack binary
 # Frozen reference copies (ruling 30, #1719): byte-identical to breengel-cpu-393, so
 # `git diff --check` skips them. This list must equal scripts/frozen-copies.json;
 # scripts/check-frozen-copies.py fails otherwise.
-libs/libgfx-ref/src/error.rs -whitespace
-libs/libgfx-ref/src/float.rs -whitespace
-libs/libgfx-ref/src/rasterizer.rs -whitespace
-libs/libgfx-ref/src/work.rs -whitespace

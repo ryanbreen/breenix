@@ -20,6 +20,8 @@ class DispatchDiagnostic(unittest.TestCase):
     def test_idle_timeout_and_other_errors(self):
         source = (ROOT / 'libs/breengel/src/window.rs').read_text()
         read = ''.join(item(source, f'    fn {name}(') for name in ['read', 'next_frame_ns', 'again_ns', 'events'])
+        seam = (ROOT / 'libs/system/src/window.rs').read_text()
+        frame = item(seam, 'pub fn next_frame_ns(')
         diagnostic = item(source, '    fn read_error(') if '    fn read_error(' in source else ''
         fixture = r'''
 #[path = "PACE"] mod pace;
@@ -36,6 +38,8 @@ mod abi {
 }
 mod window {
  use super::*;
+ use std::time::Duration;
+ // FRAME
  pub fn read_events(id: u64, _: &mut [abi::WindowEvent], block: bool, timeout: u64) -> Result<usize, Error> {
   let expected = match std::env::args().nth(1).as_deref() {
    Some("drew") => 9_000_000, // 7 ms of the frame's 16 went to drawing.
@@ -63,7 +67,7 @@ mod clock {
  }
  pub fn configured() -> bool { false }
 }
-mod libbreenix { pub mod time {
+mod breengel_system { pub mod time {
  pub struct Time;
  impl Time { pub fn as_nanos(&self) -> u64 { 123_456_789 } }
  pub fn now_monotonic() -> Result<Time, &'static str> { Ok(Time) }
@@ -124,7 +128,7 @@ fn main() {
   _ => assert!(matches!(win.read(true, 100_000_000), Err(Error::Os(Errno::ETIMEDOUT)))),
  }
 }
-'''.replace('// READ', read).replace('// DIAGNOSTIC', diagnostic).replace('PACE', str(ROOT / 'libs/breengel/src/pace.rs'))
+'''.replace('// READ', read).replace('// FRAME', frame).replace('// DIAGNOSTIC', diagnostic).replace('PACE', str(ROOT / 'libs/breengel/src/pace.rs'))
         with tempfile.TemporaryDirectory(prefix='window-dispatch-diagnostic-') as directory:
             path = Path(directory)
             (path / 'check.rs').write_text(fixture)
@@ -132,7 +136,7 @@ fn main() {
             # These two helpers are used only after diagnostics are added.
             if not diagnostic:
                 fixture = fixture.replace(' pub fn configured() -> bool { false }', '')
-                start = fixture.index('mod libbreenix { pub mod time {')
+                start = fixture.index('mod breengel_system { pub mod time {')
                 end = fixture.index('struct Timers;', start)
                 fixture = fixture[:start] + fixture[end:]
                 (path / 'check.rs').write_text(fixture)

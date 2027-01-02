@@ -1271,7 +1271,7 @@ name = "xhci_recovery"
 name = "xhci_wait_evidence"
 
 [workspace]
-exclude = ["build", "userland", "libs/breengel-abi", "libs/gpu-abi", "libs/input-abi", "libs/libvt", "libs/libicon", "libs/libimg", "libs/libimg-encode", "libs/libbreenix", "libs/screen-capture", "libs/libpixcheck", "libs/libgfx", "libs/libjson", "libs/console-font", "libs/libgfx-pixel", "libs/libgfx-ref", "libs/libfont", "libs/breenix-logo", "libs/bwm-look", "guskit"]
+exclude = ["build", "userland", "breengel", "libs/system", "libs/breengel", "libs/bgl", "libs/libbui", "libs/libclipboard", "libs/breengel-abi", "libs/gpu-abi", "libs/input-abi", "libs/libvt", "libs/libicon", "libs/libimg", "libs/libimg-encode", "libs/libbreenix", "libs/screen-capture", "libs/libpixcheck", "libs/libgfx", "libs/libjson", "libs/console-font", "libs/libgfx-pixel", "libs/libgfx-ref", "libs/libfont", "libs/breenix-logo", "libs/bwm-look", "guskit"]
 members = [
     "kernel",
     "parallels-loader",
@@ -1280,7 +1280,6 @@ members = [
     "libs/ufs-abi",
     "libs/libsmb",
     "libs/smbfs",
-    "libs/libclipboard",
 ]
 # For the launchers. The build script's and the host tests' crates follow.
 [dependencies]
@@ -1306,6 +1305,7 @@ libimg-encode = { path = "libs/libimg-encode" }
 libvt = { path = "libs/libvt" }
 libpixcheck = { path = "libs/libpixcheck" }
 libbreenix = { path = "libs/libbreenix", features = ["std"] }
+breengel-system = { path = "libs/system" }
 gpu-abi = { path = "libs/gpu-abi" }
 breengel-abi = { path = "libs/breengel-abi" }
 toml = "0.8"
