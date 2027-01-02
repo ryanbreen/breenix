@@ -16,6 +16,7 @@ directory as a source. Python 3.9 standard library only.
 """
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -112,7 +113,8 @@ def vendor_crate(source, vendor, root=False):
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
     dropped = (DROPPED_FEATURES | DROPPED_DEPENDENCIES) if root else set()
-    files = sorted(p for p in (source / 'src').rglob('*') if p.is_file())
+    # gpu-abi has a link to a folder of BreenGL, whose files become its own here.
+    files = sorted(Path(folder) / name for folder, _, names in os.walk(source / 'src', followlinks=True) for name in names)
     for path in files:
         rel = path.relative_to(source).as_posix()
         if root and rel in DROPPED_FILES:

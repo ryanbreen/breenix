@@ -61,6 +61,8 @@ def inputs():
     packages = [member for group in WORKSPACES for member in members(group)]
     packages += [ROOT / 'toolchain/bld', ROOT / 'toolchain/bobj']
     packages.extend(ROOT / 'libs' / name for name in ('libbreenix', 'libbreenix-libc', 'input-abi', 'gpu-abi', 'breengel-abi'))
+    # gpu-abi has a link to these files, which rglob does not follow.
+    files += [str(p.relative_to(ROOT)) for p in (ROOT / 'libs/gpu-abi/src/breengel').glob('*.rs')]
     files.append('userspace/programs/linker.ld')
     # All that require_pinned_std compares, so that commands from before a change of it are not taken for this commit's.
     files += [OVERLAY, 'x86_64-breenix.json', *LIBC_CRATE[:2]]

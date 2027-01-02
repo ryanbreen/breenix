@@ -63,13 +63,18 @@ def verify_sources():
     return manifest
 
 
+# BreenGL's crates/stream, as the kernel reads it.
+PIPELINES = "libs/gpu-abi/src/breengel/lib.rs"
+
+
 def catalogue():
     # Same text consumed by the ARM backend: do not fork its arithmetic or ABI.
     shared = ROOT / "kernel/src/gpu/virgl"
     result = []
-    abi = (ROOT / "libs/gpu-abi/src/lib.rs").read_text().split("pub mod pipeline {", 1)[1].split("pub const PROBE_INT", 1)[0]
+    abi = (ROOT / PIPELINES).read_text().split("pub mod pipeline {", 1)[1].split("pub const COUNT", 1)[0]
     pairs = re.findall(r"pub const ([A-Z_]+): u32 = ([0-9]+);", abi)
-    names = {int(ident): name.lower() for name, ident in pairs}
+    # Breenix's own begin at 16.
+    names = {int(ident): name.lower() for name, ident in pairs if int(ident) < 16}
     if set(names) != set(range(16)):
         raise RuntimeError("fixed pipeline identities changed; review the catalogue")
     for ident, name in sorted(names.items()):
@@ -178,7 +183,7 @@ def generate(tools, output, cpp):
                 "host_toolchain": json.loads((tools / "toolchain.json").read_text()),
                 "recipe_sha256": {str(p.relative_to(ROOT)): digest(p.read_bytes()) for p in
                                   [HERE / "assets.py", HERE / "compile.cpp", HERE / "line_division.h", HERE / "CMakeLists.txt",
-                                   ROOT / "libs/gpu-abi/src/lib.rs"]},
+                                   ROOT / PIPELINES]},
                 "recipe": {"cpp": "GNU cpp 16.1.0 -P -CC -undef -nostdinc", "opt_level": 3,
                            "frontend": "Breenix fixed TGSI to nv50_ir", "helper_library": "forbidden",
                            "auxiliary_constant_buffer_slot": 15, "texture_handle_base_bytes": 0}}

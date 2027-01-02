@@ -822,7 +822,9 @@ class Rig:
             # userland and libs/libvt are Wonderland's, and Cargo adds the libraries of Breenix's
             # libbreenix to the lock files, which are therefore not the committed ones.
             shared, trees = ROOT / "build/wonderland", []
-            for repo, words in ((ROOT, [self.commit, *paths]), (shared, ["HEAD", "userland", "libs/libvt"])):
+            # libs/gpu-abi has a link to these files of BreenGL.
+            for repo, words in ((ROOT, [self.commit, *paths]), (shared, ["HEAD", "userland", "libs/libvt"]),
+                                (ROOT / "build/breengel", ["--prefix=breengel/", "HEAD", "crates/stream/src"])):
                 trees.append(self.run_dir / f"source-{len(trees)}.tar")
                 run_command(["git", "-C", repo, "archive", "--format=tar", "-o", trees[-1], *words])
             for workspace in ("userland", "userspace/commands"):

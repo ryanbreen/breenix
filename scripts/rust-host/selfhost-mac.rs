@@ -119,9 +119,11 @@ fn main() -> io::Result<()> {
             "libs/input-abi/Cargo.toml",
             "libs/input-abi/src",
         ];
-        for (repo, paths) in [
-            (repo.clone(), &own[..]),
-            (repo.join("build/wonderland"), &shared),
+        // gpu-abi has a link to these files of BreenGL.
+        for (repo, prefix, paths) in [
+            (repo.clone(), "", &own[..]),
+            (repo.join("build/wonderland"), "", &shared),
+            (repo.join("build/breengel"), "breengel/", &["crates/stream/src"]),
         ] {
             let archive = work.join(format!("{name}.tar"));
             checked(
@@ -129,6 +131,7 @@ fn main() -> io::Result<()> {
                     .current_dir(repo)
                     .args(["archive", "--format=tar", "-o"])
                     .arg(&archive)
+                    .arg(format!("--prefix={prefix}"))
                     .arg("HEAD")
                     .args(paths),
             )?;

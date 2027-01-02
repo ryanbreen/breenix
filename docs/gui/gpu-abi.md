@@ -41,7 +41,10 @@ document fixes what that section leaves to the implementation: each op's argumen
 command stream `SUBMIT` carries, and the codes the kernel reports. It specifies the layouts alongside
 the contract; the asynchronous catalogue warm-up amendment (ruling 33, #1725) is stated in both documents.
 The single definition in code is the `gpu-abi` crate (`libs/gpu-abi`, from G1), which the kernel and
-libbreenix share; the suite checks the layouts at the offsets given here.
+libbreenix share; the suite checks the layouts at the offsets given here. The stream and its check in that
+crate are BreenGL's: `libs/gpu-abi/src/breengel` is a link to its files (`docs/gui/breengel.md` says where its
+repository is). Only what Breenix alone has is written in the crate itself: `PROBE`, and a smaller limit for
+one pixel.
 
 Every structure is little-endian with the offsets shown. `len` must equal the structure's size;
 reserved fields and output fields are zero on the way in (EINVAL otherwise) and the kernel writes

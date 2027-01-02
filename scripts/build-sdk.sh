@@ -145,6 +145,11 @@ for path in libs userspace/programs/linker.ld aarch64-breenix.json x86_64-breeni
 done
 # shellcheck disable=SC2086
 git -C "$CHECKOUT" archive --format=tar HEAD $SOURCES | tar -xf - -C "$ROOT_DIR"
+# libs/gpu-abi has a link to these files of BreenGL, at the commit that breengel.toml names.
+if [ -L "$CHECKOUT/breengel" ]; then
+    python3 "$CHECKOUT/scripts/lanes.py" breengel >&2
+    git -C "$CHECKOUT/build/breengel" archive --format=tar --prefix=breengel/ HEAD crates/stream/src | tar -xf - -C "$ROOT_DIR"
+fi
 
 # The pinned library goes to <root>/rust-fork/library, where its ../../libs/libc patch
 # reaches this commit's libs/libc.
