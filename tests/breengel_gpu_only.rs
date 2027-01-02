@@ -7,8 +7,17 @@ use syn::{visit::{self,Visit},Expr,ExprCall,ExprMethodCall,ItemFn,ImplItemFn,Ite
 /// drawn on the GPU, uploads only a failing case's expected and difference panes, tagged
 /// Fixture (§2.4's failure artifacts), so a passing run makes no upload; `stage_upload_reach`
 /// holds its one upload function to that path. B40 additionally permits reset recovery,
-/// reached only by gpu_here after the existing context reports RESET.
-const EXCEPTIONS: &[(&str, &str, &str)] = &[("libs/libbreenix/src/suite_stage.rs", "upload_fixture", "B36/B40")];
+/// reached only by gpu_here after the existing context reports RESET. `Texture::replace` uploads
+/// the pixels of a decoded picture, as Texture's other constructors do, and never pixels that a
+/// program drew on the processor.
+const EXCEPTIONS: &[(&str, &str, &str)] = &[
+    ("libs/libbreenix/src/suite_stage.rs", "upload_fixture", "B36/B40"),
+    ("libs/libgfx/src/blit.rs", "Texture::replace", "the pixels of a decoded picture"),
+];
+/// The function of `file` that may make one upload.
+fn exception(file: &str) -> Option<&'static str> {
+    EXCEPTIONS.iter().find(|(listed, _, _)| *listed == file).map(|(_, function, _)| *function)
+}
 const SUITE_INTENT: &str = "libs/libbreenix/src/suite_intent.rs";
 
 #[derive(Default)]
@@ -18,7 +27,7 @@ impl Uploads {
         let (old,old_excepted)=(self.permitted,self.excepted);
         let typed=|wanted:&str|signature.inputs.iter().any(|arg|matches!(arg,syn::FnArg::Typed(t) if matches!(&*t.ty,syn::Type::Path(p) if p.path.segments.last().is_some_and(|s|s.ident==wanted))));
         self.permitted=self.bgl && ((self.texture && name=="from_decoded" && typed("Decoded")) || (name=="fixture_upload" && typed("DeclaredFixture")) || (name=="geometry_upload" && typed("CrossingTable")));
-        self.excepted=self.exception==Some(name);
+        self.excepted=self.exception.is_some_and(|e|match e.strip_prefix("Texture::") {Some(method)=>self.texture && method==name,None=>e==name});
         // These two functions call the evidence publisher passed by suite::run.
         // Its only uses in each body must be direct, zero-argument calls.
         let callback = self.suite_intent && match name {
@@ -132,6 +141,9 @@ fn planted_raw_pixel_library_and_renamed_upload_are_refused(){
     assert!(refuse_except("impl Gpu {fn show(&mut self) {gpu::upload(f);}}",false,Some("show")).is_empty());
     assert!(!refuse_except("impl Gpu {fn show(&mut self) {gpu::upload(f);gpu::upload(g);}}",false,Some("show")).is_empty());
     assert!(!refuse_except("fn present() {gpu::upload(f);}",false,Some("show")).is_empty());
+    assert!(refuse_except("impl Texture {fn replace(&self) {gpu::upload(f);}}",false,Some("Texture::replace")).is_empty());
+    assert!(!refuse_except("impl Texture {fn replace(&self) {gpu::upload(f);gpu::upload(g);}}",false,Some("Texture::replace")).is_empty());
+    assert!(!refuse_except("impl Surface {fn replace(&self) {gpu::upload(f);}}",false,Some("Texture::replace")).is_empty());
     let report = "fn present() { gt710_artifacts::upload(); gpu::upload(f); }";
     assert_eq!(upload_violations(report, false, None, true, false).len(), 1);
     assert_eq!(upload_violations(report, false, None, false, false).len(), 2);
@@ -307,7 +319,7 @@ fn production_dependencies_and_upload_sites_are_gpu_only(){
             if relative.contains("_test") || relative.ends_with("/gpu_exec_probe.rs") || relative.ends_with("/gpu_fault_acceptance.rs"){continue;}
             // probe emits C1 and display evidence through the HTTP artifact producer.
             let probe_artifacts = relative == "userspace/programs/src/probe.rs";
-            for reason in upload_violations(&source,krate=="libs/bgl",None,probe_artifacts,false) {bad.push(format!("{relative}: {reason}"));}
+            for reason in upload_violations(&source,krate=="libs/bgl",exception(&relative),probe_artifacts,false) {bad.push(format!("{relative}: {reason}"));}
         }
     }
     // libbreenix's suite runner, its stage included, calls BGL's upload only at a listed
@@ -317,12 +329,11 @@ fn production_dependencies_and_upload_sites_are_gpu_only(){
     for path in paths {
         let relative=path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
         if relative=="libs/libbreenix/src/gpu.rs" || relative.starts_with("libs/libbreenix/src/gpu/") {continue;}
-        let exception=EXCEPTIONS.iter().find(|(file,_,_)|*file==relative).map(|(_,function,_)|*function);
         let source = fs::read_to_string(&path).unwrap();
         if relative != SUITE_INTENT && source.contains("from_judged_record") {
             bad.push(format!("{relative}: suite-only judged picture decoder"));
         }
-        for reason in upload_violations(&source,false,exception,false,relative==SUITE_INTENT) {bad.push(format!("{relative}: {reason}"));}
+        for reason in upload_violations(&source,false,exception(&relative),false,relative==SUITE_INTENT) {bad.push(format!("{relative}: {reason}"));}
     }
     assert!(bad.is_empty(),"gpu-raster enforcement; gpu-apps/gpu-display consumers still require migration:\n{}",bad.join("\n"));
 }
@@ -354,9 +365,20 @@ fn cpu_glyph_rasterization_is_reference_only() {
     assert!(watcher.contains("libgfx::ttf_font::{CachedFont, Font}"), "gpu-text: FontWatcher needs the GPU cache");
 }
 
+/// `path` without its `..`, each of which ends the name before it, as Cargo reads it: the libraries of BreenGL are links of
+/// `libs/`, and name one another as neighbours there.
+fn neighbour(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        if part == std::path::Component::ParentDir { assert!(out.pop()); } else { out.push(part); }
+    }
+    out
+}
+
 fn encoder_reachable(manifest: &Path, suite_artifacts: bool, visited: &mut HashSet<(PathBuf, bool)>) -> bool {
-    let manifest = manifest.canonicalize().expect("local crate manifest");
-    if !visited.insert((manifest.clone(), suite_artifacts)) { return false; }
+    let manifest = neighbour(manifest);
+    let itself = manifest.canonicalize().unwrap_or_else(|e| panic!("{}: {e}", manifest.display()));
+    if !visited.insert((itself, suite_artifacts)) { return false; }
     let text = fs::read_to_string(&manifest).unwrap();
     let doc: toml::Value = text.parse().unwrap();
     if doc["package"]["name"].as_str() == Some("libimg-encode") { return true; }

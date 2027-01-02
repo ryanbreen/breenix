@@ -32,12 +32,14 @@ impl std::fmt::Display for Error {
 }
 mod abi {
  pub trait Plain { const ZERO: Self; }
- #[derive(Clone)] pub struct WindowEvent { pub kind: u32, pub width: u32, pub height: u32 }
- impl Plain for WindowEvent { const ZERO: Self = Self { kind: 0, width: 0, height: 0 }; }
+ #[derive(Clone)] pub struct WindowEvent { pub kind: u32, pub width: u32, pub height: u32, pub pressed: u32 }
+ impl Plain for WindowEvent { const ZERO: Self = Self { kind: 0, width: 0, height: 0, pressed: 0 }; }
  pub mod event_kind { pub const RESIZE_REQUESTED: u32 = 7; }
 }
+mod look { pub fn appearance(_dark: bool) {} }
 mod window {
  use super::*;
+ pub mod more { pub mod kind { pub const APPEARANCE: u32 = 69; } }
  use std::time::Duration;
  // FRAME
  pub fn read_events(id: u64, _: &mut [abi::WindowEvent], block: bool, timeout: u64) -> Result<usize, Error> {
@@ -100,7 +102,7 @@ fn main() {
    win.broken = true;
    while win.pace.left().is_zero() { win.pace.refused(); }
    let asked = win.events(true, u64::MAX).unwrap();
-   assert!(matches!(asked[..], [abi::WindowEvent { kind: 7, width: 320, height: 200 }]) && win.pace.left().is_zero());
+   assert!(matches!(asked[..], [abi::WindowEvent { kind: 7, width: 320, height: 200, .. }]) && win.pace.left().is_zero());
    assert!(win.events(true, u64::MAX).unwrap().is_empty(), "asked again");
    win.pace.worked();
    win.pace.wait();
@@ -108,7 +110,7 @@ fn main() {
   Some("late") => {
    win.pending_fails = true;
    let asked = win.events(true, u64::MAX).unwrap();
-   assert!(matches!(asked[..], [abi::WindowEvent { kind: 7, width: 320, height: 200 }]), "waits for an event with its frame lost");
+   assert!(matches!(asked[..], [abi::WindowEvent { kind: 7, width: 320, height: 200, .. }]), "waits for an event with its frame lost");
   }
   Some("signal") => assert!(win.events(true, u64::MAX).unwrap().is_empty()),
   Some("signal-drawing") => {
