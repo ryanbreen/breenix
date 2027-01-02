@@ -132,7 +132,7 @@ use dev::{Device, Done, Reap, Request, Tag};
 use virgl::{encode, wire};
 
 /// The guest backing one process's resources may hold.
-const MEMORY_QUOTA: u64 = 192 << 20;
+const MEMORY_QUOTA: u64 = 256 << 20;
 /// Resource handles per process.
 const RESOURCE_QUOTA: usize = 256;
 /// The largest buffer.

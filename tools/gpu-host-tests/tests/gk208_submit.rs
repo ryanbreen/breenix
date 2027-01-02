@@ -22,7 +22,7 @@ impl stream::Words for Words<'_> {
         self.0[i]
     }
 }
-const MEMORY_QUOTA: u64 = 192 << 20;
+const MEMORY_QUOTA: u64 = 256 << 20;
 pub mod tracing {
     pub mod providers {
         pub mod gpu {

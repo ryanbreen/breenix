@@ -881,7 +881,7 @@ change to the ordinary watchdog, fence, readback or IRQ-masking bounds.
 little-endian, reserved bytes zero, produced atomically with the pixels it describes.
 
 `READBACK` allocates temporary whole-rectangle staging in guest-backing frames. The staging is charged
-to the process's 192 MiB guest-backing quota and `RLIMIT_AS`, and `COUNTERS` reports the staging under
+to the process's 256 MiB guest-backing quota and `RLIMIT_AS`, and `COUNTERS` reports the staging under
 `resource_bytes` while it is held. `READBACK` may fail with ENOMEM when staging cannot be charged to
 the process's guest-backing quota or `RLIMIT_AS`. The charge is released when the staging is freed.
 
@@ -1446,7 +1446,7 @@ implementation. This amendment states those interfaces, in its own PR before the
 <!-- claim-lint:ok: Normative G6 interface requirement stated by this amendment, docs/gui/gpu.md section 1.16, not a measured result. -->
 - **Per-submission copy quotas.** `SUBMIT`'s private copies (the copy of the stream, the snapshot of the
   buffer ranges it names and the translated device command chunks) and the device vertex storage it creates
-  are charged to the process's 192 MiB GPU memory quota and to `RLIMIT_AS` while they are held, like `UPLOAD`
+  are charged to the process's 256 MiB GPU memory quota and to `RLIMIT_AS` while they are held, like `UPLOAD`
   and `READBACK` staging. `COUNTERS` reports them in their own field, `copy_bytes` at offset 136, so
   `resource_bytes` keeps its meaning (guest backing and staging), and `gpu_resource_bytes` includes both. The
   quota limits the sum of `resource_bytes` and `copy_bytes`. The stream copy

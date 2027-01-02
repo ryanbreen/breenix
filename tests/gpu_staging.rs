@@ -3,7 +3,7 @@ extern crate alloc;
 use std::{cell::{Cell, RefCell}, collections::BTreeMap, sync::{Arc, atomic::Ordering}};
 
 const PAGE: usize = 4096;
-const MEMORY_QUOTA: u64 = 192 << 20;
+const MEMORY_QUOTA: u64 = 256 << 20;
 const ENOMEM: i64 = 12;
 const ENODEV: i64 = 19;
 const EINVAL: i64 = 22;

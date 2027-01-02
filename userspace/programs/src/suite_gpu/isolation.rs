@@ -30,7 +30,7 @@ const K_MS: u64 = 250;
 /// W, the watchdog period (section 1.4.1).
 const W_MS: u64 = 2_000;
 /// The per-process GPU memory quota (section 1.4).
-const QUOTA: u64 = 192 << 20;
+const QUOTA: u64 = 256 << 20;
 /// Test-control points 2 `irq-hold` and 3 `emit-diagnostic` (`docs/gui/gpu-abi.md`).
 const IRQ_HOLD: u32 = 2;
 const EMIT_DIAGNOSTIC: u32 = 3;

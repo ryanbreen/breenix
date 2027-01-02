@@ -180,7 +180,7 @@ is valid only for targets (EINVAL for textures or buffers). Scanout targets are 
 only targets created with this flag get the device's `SCANOUT` bind, and `PRESENT` refuses a target
 created without it with EINVAL. Targets are B8G8R8A8 or R8G8B8A8; textures add R8; sides are 1 to
 `max_width`. Buffers are 1 byte to 128 MiB.
-ENOMEM past 192 MiB of guest backing per process, or 12 screens if they are larger; EMFILE past 256 resource handles. A new resource is
+ENOMEM past 256 MiB of guest backing per process, or 12 screens if they are larger; EMFILE past 256 resource handles. A new resource is
 attached to every context of the process, and a new context to every resource.
 
 **`UPLOAD` (64 bytes):** `context: u64`, `resource: u64`, `x, y, width, height: u32` at 16, `pixels: u64`
@@ -207,7 +207,7 @@ and makes it visible to the submissions sent after the call returns.
 - The source rows are read before anything is sent: an unmapped or unreadable source returns EFAULT before
   anything is sent, written or counted.
 - Temporary upload staging uses guest-backing frames, charged like `READBACK` staging to the process's
-  192 MiB guest-backing quota and `RLIMIT_AS`. `UPLOAD` returns ENOMEM if staging cannot be allocated or
+  256 MiB guest-backing quota and `RLIMIT_AS`. `UPLOAD` returns ENOMEM if staging cannot be allocated or
   charged, before device work is sent or the resource is changed. `COUNTERS.resource_bytes` includes
   this staging while held; the charge is released when the staging is freed.
 - An upload waits for a readback or upload of the same resource in progress, and for the submissions of the
@@ -237,7 +237,7 @@ translation read only that copy (`docs/gui/gpu.md` section 1.4.1). A refused str
 EDQUOT for the work cap, with the failing command's index and its code written back.
 Validation scratch allocation is fallible: exhaustion returns ENOMEM with error code 22. The submission's
 private copies (the stream copy, the buffer snapshot and the translated device chunks) and the device
-vertex storage it creates are charged to the process's 192 MiB GPU memory quota and `RLIMIT_AS` while they
+vertex storage it creates are charged to the process's 256 MiB GPU memory quota and `RLIMIT_AS` while they
 are held; `COUNTERS.copy_bytes` reports them. The stream copy and the snapshot are released when the
 call returns; the chunks are released when the device has returned the submission's requests or a
 confirmed reset has ended them. A VirGL context keeps one reusable vertex arena, retained until
@@ -313,7 +313,7 @@ a submission's), `render_fence` the fence its transfer carried, `render_status` 
 on backend 5 or A0B5 `TRANSFER_RELEASE` (0xA0B50300) on backend 6; they are 0 before its first upload. Successful statuses and readback/copy identities
 use the backend-specific values in `gpu.md` section 1.8 (ruling 47); they must never be
 normalized to another backend's values.
-Temporary whole-rectangle staging uses guest-backing frames, charged to the process's 192 MiB
+Temporary whole-rectangle staging uses guest-backing frames, charged to the process's 256 MiB
 guest-backing quota and `RLIMIT_AS`. `READBACK` may fail with ENOMEM when staging cannot be charged to
 the process's guest-backing quota or `RLIMIT_AS`. `COUNTERS.resource_bytes` includes the staging while
 it is held; the charge is released when the staging is freed. An EIO writes its reason to `reason`,

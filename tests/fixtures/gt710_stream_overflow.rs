@@ -13,7 +13,7 @@ impl stream::Words for Words<'_> {
     fn len(&self)->usize { self.0.len() }
     fn word(&self,i:usize)->u32 { self.0[i] }
 }
-const MEMORY_QUOTA:u64 = 192 << 20;
+const MEMORY_QUOTA:u64 = 256 << 20;
 static GPU_RESOURCE_BYTES: () = ();
 fn gauge(_: &(), _: i64) {}
 type Quota = Arc<Counts>;

@@ -883,7 +883,7 @@ pub fn quota() -> CaseResult {
     let base = counters(0)?.resource_bytes;
     // 4096x4096 B8G8R8A8 rows are 16,384 bytes, already a multiple of 256: 64 MiB each.
     const ONE: u64 = 64 << 20;
-    const QUOTA: u64 = 192 << 20;
+    const QUOTA: u64 = 256 << 20;
     let mut held = Held(Vec::new());
     while base + (held.0.len() as u64 + 1) * ONE <= QUOTA {
         match gpu::texture_create(format::B8G8R8A8, 4096, 4096) {
