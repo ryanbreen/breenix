@@ -30,9 +30,63 @@ pub trait Backend {
     ) -> Result<FileId, u32>;
     fn close(&mut self, id: FileId) -> Result<(), u32>;
     fn query_file(&mut self, id: FileId) -> Result<FileAllInformation, u32>;
+    /// What the server says of the file at `path`, which is opened and closed for it.
+    fn query_path(
+        &mut self,
+        path: &str,
+        access: u32,
+        disposition: CreateDisposition,
+        options: u32,
+    ) -> Result<FileAllInformation, u32> {
+        with_open(self, path, access, disposition, options, |b, id| b.query_file(id))
+    }
+    /// Open the file at `path`, and what the server says of it. An error leaves nothing open.
+    fn open_query(
+        &mut self,
+        path: &str,
+        access: u32,
+        disposition: CreateDisposition,
+        options: u32,
+    ) -> Result<(FileId, FileAllInformation), u32> {
+        let id = self.open(path, access, disposition, options)?;
+        match self.query_file(id) {
+            Ok(info) => Ok((id, info)),
+            Err(status) => {
+                if !files::invalid_session(status) {
+                    let _ = self.close(id);
+                }
+                Err(status)
+            }
+        }
+    }
     fn list_batch(&mut self, id: FileId, restart: bool) -> Result<Vec<DirectoryEntry>, u32>;
     fn list_handle(&mut self, id: FileId) -> Result<Vec<DirectoryEntry>, u32>;
     fn set_info(&mut self, id: FileId, info: SetInfo<'_>) -> Result<(), u32>;
+}
+/// What `f` says of the file that is open at `path` for it alone.
+fn with_open<B: Backend + ?Sized, T>(
+    backend: &mut B,
+    path: &str,
+    access: u32,
+    disposition: CreateDisposition,
+    options: u32,
+    f: impl FnOnce(&mut B, FileId) -> Result<T, u32>,
+) -> Result<T, u32> {
+    let id = backend.open(path, access, disposition, options)?;
+    let result = f(backend, id);
+    if result.as_ref().is_err_and(|e| files::invalid_session(*e)) {
+        return result;
+    }
+    let close = backend.close(id);
+    if let Err(status) = &close {
+        if files::invalid_session(*status) {
+            return Err(*status);
+        }
+    }
+    match result {
+        Ok(v) => close.map(|()| v),
+        Err(e) => Err(e),
+    }
 }
 fn client_error(e: libsmb::client::Error) -> u32 {
     match e {
@@ -224,7 +278,7 @@ impl<B: Backend> Namespace<B> {
             if late.is_some_and(|late| Instant::now() >= late) {
                 return Ok(None);
             }
-            match self.lookup(parent, &entry.name, now) {
+            match self.ask(path.clone(), parent, now) {
                 Ok(attr) => return Ok(Some(attr.node)),
                 Err(2) => return Ok(Some(self.node(path, parent, 0))),
                 Err(error) => return Err(error),
@@ -241,55 +295,48 @@ impl<B: Backend> Namespace<B> {
         mut f: impl FnMut(&mut B, FileId) -> Result<T, u32>,
     ) -> Result<T, i32> {
         self.operation(|s| {
-            let id = s.backend.open(path, access, disp, opts)?;
-            let result = f(&mut s.backend, id);
-            if result.as_ref().is_err_and(|e| files::invalid_session(*e)) {
-                return result;
-            }
-            let close = s.backend.close(id);
-            if let Err(status) = &close {
-                if files::invalid_session(*status) {
-                    return Err(*status);
-                }
-            }
-            match result {
-                Ok(v) => close.map(|()| v),
-                Err(e) => Err(e),
-            }
+            with_open(&mut s.backend, path, access, disp, opts, &mut f)
         })
     }
+    /// The file at a name. What the server said less than a second ago answers
+    /// for a file that nobody here has open; an open one can have lost its name.
     pub fn lookup(&mut self, parent: u64, name: &str, now: u64) -> Result<Attr, i32> {
         let path = self.child(parent, name)?;
-        let info = self.with_handle(
-            &path,
-            access::READ_ATTRIBUTES,
-            CreateDisposition::Open,
-            0,
-            |b, h| b.query_file(h),
-        )?;
+        if let Some(a) = self.paths.get(&path).and_then(|&node| self.fresh(node, now)) {
+            if self.held(a.node, 0).is_none() {
+                return Ok(a);
+            }
+        }
+        self.ask(path, parent, now)
+    }
+    /// What is remembered of a node for less than a second.
+    fn fresh(&self, node: u64, now: u64) -> Option<Attr> {
+        let &(at, a) = self.cache.get(&node)?;
+        now.checked_sub(at).is_some_and(|age| age < 1_000_000_000).then_some(a)
+    }
+    /// The file that the server has at `path` now.
+    fn ask(&mut self, path: String, parent: u64, now: u64) -> Result<Attr, i32> {
+        let info = self.operation(|s| {
+            s.backend.query_path(&path, access::READ_ATTRIBUTES, CreateDisposition::Open, 0)
+        })?;
         let n = self.node(path, parent, info.index_number);
         let a = self.attr(n, &info);
         self.cache.insert(n, (now, a));
         Ok(a)
     }
     pub fn getattr(&mut self, node: u64, now: u64) -> Result<Attr, i32> {
-        if let Some(&(at, a)) = self.cache.get(&node) {
-            if now.checked_sub(at).is_some_and(|age| age < 1_000_000_000) {
-                return Ok(a);
-            }
+        if let Some(a) = self.fresh(node, now) {
+            return Ok(a);
         }
         if let Some(handle) = self.held(node, access::READ_ATTRIBUTES) {
             return self.held_attr(node, handle, None, now);
         }
         let path = self.path(node)?.to_owned();
         let file = self.file(node);
-        let info = self.with_handle(
-            &path,
-            access::READ_ATTRIBUTES,
-            CreateDisposition::Open,
-            0,
-            |b, h| b.query_file(h).and_then(|info| files::same(file, info)),
-        )?;
+        let info = self.operation(|s| {
+            s.backend.query_path(&path, access::READ_ATTRIBUTES, CreateDisposition::Open, 0)
+                .and_then(|info| files::same(file, info))
+        })?;
         let a = self.attr(node, &info);
         self.cache.insert(node, (now, a));
         Ok(a)
@@ -307,13 +354,9 @@ impl<B: Backend> Namespace<B> {
     pub fn mkdir(&mut self, parent: u64, name: &str, now: u64) -> Result<Attr, i32> {
         let path = self.child(parent, name)?;
         self.invalidate();
-        let info = self.with_handle(
-            &path,
-            access::READ_ATTRIBUTES,
-            CreateDisposition::Create,
-            options::DIRECTORY_FILE,
-            |b, h| b.query_file(h),
-        )?;
+        let info = self.operation(|s| {
+            s.backend.query_path(&path, access::READ_ATTRIBUTES, CreateDisposition::Create, options::DIRECTORY_FILE)
+        })?;
         let n = self.node(path, parent, info.index_number);
         let a = self.attr(n, &info);
         self.cache.insert(n, (now, a));

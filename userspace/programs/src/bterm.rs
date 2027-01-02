@@ -27,6 +27,8 @@ mod cells;
 mod clear;
 #[path = "bterm/exit_row.rs"]
 mod exit_row;
+#[path = "bterm/faces.rs"]
+mod faces;
 #[path = "bterm/grid.rs"]
 mod grid;
 #[path = "bterm/input.rs"]

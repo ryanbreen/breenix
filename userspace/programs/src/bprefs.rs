@@ -110,7 +110,7 @@ impl Preferences {
 
     /// The change ended.
     fn finish(&mut self, result: Result<(), String>, now_ms: u64) {
-        let (done, switched) = (result.is_ok(), self.prefs.app.hours.is_some());
+        let (done, switched) = (result.is_ok(), self.prefs.app.switch.is_some());
         self.prefs.app.finished(result);
         if done {
             self.prefs.say(StatusKind::Success, now_ms);
@@ -153,6 +153,9 @@ impl App for Preferences {
         let mut stale = false;
         let mut changed = match event {
             UiEvent::Layout => {
+                // The desktop's appearance is among what a window is laid out for.
+                prefs.app.light = !breengel::look::dark();
+                stale = true;
                 prefs.layout(ui.size());
                 true
             }
@@ -203,7 +206,7 @@ fn main() {
         match (arg.as_str(), args.next().and_then(|name| Pane::from_key(&name))) {
             ("--pane", Some(named)) => pane = named,
             _ => {
-                eprintln!("usage: bprefs [--pane about|users|network|datetime]");
+                eprintln!("usage: bprefs [--pane about|users|network|datetime|appearance]");
                 std::process::exit(2);
             }
         }

@@ -12,6 +12,8 @@ struct Visual {
     italic: bool,
     struck: bool,
     marks: [char; 2],
+    /// It is the other half of the wide character before it.
+    half: bool,
     /// It blinks, and this is the half of a second without it.
     gone: bool,
     selected: bool,
@@ -129,7 +131,7 @@ impl Paint {
                 self.blinks |= cell.blinks();
                 let visual = Visual { ch: cell.display_char(), fg: cell.fg, bg: cell.bg,
                     bold: cell.bold, underline: cell.underline, inverse: cell.inverse,
-                    italic: cell.italic(), struck: cell.struck(), marks, gone: look.gone && cell.blinks(),
+                    italic: cell.italic(), struck: cell.struck(), marks, half: vt.view_text_char(x, y).is_none(), gone: look.gone && cell.blinks(),
                     selected: selection.contains(x, y), cursor: cursor.filter(|cursor| cursor.at == (x, y)) };
                 let i = y * cols + x;
                 changed.push(reset || self.cells[i] != visual);

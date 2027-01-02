@@ -605,7 +605,8 @@ pub struct ThreadSignals {
     /// call began that sends for them all, or 0. Only the thread itself uses this.
     pub survivor_asks: AtomicU32,
     /// What system call entry does for this thread before the call runs: its
-    /// seccomp filters. They are the thread's own, and only it adds one.
+    /// seccomp filters. Another thread of the process can give it more
+    /// (SECCOMP_FILTER_FLAG_TSYNC), and none takes one away.
     pub entry: crate::process::seccomp::EntryHook,
     /// Where the system call ends that this thread was sent back to make once
     /// more (`send_back`), or 0. It stands until a handler is entered or a

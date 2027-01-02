@@ -545,7 +545,11 @@ impl TextField {
             }
         }
         self.reveal();
-        self.redraw |= old != (self.cursor, self.anchor, self.scroll);
+        let moved = old != (self.cursor, self.anchor, self.scroll);
+        // What was typed since a press parts it from the next one: a click, a word, and a click
+        // are not a double-click, which would take the word.
+        if moved || self.edited { self.press = None; }
+        self.redraw |= moved;
         if self.edited { TextEvent::Changed } else { TextEvent::None }
     }
     /// The pointer: a press puts the caret under it, a drag selects, and a second and a third

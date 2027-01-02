@@ -3,16 +3,17 @@
 //! arithmetic on rectangles, so the compositor's drawing, its frame check and the host tests
 //! share one definition.
 //!
-//! A `Look` is a value, and this file holds the only ones: the product's, a fixture that the
-//! tests of drawing primitives render with, and an alternate unlike the product's. bwm
-//! chooses one at start from `look=` in bwm.conf (ruling DEV-543), so a chrome colour or size
-//! belongs in this file.
+//! A `Look` is a value, and this file holds the only ones: the product's, the same for a light
+//! desktop, a fixture that the tests of drawing primitives render with, and an alternate unlike
+//! the product's. bwm chooses one at start from `look=` in bwm.conf (ruling DEV-543), or else
+//! from `appearance=`, which it follows while it runs. So a chrome colour or size belongs in
+//! this file.
 //!
 //! Lengths are logical units; `s` is the UI scale, the pixels of one unit. Rectangles are
 //! `(x0, y0, x1, y1)` in pixels.
 
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub type Rgb = [u8; 3];
 pub type Rect = [i32; 4];
@@ -200,6 +201,42 @@ impl Look {
         pointer: [[255, 255, 255], [0, 0, 0]],
     };
 
+    /// The product's look on a light desktop: its sizes and the reach of its shadows, so that bwm can
+    /// change between the two while windows are open, in colours that are light where they were dark.
+    pub const LIGHT: Look = Look {
+        name: "light",
+        empty_content: [250, 250, 252],
+        focused: Style {
+            title_top: [236, 238, 243],
+            title_bottom: [224, 227, 234],
+            title_text: [24, 27, 36],
+            border: [150, 156, 172],
+            control: [205, 209, 219],
+            glyph: [58, 63, 78],
+            shadow: Shadow { peak: 150, ..Look::CURRENT.focused.shadow },
+        },
+        unfocused: Style {
+            title_top: [244, 245, 248],
+            title_bottom: [238, 239, 243],
+            title_text: [120, 125, 140],
+            border: [188, 192, 204],
+            control: [222, 225, 232],
+            glyph: [134, 139, 153],
+            shadow: Shadow { peak: 80, ..Look::CURRENT.unfocused.shadow },
+        },
+        control_hover: [150, 156, 174],
+        taskbar: [238, 239, 243],
+        taskbar_edge: [206, 209, 217],
+        taskbar_text: [44, 48, 60],
+        appbar: [234, 236, 240],
+        appbar_edge: [200, 204, 213],
+        button_focused: Pill { fill: Some([255, 255, 255]), text: [18, 21, 29], underline: true },
+        button_idle: Pill { fill: Some([214, 217, 225]), text: [70, 75, 90], underline: false },
+        button_minimized: Pill { fill: None, text: [112, 117, 132], underline: false },
+        wallpaper: Wallpaper { top: [176, 190, 216], ramp: [8, 10, 14], grid: 64, line: [6, 8, 12] },
+        ..Look::CURRENT
+    };
+
     /// Saturated and deliberately unlike the product: what tests of drawing primitives render,
     /// so that no change of the product's look reaches them.
     pub const FIXTURE: Look = Look {
@@ -342,6 +379,7 @@ impl Look {
             "current" => Some(&Look::CURRENT),
             "fixture" => Some(&Look::FIXTURE),
             "alt" => Some(&Look::ALT),
+            "light" => Some(&Look::LIGHT),
             _ => None,
         }
     }
@@ -360,18 +398,25 @@ pub const fn lcd_text(s: i32) -> bool { s == 1 }
 /// The height of the font's capitals, in ems: labels are centred by it.
 pub const CAPITALS: f32 = 0.729;
 
-static ACTIVE: OnceLock<&'static Look> = OnceLock::new();
+/// Each look, for `ACTIVE`, which has the place of the one in use, counted from 1.
+static ALL: [&Look; 5] = [&Look::CURRENT, &Look::LIGHT, &Look::FIXTURE, &Look::ALT, &Look::LOGIN];
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
-/// Use `look` from here on. bwm calls this once, before it draws.
-pub fn select(look: &'static Look) { let _ = ACTIVE.set(look); }
+/// Use `look` from here on.
+pub fn select(look: &'static Look) {
+    if let Some(i) = ALL.iter().position(|l| l.name == look.name) { ACTIVE.store(i + 1, Ordering::Relaxed); }
+}
 
 /// The look in use. A process that has not selected one, as a host test has not, takes the
 /// one `BREENIX_LOOK` names in its environment, then the one it named while this program
 /// compiled (an image built for the alternate-look boot), then the product's.
 pub fn active() -> &'static Look {
-    ACTIVE.get_or_init(|| std::env::var("BREENIX_LOOK").ok().and_then(|name| Look::named(&name))
+    if let Some(look) = ACTIVE.load(Ordering::Relaxed).checked_sub(1).and_then(|i| ALL.get(i)) { return look; }
+    let look = std::env::var("BREENIX_LOOK").ok().and_then(|name| Look::named(&name))
         .or_else(|| option_env!("BREENIX_LOOK").and_then(Look::named))
-        .unwrap_or(&Look::CURRENT))
+        .unwrap_or(&Look::CURRENT);
+    select(look);
+    look
 }
 
 // ─── Blending ───────────────────────────────────────────────────────────────

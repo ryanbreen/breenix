@@ -641,12 +641,16 @@
           "title": "Fork, a new thread, spawn, and exec carry a thread's seccomp filters, and they do not reach its sibling threads"
         },
         {
+          "id": "seccomp-tsync",
+          "title": "SECCOMP_FILTER_FLAG_TSYNC gives the caller's filters and its no_new_privs to the threads that were running, those of a user and of root, and to no thread when one of them has a filter of its own, which the call names or reports (ESRCH)"
+        },
+        {
           "id": "seccomp-privilege",
           "title": "Installing a seccomp filter needs the calling thread's own no_new_privs or root (EACCES)"
         },
         {
           "id": "seccomp-refusals",
-          "title": "Invalid seccomp programs are refused (EINVAL, EFAULT), a thread's filters are bounded (ENOMEM), and strict mode, notification sizes, and five filter flags (EINVAL) and three actions (EOPNOTSUPP) are stubs"
+          "title": "Invalid seccomp programs are refused (EINVAL, EFAULT), a thread's filters are bounded (ENOMEM), and strict mode, notification sizes, and three filter flags (EINVAL) and three actions (EOPNOTSUPP) are stubs"
         },
         {
           "id": "proc-fd-other",

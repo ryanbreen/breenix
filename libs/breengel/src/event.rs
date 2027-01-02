@@ -108,6 +108,8 @@ pub enum Event {
     ResizeFailed { width: u32, height: u32 },
     /// The system font configuration changed (made by Breengel's font watcher).
     FontChanged,
+    /// The desktop is a dark one now, or a light one (made by Breengel, which follows its settings).
+    AppearanceChanged { dark: bool },
     /// A compositor claimed the display, with this epoch.
     CompositorChanged { epoch: u64 },
     /// The ring was full: this many events were lost before the next one.

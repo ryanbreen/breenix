@@ -651,9 +651,9 @@ pub fn quota_handles() -> CaseResult {
         held.0.push(gpu::buffer_create(16).map_err(|e| fail_msg(format!("resource handle {i} of the 256 quota: {}", errno(e))))?);
     }
     let r = gpu::buffer_create(16);
-    ensure(r == Err(-EAGAIN), || format!("resource handle 257: {r:?}"))?;
+    ensure(r == Err(-abi::errno::EMFILE), || format!("resource handle 257: {r:?}"))?;
     let r = gpu::target_create(format::B8G8R8A8, 1, 1);
-    ensure(r == Err(-EAGAIN), || format!("a target past the handle quota: {r:?}"))?;
+    ensure(r == Err(-abi::errno::EMFILE), || format!("a target past the handle quota: {r:?}"))?;
     let last = held.0.pop().ok_or_else(|| fail_msg("no handle".to_string()))?;
     ensure(gpu::resource_destroy(last) == 0, || "RESOURCE_DESTROY".to_string())?;
     held.0.push(gpu::buffer_create(16).map_err(|e| fail_msg(format!("after one was freed: {}", errno(e))))?);

@@ -368,7 +368,10 @@ fn nested_lookup_listing_and_cache() {
     assert_eq!(fs.readdir(child.node).unwrap()[0].name, "file");
     let count = fs.backend().queries;
     fs.getattr(file.node, 999_999_999).unwrap();
+    fs.lookup(child.node, "file", 999_999_999).unwrap();
     assert_eq!(fs.backend().queries, count);
+    fs.lookup(child.node, "file", 1_000_000_000).unwrap();
+    assert_eq!(fs.backend().queries, count + 1);
     fs.mkdir(ROOT, "new", 10).unwrap();
     fs.getattr(file.node, 10).unwrap();
     assert!(fs.backend().queries > count);

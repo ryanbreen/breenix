@@ -112,7 +112,7 @@ pub(crate) fn named(suite: &str, only: Option<&str>) -> Option<&'static [&'stati
     if suite == "users" && only == Some("seccomp-needs") {
         return Some(&[
             "proc-dev/seccomp-errno", "proc-dev/seccomp-kill", "proc-dev/seccomp-inherit",
-            "proc-dev/seccomp-privilege", "proc-dev/seccomp-refusals",
+            "proc-dev/seccomp-tsync", "proc-dev/seccomp-privilege", "proc-dev/seccomp-refusals",
         ]);
     }
     if suite == "users" && only == Some("mounts") {

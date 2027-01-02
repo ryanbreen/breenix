@@ -129,9 +129,10 @@ fn run(which: u8) -> Result<(), String> {
                 keyboard.focus_then_type(&Target::new(other, "entry"), "second")?;
                 keyboard.focus_then_type(&Target::new(id, "entry"), "!")?;
                 live = keyboard.into_backend();
+                let (one, two) = (entry(&live, id)?, entry(&live, other)?);
                 require(
-                    entry(&live, id)? == "first!" && entry(&live, other)? == "second",
-                    "input crossed the two app windows",
+                    one == "first!" && two == "second",
+                    format!("the two windows of one app have {one:?} and {two:?}"),
                 )?;
             }
             4 => {

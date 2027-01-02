@@ -552,6 +552,9 @@ pub const NAMED_CASE_ALLOWANCES: &[(&str, &str, u64)] = &[
     ("gui-apps", "bcheck/production-catalog", 60_000),
     // Eighteen sequential launches share a case deadline below the suite stall watchdog.
     ("gui-apps", "desktop/launch-each", 80_000),
+    // It opens Gus Kit twice and saves eight times, for which it waits for the server about 370
+    // times: 3 s beside the server, and 21 s over a link of 40 ms.
+    ("gui-apps", "guskit/smb-save-open", 30_000),
     ("time", "clocks/rate-counter", 25_000),
     // It fills the machine's memory: 32 GiB on the R240, a page at a time in four processes.
     ("users", "proc-dev/swap-pressure", 60_000),

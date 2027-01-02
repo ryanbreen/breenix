@@ -561,6 +561,14 @@ A time of day has 12 hours, with AM and PM and no leading zero (`4:20:05 PM`), e
 comes from one function, `libbui::clock::time_of_day`, which the toolkit's file browser can reach too: an app
 gives it `local_time::hours_24()`. File names, logs, and formats that programs read do not use it.
 
+The desktop is a dark one unless `appearance=light` is in `/etc/bwm.conf`, the switch on Preferences' Appearance page.
+bwm looks at the file once a second, and each window four times a second while it handles events, by the file's date
+and size alone. When bwm sees another appearance it tells each window once more whether it has the focus, so an
+idle window looks too. A window then has the toolkit's look for it (`Theme::light()`, or the product's) and gets
+`Event::AppearanceChanged { dark }`; an app of `breengel::app` is laid out and drawn again. `breengel::look::dark()` says
+which one it is. A `look=` line names a look for good, so bwm and the widgets keep that one, while `dark()` still
+says what the setting is. The terminal keeps its own colors, which are light on dark.
+
 An app that opens the picker or a browser does no work for this: they take the time and the zone from
 `breengel::folders::Reader`, and draw again when the local day, the zone, or the 24-hour setting changes. A window that draws dates
 itself, as Get Info does, draws again when `local_time::zone()` changes, as it does for either. The offset now does not tell two zones
@@ -710,9 +718,10 @@ uses those TrueType advances. Bitmap-font APIs and their independent text cases 
 ### 14.1 The theme
 
 The colours of the toolkit and the apps, and the sizes a look may change, are fields of `Theme`
-(`libs/libbui/src/theme.rs`). It has three looks: `Theme::current()`, the product's; `Theme::fixture()`, for tests of
+(`libs/libbui/src/theme.rs`). It has four looks: `Theme::current()`, the product's; `Theme::light()`, the same for a light desktop; `Theme::fixture()`, for tests of
 drawing primitives; and `Theme::alt()`, a light look unlike the product's. `look=` in `bwm.conf` names the one bwm and
-Breengel's windows use, `current` by default, and `Theme::active()` returns it.
+Breengel's windows use, and without it they use `current` or `light`, as `appearance=` says. `Theme::active()` returns
+the one in use.
 
 The widget and text-entry cases, and the ui-testing widget scene with its stored pictures, draw with
 `Theme::fixture()`, not with the product's look:
@@ -915,7 +924,7 @@ architecture only.
 | Op | Name | Argument (size) | Returns | Errors besides EFAULT and the authority table |
 |---|---|---|---|---|
 | 0 | `VERSION` | none (0) | 2 | — |
-| 1 | `CREATE` | `Create` (64) | 0 | EINVAL size or buffer count; EAGAIN past the window limit; ENOMEM against `RLIMIT_AS` |
+| 1 | `CREATE` | `Create` (64) | 0 | EINVAL size or buffer count; EAGAIN past the window limit; EMFILE past the process's 256 graphics handles; ENOMEM against `RLIMIT_AS` |
 | 2 | `DESTROY` | `WinId` (8) | 0 | ENOENT stale id |
 | 3 | `REGISTER` | `Title` (24) | 0 | EINVAL title; ENOENT |
 | 4 | `SET_TITLE` | `Title` (24) | 0 | EINVAL title; ENOENT |

@@ -222,11 +222,14 @@ pub fn present_owner_only() -> CaseResult {
     ensure(gpu::present(c, t).0 == -abi::errno::EPERM, || {
         "non-owner present accepted".to_string()
     })?;
-    let r = unsafe { gpu::call(abi::op::SET_MODE, core::ptr::null_mut(), 0) };
-    ensure(r == -abi::errno::EPERM, || {
-        "non-owner SET_MODE decoded arguments".to_string()
-    })?;
     take()?;
+    // Root may choose the first mode while the display has no owner, so the process that
+    // must be refused is another one than the owner.
+    let other = spawn(|_| {
+        let r = unsafe { gpu::call(abi::op::SET_MODE, core::ptr::null_mut(), 0) };
+        if r == -abi::errno::EPERM { Ok(()) } else { Err(format!("non-owner SET_MODE: {}", errno(r))) }
+    })?;
+    other.done()?;
     let f = present(c, t)?;
     shown(t, &want, f)?;
     Ok(())

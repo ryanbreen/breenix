@@ -10,6 +10,8 @@ filter reads the call's number and arguments and says whether to run it. A filte
 | Interface | State | What a caller gets |
 |-----------|-------|--------------------|
 | `seccomp(2)` `SECCOMP_SET_MODE_FILTER`, `prctl(2)` `PR_SET_SECCOMP` with `SECCOMP_MODE_FILTER` | Real | The filter runs on each later call of the thread |
+| `SECCOMP_FILTER_FLAG_TSYNC` | Real | The process's other threads get the caller's filters too, or the number of a thread that cannot take them, and no thread changes |
+| `SECCOMP_FILTER_FLAG_TSYNC_ESRCH` | Real | ESRCH in place of that number |
 | `SECCOMP_FILTER_FLAG_SPEC_ALLOW` | Accepted | The same: Breenix has no Speculative Store Bypass mitigation to leave off |
 | `SECCOMP_RET_ALLOW`, `_TRACE`, `_ERRNO`, `_KILL_THREAD`, `_KILL_PROCESS` | Real | See below |
 | `SECCOMP_GET_ACTION_AVAIL` | Real | 0 for those five actions, EOPNOTSUPP for others |
@@ -17,7 +19,7 @@ filter reads the call's number and arguments and says whether to run it. A filte
 | `SECCOMP_RET_TRAP`, `_USER_NOTIF`, `_LOG` | Stub | EOPNOTSUPP from `SECCOMP_GET_ACTION_AVAIL`. A filter that returns one ends the process, as seccomp(2) says of an action the kernel does not know |
 | `SECCOMP_SET_MODE_STRICT`, `PR_SET_SECCOMP` with `SECCOMP_MODE_STRICT` | Stub | EINVAL |
 | `SECCOMP_GET_NOTIF_SIZES` | Stub | EINVAL |
-| Filter flags `TSYNC`, `TSYNC_ESRCH`, `LOG`, `NEW_LISTENER`, `WAIT_KILLABLE_RECV` | Stub | EINVAL |
+| Filter flags `LOG`, `NEW_LISTENER`, `WAIT_KILLABLE_RECV` | Stub | EINVAL |
 
 `kernel/src/process/seccomp.rs` holds the filters, and `kernel/src/syscall/seccomp.rs` the calls.
 
@@ -65,7 +67,19 @@ x86-64 `arch`. A filter that lists calls to refuse must also name Breenix's own,
 calls to allow has no such gap.
 
 Fork, clone, and spawn start a thread with its creator's filters, and exec keeps them. Another thread's filters do not
-change with them (`TSYNC` is a stub).
+change with them, unless the caller asks for that with `TSYNC`.
+
+## Threads that already run
+
+With `SECCOMP_FILTER_FLAG_TSYNC` each other thread of the process gets the caller's filters, the new one among them, and
+the caller's no_new_privs if it has that. A thread can take them when it has no filter, or only filters that the caller has
+too. If one cannot, nothing changes, and the call returns that thread's number, or ESRCH with `TSYNC_ESRCH`. A call
+that a thread is in goes on, and the filters see its next one.
+
+All of it happens in one hold of the process manager's lock. A new thread is made and published in one such hold too, so none is
+missed. A fork lets the lock go while it copies memory: its child takes the filters that the forking thread has when the
+child's state is complete. A thread replaces its filters only by a chain that holds them, so one that runs its filters at
+that moment reads memory that stays.
 
 ## Differences from Linux
 
@@ -80,11 +94,12 @@ change with them (`TSYNC` is a stub).
   are interface facts from the published ABI header linux/audit.h.
 - S. McCanne and V. Jacobson, "The BSD Packet Filter" (USENIX Winter 1993), for the instructions.
 - A black-box probe on Linux 7.0 (arm64), written from the pages, for what they leave open: which instructions a
-  filter may use, division and shifts by X, the start values of A and X, the error order, and errnos above 4095.
+  filter may use, division and shifts by X, the start values of A and X, the error order, and errnos above 4095. A second
+  one for `TSYNC`: which threads can take the filters, what they get, and what a failure changes.
 
 ## Tests
 
 - `tools/process-needs-host-tests` (`k51_*`, in `kernel/src/process/seccomp.rs`): the compiler, the programs, the
   verdicts, and the chain of filters. `tools/signal-host-tests` and `tests/bwm_shutdown.rs`: fork, clone, and spawn.
-- The users suite's `proc-dev/seccomp-errno`, `-kill`, `-inherit`, `-privilege`, and `-refusals` cases
+- The users suite's `proc-dev/seccomp-errno`, `-kill`, `-inherit`, `-tsync`, `-privilege`, and `-refusals` cases
   (`--only seccomp-needs`).

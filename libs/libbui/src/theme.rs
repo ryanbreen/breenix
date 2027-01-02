@@ -1,5 +1,5 @@
 //! The toolkit's and the apps' style values: the colours, and the sizes a look may change.
-//! Three looks exist, as bwm's do (`bwm/look.rs`): the product's, a fixture that tests of
+//! Four looks exist, as bwm's do (`bwm/look.rs`): the product's, the same for a light desktop, a fixture that tests of
 //! drawing primitives render with, and an alternate unlike the product's. The
 //! desktop's `look=` setting chooses one (ruling DEV-543); breengel applies it when an app
 //! opens its window. Sizes are logical units.
@@ -15,6 +15,8 @@ enum Tint {
     Vivid,
     /// A light look with the product's contrasts.
     Negative,
+    /// The product's hues, light where they were dark.
+    Light,
 }
 
 impl Tint {
@@ -22,6 +24,15 @@ impl Tint {
         match self {
             Tint::Vivid => Color::rgb(c.b ^ 0xF0, c.r ^ 0x08, c.g ^ 0x80),
             Tint::Negative => Color::rgb(255 - c.r, 255 - c.g, 255 - c.b),
+            Tint::Light => {
+                let most = if c.r > c.g { c.r } else { c.g };
+                let most = if most > c.b { most } else { c.b };
+                let least = if c.r < c.g { c.r } else { c.g };
+                let least = if least < c.b { least } else { c.b };
+                // Dark becomes light by as much, and the hue stays.
+                let up = 255 - most;
+                Color::rgb(up + (c.r - least), up + (c.g - least), up + (c.b - least))
+            }
         }
     }
 }
@@ -494,6 +505,162 @@ static CURRENT: Theme = Theme {
     icons: ICONS,
 };
 
+/// The product's look on a light desktop: its sizes, and its colors with their lightness turned
+/// around and the light ones lifted, apart from what white text lies on.
+static LIGHT: Theme = Theme {
+    widget_bg: Color::rgb(222, 224, 231),
+    widget_bg_hover: Color::rgb(216, 218, 226),
+    widget_bg_active: Color::rgb(84, 134, 212),
+    accent: Color::rgb(70, 130, 220),
+    text_primary: Color::rgb(18, 21, 29),
+    text_secondary: Color::rgb(85, 90, 105),
+    overlay_text: Color::rgb(200, 200, 200),
+    text_active: Color::WHITE,
+    border: Color::rgb(142, 148, 167),
+    focus_ring: Color::rgb(70, 130, 220),
+    focus_width: 2,
+    focus_gap: 1,
+    panel_bg: Color::rgb(228, 230, 235),
+    separator: Color::rgb(214, 217, 224),
+    scroll_track: Color::rgb(234, 235, 240),
+    scroll_thumb: Color::rgb(139, 145, 163),
+    scroll_thumb_active: Color::rgb(85, 95, 115),
+    padding: 4,
+    spacing: 4,
+    border_width: 1,
+    content_inset: 8,
+    use_bitmap_font: false,
+    text: TypeScale { display: 22.0, title: 15.0, heading: 13.0, body: 12.0, small: 11.0, caption: 10.0, medium: true },
+    space: Space { xs: 2, s: 4, m: 8, l: 12, xl: 16, xxl: 24 },
+    radius: 4,
+    control_height: 24,
+    row_height: 24,
+    check_size: 14,
+    row_inset: 8,
+    field_width: 200,
+    selected_soft: Color::rgb(201, 212, 232),
+    selected_focus: Color::rgb(64, 118, 208),
+    sidebar: Sidebar { width: 196, row_height: 30, pad: 8, back: Color::rgb(232, 234, 239) },
+    group: Group {
+        radius: 8,
+        row_height: 32,
+        tall_row_height: 40,
+        pad: 12,
+        gap: 14,
+        back: Color::rgb(250, 250, 252),
+        edge: Color::rgb(216, 218, 225),
+        rule: Color::rgb(214, 217, 224),
+        shadow: Color::rgb(232, 234, 237),
+    },
+    tiles: Tiles {
+        small: 20,
+        large: 36,
+        hero: 56,
+        radius: 5,
+        large_radius: 9,
+        hero_radius: 14,
+        avatar: 28,
+        avatar_large: 40,
+        glyph: Color::WHITE,
+        palette: [
+            Color::rgb(58, 123, 230),
+            Color::rgb(94, 92, 222),
+            Color::rgb(156, 90, 214),
+            Color::rgb(222, 76, 138),
+            Color::rgb(224, 78, 70),
+            Color::rgb(236, 132, 44),
+            Color::rgb(212, 166, 36),
+            Color::rgb(52, 168, 88),
+            Color::rgb(32, 156, 170),
+            Color::rgb(108, 114, 130),
+        ],
+    },
+    badge: Badge {
+        height: 16,
+        pad: 7,
+        accent_back: Color::rgb(199, 211, 234),
+        accent_text: Color::rgb(0, 40, 105),
+        plain_back: Color::rgb(214, 217, 224),
+        plain_text: Color::rgb(59, 64, 77),
+        mark: Color::rgb(0, 60, 145),
+    },
+    strip: Strip {
+        height: 28,
+        rise: 3,
+        side: 1,
+        width: 180,
+        min_width: 96,
+        margin: 4,
+        button: 16,
+        text_size: 11.0,
+        back: Color::rgb(228, 230, 235),
+        active: Color::rgb(252, 252, 254),
+        hover: Color::rgb(220, 223, 229),
+        button_hover: Color::rgb(143, 149, 169),
+        button_active: Color::rgb(117, 124, 147),
+        text_active: Color::rgb(18, 21, 29),
+        text: Color::rgb(85, 90, 105),
+    },
+    dialog: DialogLook {
+        width: 420,
+        min_width: 320,
+        pad: 20,
+        button_height: 28,
+        button_min: 84,
+        button_pad: 16,
+        dim: 96,
+        dim_color: Color::rgb(0, 0, 0),
+        shadow: 12,
+        default_hover: Color::rgb(86, 144, 232),
+        default_active: Color::rgb(56, 110, 196),
+        danger: Color::rgb(231, 204, 208),
+        danger_hover: Color::rgb(205, 143, 149),
+        danger_active: Color::rgb(199, 123, 129),
+        danger_text: Color::rgb(121, 8, 0),
+        error_text: Color::rgb(135, 8, 0),
+        good_text: Color::rgb(35, 175, 55),
+    },
+    controls: Controls {
+        switch_width: 34,
+        switch_height: 20,
+        thumb: 16,
+        field: Color::rgb(255, 255, 255),
+        field_hint: Color::rgb(113, 119, 137),
+        button: Color::rgb(210, 213, 221),
+        button_hover: Color::rgb(202, 205, 215),
+        button_active: Color::rgb(140, 146, 167),
+        box_edge: Color::rgb(118, 125, 147),
+        off: Color::rgb(199, 202, 212),
+        off_hover: Color::rgb(140, 146, 165),
+        off_active: Color::rgb(124, 130, 152),
+        knob: Color::rgb(255, 255, 255),
+        knob_hover: Color::rgb(255, 255, 255),
+        knob_active: Color::rgb(245, 246, 248),
+        knob_edge: Color::rgb(150, 154, 166),
+        button_disabled: Color::rgb(220, 222, 229),
+        disabled_edge: Color::rgb(207, 210, 219),
+        disabled_on: Color::rgb(145, 167, 205),
+        disabled_off: Color::rgb(215, 218, 225),
+        disabled_knob: Color::rgb(110, 116, 133),
+    },
+    log: LOG.tinted(Tint::Light),
+    launcher: Launcher {
+        border: [
+            Color::rgb(0, 0, 0),
+            Color::rgb(15, 55, 95),
+            Color::rgb(39, 87, 159),
+            Color::rgb(63, 111, 191),
+            Color::rgb(79, 127, 207),
+        ],
+        radius: 9,
+        border_width: 3,
+        inner_radius: 4,
+        row_radius: 6,
+    },
+    paint: PAINT.tinted(Tint::Light),
+    icons: ICONS.tinted(Tint::Light),
+};
+
 const LOG: LogColors = LogColors {
     back: Color::rgb(30, 30, 40),
     text: Color::rgb(204, 204, 204),
@@ -823,8 +990,8 @@ static ALT: Theme = Theme {
     icons: ICONS.tinted(Tint::Negative),
 };
 
-const NAMES: [&str; 3] = ["current", "fixture", "alt"];
-static LOOKS: [&Theme; 3] = [&CURRENT, &FIXTURE, &ALT];
+const NAMES: [&str; 4] = ["current", "fixture", "alt", "light"];
+static LOOKS: [&Theme; 4] = [&CURRENT, &FIXTURE, &ALT, &LIGHT];
 static ACTIVE: AtomicUsize = AtomicUsize::new(built_look());
 
 /// The look a build starts with: the one `BREENIX_LOOK` names while it compiles, as
@@ -859,6 +1026,9 @@ impl Theme {
     /// A light look with other colours and sizes than the product's. A behaviour test that
     /// fails only under this one has a style value written into it.
     pub fn alt() -> Self { ALT }
+
+    /// The product's look on a light desktop.
+    pub fn light() -> Self { LIGHT }
 
     /// The look this process draws with.
     pub fn active() -> &'static Theme { LOOKS[ACTIVE.load(Ordering::Relaxed)] }

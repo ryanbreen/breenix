@@ -43,6 +43,7 @@ pub(super) fn read(node: Sys) -> Result<Vec<u8>, i32> {
         Sys::Shmmni => line!(state::SHMMNI),
         Sys::Ngroups => line!(crate::process::credentials::NGROUPS_MAX),
         Sys::CapLastCap => line!(crate::process::capability::LAST_CAP),
+        Sys::Programs => line!(super::sysctl::programs::PROGRAMS),
         Sys::OverflowUid | Sys::OverflowGid => line!(crate::process::user_ns::OVERFLOW),
         // pid_namespaces(7): of the reader's own PID namespace.
         Sys::NsLastPid => {

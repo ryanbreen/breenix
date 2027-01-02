@@ -49,6 +49,8 @@ pub enum Op {
     Time,
     /// Write the desktop's times with 12 hours or 24: ["", "12" or "24"].
     Hours,
+    /// Make the desktop a light one or a dark one: ["", "light" or "dark"].
+    Appearance,
 }
 
 impl Op {
@@ -66,6 +68,7 @@ impl Op {
             Op::NetworkTime => "network-time",
             Op::Time => "time",
             Op::Hours => "hours",
+            Op::Appearance => "appearance",
         }
     }
     /// How many fields the operation takes, the caller's password included.
@@ -83,6 +86,7 @@ impl Op {
             Op::NetworkTime => 3,
             Op::Time => 2,
             Op::Hours => 2,
+            Op::Appearance => 2,
         }
     }
     /// Whether only an administrator may ask for it. Changing your own

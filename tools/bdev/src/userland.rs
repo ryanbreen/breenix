@@ -95,7 +95,7 @@ pub(super) const LIBRARIES: [&str; 2] = ["/lib/libc.so", "/lib/ld-breenix.so"];
 /// What the boot image holds besides the userland: the kernel, the files it compiles
 /// from outside kernel/, its linker and assembler, the x86 boot configuration, and the
 /// R240's boot manager. A test compares the list with the kernel's sources.
-pub(super) const IMAGE_INPUTS: [&str; 33] = [
+pub(super) const IMAGE_INPUTS: [&str; 34] = [
     "kernel",
     "libs/arm64-boot-contract",
     "libs/breengel-abi",
@@ -114,6 +114,7 @@ pub(super) const IMAGE_INPUTS: [&str; 33] = [
     "libs/libbreenix/src/crypto/md5.rs",
     "libs/libbreenix/src/crypto/sha256.rs",
     "libs/libbreenix/src/kd.rs",
+    "libs/libbreenix/src/programs.rs",
     "aarch64-breenix-kernel.json",
     ".cargo",
     "rust-toolchain.toml",

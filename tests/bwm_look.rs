@@ -1,5 +1,5 @@
 //! The window chrome's outline, border and shadow in each focus state (ruling DEV-536), in its
-//! three looks. Which look reads better is the operator's call, not a test's (DEV-543(2)(d)).
+//! looks. Which look reads better is the operator's call, not a test's (DEV-543(2)(d)).
 
 #[path = "../userspace/programs/src/bwm/look.rs"]
 #[allow(dead_code)] // The colours bwm draws with are not all read here.
@@ -9,7 +9,7 @@ use look::{Look, Piece, Rect};
 
 const FRAME: Rect = [300, 200, 1111, 777];
 // The outline and shadow formulas hold in each look.
-const LOOKS: [&Look; 3] = [&Look::CURRENT, &Look::FIXTURE, &Look::ALT]; // look-guard:ok: every look
+const LOOKS: [&Look; 4] = [&Look::CURRENT, &Look::LIGHT, &Look::FIXTURE, &Look::ALT]; // look-guard:ok: every look
 
 fn atlas_texels(look: &Look, s: i32) -> (Vec<u32>, i32) {
     let [w, h] = look.atlas_size(s);
@@ -73,6 +73,18 @@ fn the_drawn_shadow_and_border_are_the_ones_the_frame_check_expects() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// bwm changes between the two while windows are open, and keeps the atlas it has.
+#[test]
+fn a_light_desktop_has_the_sizes_of_a_dark_one() {
+    for s in [1, 2] {
+        assert_eq!(Look::LIGHT.atlas_size(s), Look::CURRENT.atlas_size(s)); // look-guard:ok: the two that bwm changes between
+        for focused in [false, true] {
+            let pieces = |look: &Look| look.shadow_pieces(FRAME, focused, s, look.reach(FRAME, s)).concat().iter().map(|p| (p.rect, p.source)).collect::<Vec<_>>();
+            assert_eq!(pieces(&Look::LIGHT), pieces(&Look::CURRENT)); // look-guard:ok: as above
         }
     }
 }

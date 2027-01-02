@@ -18,7 +18,7 @@ use libgfx::ttf_font::CachedFont;
 use super::grid::TermEmu;
 use super::selection::Geometry;
 use super::shortcuts::{Action, TABLE};
-use super::{cells, terminal_node};
+use super::{cells, faces::Faces, terminal_node};
 
 /// The window's starting size.
 pub const WIDTH: i32 = 750;
@@ -33,6 +33,7 @@ pub struct Mono {
     pub font: Option<CachedFont>,
     pub size: f32,
     pub path: String,
+    faces: Faces,
 }
 
 /// A grid's size in cells, and its room in device pixels, which a program can ask for too.
@@ -117,6 +118,7 @@ impl Screen {
         };
         if let Some(font) = self.mono.font.as_mut().filter(|_| size != self.font_size) {
             font.clear_cache();
+            self.mono.faces.clear();
             self.font_size = size;
             self.layout(self.size, self.scale as u32);
         }
@@ -241,7 +243,8 @@ impl Screen {
         let (size, raster) = text::scaled_font(self.font_size, self.scale as u32);
         let top = self.bar.rect().bottom() * self.scale;
         let area = Rect::new(0, top, fb.width() as i32, fb.height() as i32 - top);
-        emu.render(fb, area, self.grid, self.cell.0, self.cell.1, size, raster, self.mono.font.as_mut());
+        self.mono.faces.follow(&self.mono.path);
+        emu.render(fb, area, self.grid, self.cell.0, self.cell.1, size, raster, self.mono.font.as_mut(), &mut self.mono.faces);
         self.match_scroll(emu);
         let (r, back) = (self.scroll.rect(), emu.background());
         drawing::fill_rect(fb, r.x, r.y, r.w, r.h, Color::rgb(back.r, back.g, back.b));

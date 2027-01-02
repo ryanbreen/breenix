@@ -61,6 +61,10 @@ impl Panel {
         let (question, mut answer, mut changed) = (&mut self.question, None, false);
         let count = self.window.dispatch(|delivered| {
             if answer.is_some() { return Handled::NoChange; }
+            if let Event::AppearanceChanged { .. } = delivered.event {
+                changed = true;
+                return Handled::Redraw;
+            }
             let at = |v: i32| v.div_euclid(scale);
             answer = match &delivered.event {
                 Event::CloseRequested => Some(DISMISS),

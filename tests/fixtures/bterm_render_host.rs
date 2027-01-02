@@ -62,12 +62,14 @@ mod ttf_font {
     impl Region{fn params(&self,whole:Box64,seen:Box64)->[i32;5]{[seen.x0 as i32,seen.y0 as i32,(self.x as i64+seen.x0-whole.x0)as i32,(self.y as i64+seen.y0-whole.y0)as i32,1]}}
     struct AtlasGlyph{x_offset:i32,y_offset:i32,width:usize,height:usize,region:Option<Region>}
     #[derive(Clone,Copy)]struct Stats{entries:usize,misses:u64}
+    pub struct Metrics{pub ascender:f32}
     pub struct CachedFont{images:Vec<(u16,Arc<AtlasGlyph>)>,misses:u64}
     impl CachedFont{
         pub fn new()->Self{Self{images:Vec::with_capacity(256),misses:0}}
-        fn glyph_index(&self,ch:char)->u16{ch as u16}
+        pub fn glyph_index(&self,ch:char)->u16{ch as u16}
         fn phase(&self,_:&'static str){}
         fn slanted(&mut self)->&mut Self{self}
+        pub fn metrics(&self,_:f32)->Metrics{Metrics{ascender:10.}}
         pub fn font(&self)->&Self{self}
         pub fn centered(&self,_:char,_:f32,_:usize)->Option<i32>{Some(0)}
         fn cache_stats(&self)->Stats{Stats{entries:self.images.len(),misses:self.misses}}
@@ -94,6 +96,11 @@ mod ttf_font {
     pub fn glyph_id(){assert_eq!(CachedFont::new().glyph_index('a'),97);}
 }
 use ttf_font::CachedFont;
+/// Every letter is in the user's font here, which has no files of its own for bold and italic.
+#[derive(Clone,Copy,PartialEq,Eq)]pub struct Pick{face:Option<usize>,slanted:bool}
+impl Pick{pub fn is_guest(self)->bool{false}}
+pub struct Faces;
+impl Faces{fn pick(&mut self,_:char,_:bool,slanted:bool,_:bool)->Pick{Pick{face:None,slanted}} fn font(&mut self,_:usize)->Option<&mut CachedFont>{None}}
 #[allow(dead_code)]#[path = "RECT_PATH"] mod rect;
 use rect::Rect;
 // TERMINAL_CODE
@@ -107,7 +114,7 @@ fn margins(fb:&Surface,cols:i32,rows:i32){
         if x<GRID.x||y<GRID.y||x>=GRID.x+cols*6||y>=GRID.y+rows*13{assert_eq!(fb.pixels[(y*750+x) as usize],bg,"margin ({x},{y})");}
     }}
 }
-fn draw(term:&mut TermEmu,fb:&mut Surface,font:&mut CachedFont){term.render(fb,AREA,GRID,6,13,10.,bitmap_font::RasterHeight::Size16,Some(font));}
+fn draw(term:&mut TermEmu,fb:&mut Surface,font:&mut CachedFont){term.render(fb,AREA,GRID,6,13,10.,bitmap_font::RasterHeight::Size16,Some(font),&mut Faces);}
 fn full(term:&mut TermEmu,font:&mut CachedFont)->Surface{
     // A fresh terminal has no painted history; copying the visible VT exercises the
     // same painter as an independent full redraw, rather than its damage decisions.
@@ -169,12 +176,12 @@ fn main(){
     // Without a TTF font, the bitmap one draws lines with the characters that it has.
     let mut term=TermEmu::new(20,8);let mut fb=Surface::new();
     term.feed("\u{250c}\u{2500}\u{2500}\u{2510}\r\n\u{2502}\u{25c6}\u{25c6}\u{2502}\r\n\u{256d}\u{2550}\u{256e}\u{e9}".as_bytes());
-    term.render(&mut fb,AREA,GRID,7,18,14.,bitmap_font::RasterHeight::Size16,None);
+    term.render(&mut fb,AREA,GRID,7,18,14.,bitmap_font::RasterHeight::Size16,None,&mut Faces);
     assert_eq!(fb.bitmap,["+--+","|++|","+-+\u{e9}"]);
     // It leans italics to the right, in parts that are the whole cell together, and has some marks.
     fb.bitmap.clear();
     term.feed("\x1b[3J\x1b[2J\x1b[Ha\x1b[3mb\x1b[mx\u{304}".as_bytes());
-    term.render(&mut fb,AREA,GRID,7,18,14.,bitmap_font::RasterHeight::Size16,None);
+    term.render(&mut fb,AREA,GRID,7,18,14.,bitmap_font::RasterHeight::Size16,None,&mut Faces);
     assert_eq!(fb.bitmap,["a","x","b 13 4","b 12 5","b 11 9","\u{af} 18 0"]);
     // Exercise the remaining production selection methods without suppressions.
     assert!(term.selection.text(&term.vt).is_none());

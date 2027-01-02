@@ -16,9 +16,13 @@ use window::abi::{self, Plain};
 #[path = "../../../libs/breengel/src/window.rs"]
 mod app_window;
 /// A window selects the session's look from bwm.conf before it is created; the host has no
-/// bwm.conf, and the events this test orders do not depend on the look.
+/// bwm.conf, whose appearance never changes here, and the events this test orders do not depend
+/// on the look.
 mod look {
     pub(crate) fn apply() {}
+    pub(crate) fn follow() {}
+    pub(crate) fn changes() -> u64 { 0 }
+    pub(crate) fn dark() -> bool { true }
 }
 /// A window names itself to the clipboard before it delivers events; no field here uses it.
 mod clipboard {

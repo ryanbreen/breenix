@@ -250,7 +250,7 @@ fn run_browser(start: Option<PathBuf>) -> Result<(), String> {
                 Event::CloseRequested => app.close(),
                 Event::ResizeRequested { width, height } => resize = Some((*width, *height)),
                 Event::Resized { width, height } => app.resize(logical(*width as usize, scale), logical(*height as usize, scale)),
-                Event::FontChanged => app.lay_out(),
+                Event::FontChanged | Event::AppearanceChanged { .. } => app.lay_out(),
                 _ => return Handled::NoChange,
             }
             let of_pointer = matches!(d.event, Event::MouseMove { .. } | Event::MouseButton { button: breengel::buttons::LEFT, .. } | Event::PointerLeave { .. });
@@ -322,7 +322,7 @@ fn run_info(path: &Path) -> Result<(), String> {
                 }
                 Handled::NoChange
             }
-            Event::ResizeRequested { .. } | Event::Resized { .. } | Event::FocusGained | Event::FocusLost | Event::FontChanged => {
+            Event::ResizeRequested { .. } | Event::Resized { .. } | Event::FocusGained | Event::FocusLost | Event::FontChanged | Event::AppearanceChanged { .. } => {
                 changed = true;
                 redraw = true;
                 Handled::Redraw
