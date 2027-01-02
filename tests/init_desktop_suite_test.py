@@ -131,6 +131,7 @@ fn run_boot_script() -> Option<i32> { event("script"); None }
 fn finish_boot_checks() { event("finish"); }
 pub fn start_bounce() { panic!("suite must not launch an ambient desktop app") }
 fn check_test_controls(_: u64) { event("controls"); }
+fn older_programs() -> Option<String> { None }
 fn run_shell_mode() -> ! { panic!("unexpected shell") }
 fn run_console_mode() -> ! { panic!("unexpected console") }
 fn run_desktop_mode() -> ! { panic!("unexpected desktop") }

@@ -1042,7 +1042,7 @@ fn main() {
         // A pointer that the window under it draws itself moves with that window's own frame.
         mouse_moved_this_frame &= active_cursor_shape != cursor_shape::HIDDEN;
 
-        // ── 4. Update chrome on real UI-clock seconds ──
+        // ── Take up another appearance, looked for once a second ──
         if follows_appearance && clock.due() && settings_stamp() != settings_read {
             settings_read = settings_stamp();
             let light = settings::Settings::load(&paths.bwm).light;
@@ -1062,6 +1062,8 @@ fn main() {
                 }
             }
         }
+
+        // ── 4. Update chrome on real UI-clock seconds ──
         if clock.due() && clock_pace.ready(pacing_ns(),
             full_redraw || content_dirty || windows_dirty || mouse_moved_this_frame || cursor_dirty, &pacing) {
             let sec = clock.update_clock().expect("due wall-clock update");

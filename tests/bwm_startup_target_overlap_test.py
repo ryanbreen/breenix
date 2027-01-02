@@ -12,7 +12,7 @@ class TargetOverlap(unittest.TestCase):
         source = (ROOT / 'userspace/programs/src/bwm/compositor.rs').read_text()
         methods = [item(source, '    fn make_targets('),
                    item(source, '    fn destroy_targets(')]
-        for name in ['    pub fn open_during<', '    fn allocate(', '    fn clear_targets(', '    fn paint_atlas(',
+        for name in ['    pub fn open_during<', '    fn allocate(', '    fn clear_targets(', '    pub fn paint_atlas(',
                      '    fn make_context(', '    pub fn reopen(']:
             if name in source:
                 methods.append(item(source, name))
