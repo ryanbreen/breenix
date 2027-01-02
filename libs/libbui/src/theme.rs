@@ -514,7 +514,7 @@ static LIGHT: Theme = Theme {
     accent: Color::rgb(70, 130, 220),
     text_primary: Color::rgb(18, 21, 29),
     text_secondary: Color::rgb(85, 90, 105),
-    overlay_text: Color::rgb(55, 55, 55),
+    overlay_text: Color::rgb(200, 200, 200),
     text_active: Color::WHITE,
     border: Color::rgb(142, 148, 167),
     focus_ring: Color::rgb(70, 130, 220),
