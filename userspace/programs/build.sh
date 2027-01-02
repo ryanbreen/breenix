@@ -1210,6 +1210,8 @@ STD_BINARIES=(
     "ui-runner-fixture_test"
     "wm-client_test"
     "gpu-exec-probe"
+    "suite-paints"
+    "paints-probe"
     "suite-console"
     "chvt-console_test"
     "suite-users"

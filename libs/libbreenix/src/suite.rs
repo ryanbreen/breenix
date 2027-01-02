@@ -287,7 +287,7 @@ fn snapshot_readback(pixels: Vec<u8>, width: u32, height: u32) -> CaseResult {
 }
 
 fn judged_transport_enabled(gui: bool, suite: &str) -> bool {
-    gui || suite == "gpu"
+    gui || suite == "gpu" || suite == "paints"
 }
 
 fn publish_judged() -> CaseResult {
@@ -2431,7 +2431,7 @@ fn run_case_body(case: &Case, limit_ms: u64, suite: &str, name: &str, gui: bool,
     JUDGED_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     // A prior interrupted boot may have left this PID/sequence on a reused disk.
     JUDGED_ENABLED.store(screen.gui, Ordering::Relaxed);
-    READBACK_ENABLED.store(suite == "gpu", Ordering::Relaxed);
+    READBACK_ENABLED.store(judged_transport_enabled(false, suite), Ordering::Relaxed);
     let _screen_clock = screen::begin(suite, name);
     // G1-G6 retain the runner owner they were checked against. G7's console
     // cases explicitly start above the kernel console, with no runner owner.

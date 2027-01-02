@@ -52,6 +52,7 @@ bgl = { path = "../../libs/bgl" }
 libbreenix = { path = "../../libs/libbreenix", features = ["std"] }
 breenix-suite = { path = "../../libs/libbreenix/suite" }
 breengel = { path = "../../libs/breengel" }
+breengel-system = { path = "../../libs/system" }
 libfont = { path = "../../libs/libfont" }
 libgfx = { path = "../../libs/libgfx" }
 libgfx-ref = { path = "../../libs/libgfx-ref" }
@@ -910,6 +911,14 @@ path = "src/fifo_fs_test.rs"
 [[bin]]
 name = "gpu-exec-probe"
 path = "src/gpu_exec_probe.rs"
+
+[[bin]]
+name = "suite-paints"
+path = "src/suite_paints/main.rs"
+
+[[bin]]
+name = "paints-probe"
+path = "src/paints_probe.rs"
 
 [[bin]]
 name = "users-login-probe_test"

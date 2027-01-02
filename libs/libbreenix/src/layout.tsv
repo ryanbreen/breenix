@@ -798,6 +798,7 @@ bin console-login-shell usr/libexec/breenix 0755 0
 bin counter usr/libexec/breenix 0755 0
 bin display usr/libexec/breenix 0755 0
 bin gpu-exec-probe usr/libexec/breenix 0755 0
+bin paints-probe usr/libexec/breenix 0755 0
 bin gpu_fault_acceptance usr/libexec/breenix 0755 0
 bin heartbeat usr/libexec/breenix 0755 0
 bin init_shell usr/libexec/breenix 0755 0
