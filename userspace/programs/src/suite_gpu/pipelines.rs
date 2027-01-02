@@ -171,7 +171,7 @@ pub fn copy_clip() -> CaseResult {
     let mut beyond = scene(t, BG, &[]);
     encode::draw_sampled(&mut beyond, pipeline::COPY, texture, &[[-3, -1, 6, 5, 0, 0]]);
     let (r, a) = gpu::submit(ctx, &beyond);
-    ensure(r == -errno::EINVAL && a.error == stream::error::SOURCE_RECT && a.error_index == 2,
+    ensure(r == -EINVAL && a.error == stream::error::SOURCE_RECT && a.error_index == 2,
         || format!("a source beyond its texture returned {r} at command {} with code {}", a.error_index, a.error))?;
     expect_draw(
         ctx,
