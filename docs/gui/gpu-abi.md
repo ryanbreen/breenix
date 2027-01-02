@@ -100,7 +100,7 @@ refused arms the point before each.
 | 24 | `capset_id: u32`, `capset_version: u32`: virtual profile capset/version; backend 6 uses graphics class 0xA197 and version 0 |
 | 32 | `capset_count: u32`; `capset_ids: [u32; 8]` at 36: the distinct discovered capset/class ids, ascending, zero after the count; native required list 0x927D, 0xA06F, 0xA0B5, 0xA197 | <!-- claim-lint:ok: Normative backend-6 row in docs/gui/gpu.md section 1.8; layout/constants check libs/gpu-abi/tests/gk208_contract.rs. -->
 | 68 | `formats: [(format: u32, flags: u32); 3]`: B8G8R8A8 (0), R8G8B8A8 (1), R8 (2); flags bit 0 sampleable, bit 1 renderable |
-| 92 | `profile: u32`: bit 0 integer operations, bit 1 integer texel fetch, bit 2 region copies; `shading_level: u32` at 96 |
+| 92 | `profile: u32`: bit 0 integer operations, bit 1 integer texel fetch, bit 2 region copies, bit 3 `PAINTS` (the commands `PAINT` and `CLIP`, and the pipelines 16 and 17); `shading_level: u32` at 96 |
 | 100 | `max_width: u32`, `max_height: u32`: the device's 2D maximum, capped at 16,384 |
 | 108 | `catalogue_version: u32` (1); `pipelines: u32` at 112: bit `n` set when catalogue pipeline `n` is built |
 | 116 | `scanout_count: u32` |
@@ -135,7 +135,8 @@ Breenix allocations are in `gpu.md` section 1.8; licenses are retained here and 
 Pipelines are numbered in the catalogue table's order (`docs/gui/gpu.md` section 1.3): `solid` 0,
 `copy` 1, `copy_scaled` 2, `nearest_scaled` 3, `box_filter` 4, `over` 5, `over_straight` 6, `coverage` 7,
 `coverage_spans` 8, `bitmap_text` 9, `line` 10, `circle_fill` 11, `circle_outline` 12, `rounded_rect` 13,
-`gradient_v` 14, `triangle` 15, `probe_int` 16. Formats: 0 B8G8R8A8, 1 R8G8B8A8, 2 R8 (record v2's
+`gradient_v` 14, `triangle` 15, `coverage_over` 16, `solid_over` 17, and `probe_int` 30. 16 and 17 are there where the
+profile has `PAINTS`. Formats: 0 B8G8R8A8, 1 R8G8B8A8, 2 R8 (record v2's
 `format` uses the same numbers).
 
 **`CONTEXT_CREATE` (32 bytes):** `handle: u64` out, `flags: u32`, `warmed: u32` out (the
@@ -147,6 +148,8 @@ Flags 0 request the full rendering catalogue. `PREPARE` (bit 31) plus a nonempty
 and other unknown bits are EINVAL. The record layout is unchanged. Query `COUNTERS` with this
 context's handle to observe completion of its preparation set (state 0); state 3 means the
 context is live and still warming. Other pipelines remain available for on-demand drawing.
+The programs of `PAINT`, of pipelines 16 and 17, and of a pipeline under a `CLIP` are no part of the catalogue: a context
+makes each when a submission first needs it.
 The profile-only `probe_int` family has one program per routine
 (ruling 48); each is compiled and warmed on the first PROBE of that routine in that context.
 That first-use cost is excluded from performance bounds. The watchdog and kill bounds still apply (`docs/gui/gpu.md` section 1.4.1).
@@ -568,6 +571,9 @@ its index is its position in the stream.
 | 6 | `DRAW_SAMPLED` | `6, 6 + 6n, pipeline, texture_lo, texture_hi, n`, then `n` instances `x0, y0, x1, y1, sx, sy` (signed 32-bit): each half-open rectangle of the current target drawn from the texture, pixel `(x, y)` reading texel `(sx + x − x0, sy + y − y0)` |
 | 7 | `PROBE` | `7, 24, routine, word, x0, y0, x1, y1, a0, …, a15`: draw one rectangle using `probe_int`; the sixteen input words are integer bit patterns |
 | 8 | `SCISSOR` | `8, 6, x0, y0, x1, y1`: intersect later draws with this half-open rectangle, until another SCISSOR or BEGIN; BEGIN restores the whole target |
+| 9 | `DRAW_PIPELINE` | [G5 parameterized draws](#g5-parameterized-draws) |
+| 10 | `PAINT` | one shape with a color, a gradient, a picture, a shadow, or a blur ([Paints and clips](#paints-and-clips)) |
+| 11 | `CLIP` | up to 8 boxes with round corners, whose coverage holds for what is drawn until the next `CLIP` or BEGIN |
 
 <!-- claim-lint:ok: Proposed interface requirements implementing docs/gui/gpu.md section 1.5. -->
 G4 defines PROBE and SCISSOR before their implementation. PROBE needs a current target and
@@ -660,7 +666,7 @@ Validation walks the whole stream before anything reaches the device. Its codes 
 | 9 | more than 65,536 draws |
 | 10 | more than 1,048,576 instances |
 | 11 | more than 64 MiB of distinct buffers named, or more than 64 buffers |
-| 12 | more than 2³¹ steps of work, or more than 2²⁷ in one pixel of one instance (EDQUOT) |
+| 12 | more than 2³¹ steps of work, or more than 2²⁰ in one pixel of one instance (EDQUOT) |
 | 13 | a stream length of 0, not a multiple of 4, or over 80 MiB (index 0) |
 | 14 | a command that samples a target or texture the device left invalid: a `COPY` source or a `DRAW_SAMPLED` texture |
 | 15 | a `COPY` between resources of different formats |
@@ -675,18 +681,42 @@ Work is what a stream costs the device, and the 2³¹ steps are the limit for al
 | each command | 2¹² |
 | each instance, whether it keeps a pixel or not | 2⁸ |
 | each time that the device begins on a target, and each copy that blended draws need | 2¹⁹ |
-| each pixel that is drawn | its pipeline's per-fragment steps (`solid` and `copy`: 1) |
+| each pixel that is drawn | its pipeline's steps, which the table below has |
+| a rectangle of `box_filter` or `coverage_spans` | 32 for each texel, or 2,048 for each crossing, of its deepest pixel |
 
 The device begins on a target for a `CLEAR` of all of it, for a `COPY`, and for the first draw after either or
 after a `BEGIN` of another target. That is one price for every size. A `COPY` counts as one draw of one
 instance writing its clipped rectangle, at one step per pixel for each device copy it makes: one, or two when
 it goes through a scratch texture. `SUBMIT`'s `estimate` is the steps of the pixels alone.
 
-BreenGL checks the same stream by the same rules on its other systems, with the same limits and prices. A
-stream that one of them takes is taken here, but for two things. `PROBE` is Breenix's own. And one pixel of
-one instance may take 2²⁷ steps here, where BreenGL allows 2²⁹: VirGL needs the smaller limit, which is
-about a `box_filter` that puts 512 × 511 texels into one pixel. A picture that shrinks by more is shrunk in
-two steps, as `libgfx` does.
+| Steps of a pixel | Pipelines |
+|---|---|
+| 1 | `solid`, `copy`, and the commands `CLEAR` and `COPY` |
+| 2 | `over`, `over_straight`, `coverage`, `circle_fill`, `circle_outline`, `coverage_over`, and `solid_over` |
+| 4 | `copy_scaled`, `nearest_scaled`, `rounded_rect`, and `triangle` |
+| 8 | `line` and `bitmap_text` |
+| 32 | `gradient_v` |
+| 64, and as many for each crossing of its row | `coverage_spans` |
+| 128, and 4 for each texel that it may cover | `box_filter` |
+| 4, and for a gradient `2 + stops / 2`, a picture `2 + 2 × samples²`, a shadow 4, or 32 with round corners, and a blur `2 + weights` | `PAINT`, with 4 more for a blend mode |
+| 4 more for each box | anything under a `CLIP` |
+
+The check is BreenGL's own module (`libs/gpu-abi/src/breengel`), which its other systems use too, with what is Breenix's in
+`stream::Rules`:
+
+- `PROBE` is only here.
+- `PAINT`, `CLIP`, and the pipelines 16 and 17 are refused (codes 2 and 5) where the profile has no `PAINTS`.
+- One pixel of one instance may take 2²⁰ steps, where BreenGL allows 2²²: VirGL needs the smaller limit, which is about a
+  `box_filter` that puts 512 × 511 texels into one pixel. A picture that shrinks by more is shrunk in two steps, as
+  `libgfx` does. This limit counts by BreenGL's prices.
+- `gradient_v` counts 32 here and 4 there, `line` and `bitmap_text` count 8 and 2, and only here does a rectangle count its
+  deepest pixel once more. VirGL was measured to take so much longer for them than BreenGL's other device does. The prices of
+  `PAINT`, of `CLIP`, and of the other pipelines hold on VirGL. `stream::steps` and `stream::depth` say these numbers to
+  `libgfx`, which divides its work by them.
+
+With these numbers the costliest streams that the limits let through end on VirGL after 354 ms at most, measured with
+`paints-probe costliest` on an Apple M5 Max (QEMU with Metal), where the watchdog waits 2 s. The suite `paints` measures a few of
+them each time.
 
 ## G5 parameterized draws
 
@@ -697,7 +727,7 @@ then n instances of four signed rectangle corners followed by sixteen parameter 
 The rectangle bounds fragment execution; the shader evaluates the named pipeline at each
 pixel. BEGIN and SCISSOR apply as for DRAW. Unused parameters and unused handles are zero.
 SOLID, COPY and PROBE retain their existing commands; command 9 also accepts COPY with
-source-offset and opaque-output metadata, alongside pipelines 2–15.
+source-offset and opaque-output metadata, alongside pipelines 2–17.
 All sampled fetches are integer-addressed. Each texel that an instance names lies inside its texture, or the
 stream is refused with code 23. nearest_scaled, box_filter, and bitmap_text name their source rectangle by
 parameters alone, so it is looked at even for an instance without a pixel. For the others the texels are those
@@ -722,6 +752,8 @@ Parameterized COPY has the same per-fragment weight, 1, as the existing COPY com
 | rounded_rect | origin x,y; width,height; radius |
 | gradient_v | origin y; height; bottom BGRA colour (top is colour) |
 | triangle | three signed x,y vertices |
+| coverage_over | destination origin x,y; source origin x,y: an R8 texture says how much of the colour, which is premultiplied, goes over the target, alpha too |
+| solid_over | none: the premultiplied colour goes over the target |
 
 <!-- claim-lint:ok: Proposed buffer layout implementing docs/gui/gpu.md sections 1.4.1 and 2.1. -->
 coverage_spans names a buffer, and no texture; sampled pipelines name a texture and no
@@ -753,14 +785,24 @@ last copy needs another, for which VirGL leaves the render pass and comes back: 
 steps, as a BEGIN of another target does. The check and the VirGL translation go by one rule for
 it, BreenGL's `blend::Group`. No blend uses fixed-function blending.
 
-<!-- claim-lint:ok: Proposed budgets implementing docs/gui/gpu.md section 1.4.1. -->
-Per-fragment weights are: copy_scaled and nearest_scaled 8192; over and over_straight 128;
-coverage and bitmap_text 256; circle_fill and circle_outline 2048; rounded_rect and
-triangle 4096; line 8192; gradient_v 32768. box_filter budgets 512 steps per texel in its
-bin plus 16384 for mapping and division. coverage_spans budgets 8192 steps per crossing
-on that row's eight sub-scanlines plus 8192 per pixel for accumulation and conversion.
-One pixel of a box_filter or of coverage_spans may not exceed 2^27 steps (code 12). The 2^31 work cap and all
-deadlines are unchanged.
+What each of them counts is [above](#the-bgl-command-stream), with the limits.
+
+## Paints and clips
+
+Commands 10 and 11 are BreenGL's, and [stream.md](https://github.com/ryanbreen/breengel/blob/main/docs/stream.md) there defines their words, each pixel of them to the byte, and what the check
+refuses. A device that takes them says so with `profile::PAINTS`. Today that is VirGL, where the host lets a fragment program
+hand out a second colour (`max_dual_source_render_targets`). On every other device the kernel refuses both (code 2), and
+`libgfx` draws the nearest picture of the older pipelines: edges on whole pixels, no blur, and no blend mode. `breengel_system::gpu::paints()`
+is the question.
+
+On VirGL each source of a paint is a fragment program, which `tools/gpu-profile/paints.rs` writes with the two other pipelines and
+with the ends that a pipeline gets where clips hold. A paint blends with a copy of the target, as the older blended pipelines
+do. What reads no target is mixed by the device under a clip, by the second colour. A context keeps one texture per target
+format for these copies, and its submissions share it, as the device runs them in order and each fills its part before it reads
+it. It is charged to the process as vertex storage is, and goes with the context.
+
+The layers of groups and of blurs are targets that `libgfx` creates, so they have a handle, a charge, and an end as every other
+target has. `device/nothing-old` of the suite looks for an earlier program's picture in new targets and layers.
 
 ## Test-control points
 
