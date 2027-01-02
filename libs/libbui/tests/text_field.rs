@@ -72,6 +72,10 @@ fn the_mouse_selects_by_character_by_word_and_everything() {
         f.update(&at(nine, 0, 1, ms - 50));
         assert_eq!(press(&mut f, ms), want);
     }
+    // Typing between two quick presses parts them.
+    f.update(&at(nine, 0, 1, 9950));
+    f.key(&KeyInput::text("a"));
+    assert_eq!(press(&mut f, 10000), "", "a word was typed between the two presses");
 }
 
 #[test]
