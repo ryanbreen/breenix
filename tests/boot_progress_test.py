@@ -206,6 +206,8 @@ class ProgressTest(unittest.TestCase):
         expected = {
             ('gui-apps', 'bcheck/production-catalog'): 60_000,
             ('gui-apps', 'desktop/launch-each'): 80_000,
+            # It waits for the server about 370 times.
+            ('gui-apps', 'guskit/smb-save-open'): 30_000,
             ('time', 'clocks/rate-counter'): 25_000,
             ('breengel', 'font-parser/corpus'): 20_000,
             ('breengel', 'inflate/byte-split'): 20_000,
