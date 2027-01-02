@@ -3,7 +3,8 @@
 //! Encoders accept a synchronous header containing the caller's identifiers and
 //! signing fields; they set Command and require request direction/status. Sign
 //! the returned bytes afterwards. Decoders take one complete SMB message without
-//! Direct TCP framing. Compounds and asynchronous headers are outside this API.
+//! Direct TCP framing. The session joins and parts messages that
+//! travel together, and asynchronous headers are outside this API.
 //! Authentication tokens and extension payloads remain opaque.
 
 use crate::{u16_at, u32_at, Error, SyncHeader};

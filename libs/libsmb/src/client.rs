@@ -315,6 +315,25 @@ impl Client {
         }
         result
     }
+    /// The answers to `requests` about one file, in one trip to the server.
+    fn exchange_related<const N: usize>(&mut self, requests: [Request<'_>; N]) -> Result<[Response; N], Error> {
+        let result = (|| {
+            let wire = self.session.build_related(requests)?;
+            self.tcp.send(&wire)?;
+            let mut responses = Vec::with_capacity(N);
+            while responses.len() < N {
+                responses.extend(self.session.consume_related(&self.tcp.receive()?)?);
+            }
+            // One that waited in the server comes after those behind it.
+            responses.sort_by_key(|response| response.header.message_id);
+            responses.try_into().map_err(|_| Error::Protocol)
+        })();
+        if result.is_err() {
+            self.session.close();
+            self.tcp.abort();
+        }
+        result
+    }
     fn success(&mut self, request: Request<'_>) -> Result<Response, Error> {
         let r = self.exchange(request)?;
         if r.header.status != 0 {
@@ -330,17 +349,7 @@ impl Client {
         options: u32,
     ) -> Result<CreateResponse, Error> {
         let name = relative_path(path)?;
-        let response = self.success(Request::Create(CreateRequest {
-            name: &name,
-            oplock_level: 0,
-            impersonation_level: 2,
-            desired_access: access,
-            file_attributes: 0,
-            share_access: 7,
-            disposition,
-            options,
-            contexts: &[],
-        }))?;
+        let response = self.success(Request::Create(create_request(&name, access, disposition, options)))?;
         Ok(response.decode(CreateResponse::decode)?)
     }
     pub fn close(&mut self, id: FileId) -> Result<(), Error> {
@@ -487,6 +496,33 @@ impl Client {
             .decode(QueryInfoResponse::decode)?
             .info)
     }
+    /// What `open`, `query_file`, and `close` say of the file at `path`, for which
+    /// they go to the server three times and this once.
+    pub fn query_path(
+        &mut self,
+        path: &str,
+        access: u32,
+        disposition: CreateDisposition,
+        options: u32,
+    ) -> Result<FileAllInformation, Error> {
+        if self.session.credits() < 3 {
+            let opened = self.open(path, access, disposition, options)?;
+            return self.with_file(opened, |client, file| client.query_file(file.file_id));
+        }
+        let name = relative_path(path)?;
+        let [opened, info, closed] = self.exchange_related([
+            Request::Create(create_request(&name, access, disposition, options)),
+            Request::QueryInfo(QueryInfoRequest { file_id: FileId::NONE, output_length: 65536 }),
+            Request::Close(CloseRequest { file_id: FileId::NONE, postquery_attributes: false }),
+        ])?;
+        for response in [&opened, &info, &closed] {
+            if response.header.status != 0 {
+                return Err(Error::Status(NtStatus(response.header.status)));
+            }
+        }
+        closed.decode(CloseResponse::decode)?;
+        Ok(info.decode(QueryInfoResponse::decode)?.info)
+    }
     pub fn query_fs_size(&mut self, id: FileId) -> Result<FileFsFullSizeInformation, Error> {
         Ok(self
             .success(Request::QueryFsSize(QueryFsSizeRequest { file_id: id }))?
@@ -559,6 +595,19 @@ impl Client {
         self.with_file(opened, |c, opened| {
             c.set_info(opened.file_id, SetInfo::Disposition(true))
         })
+    }
+}
+fn create_request(name: &str, access: u32, disposition: CreateDisposition, options: u32) -> CreateRequest<'_> {
+    CreateRequest {
+        name,
+        oplock_level: 0,
+        impersonation_level: 2,
+        desired_access: access,
+        file_attributes: 0,
+        share_access: 7,
+        disposition,
+        options,
+        contexts: &[],
     }
 }
 fn relative_path(path: &str) -> Result<String, Error> {

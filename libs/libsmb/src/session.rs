@@ -2,8 +2,9 @@
 //!
 //! MS-SMB2 3.2.4/3.2.5. Messages exclude Direct TCP framing. The caller
 //! exchanges SPNEGO tokens through `auth` and supplies the exported session key
-//! with the last SESSION_SETUP request. Binding, guest access, compounds,
-//! unsolicited oplock breaks and durable reconnects are not supported.
+//! with the last SESSION_SETUP request. Requests about one file can go in one
+//! message (`build_related`). Binding, guest access, unsolicited oplock breaks,
+//! and durable reconnects are not supported.
 
 use std::collections::BTreeMap;
 
@@ -40,7 +41,7 @@ pub enum Request<'a> {
 }
 
 /// A correlated response. `message` retains the original decrypted SMB bytes
-/// over which integrity was checked. `header.tree_id` comes from the saved
+/// over which integrity was checked, apart from the distance to a next one. `header.tree_id` comes from the saved
 /// request when an asynchronous header carries AsyncId instead of TreeId.
 #[derive(Debug)]
 pub struct Response {
@@ -72,6 +73,16 @@ enum Phase {
     Authenticating,
     Established,
     Closed,
+}
+
+/// Set in a request about the file of the one before it in its message.
+const RELATED: u8 = 4;
+
+/// Where a request is in the message that carries it.
+#[derive(Clone, Copy)]
+enum Part {
+    Alone,
+    Joined { first: bool, last: bool },
 }
 
 struct Outstanding {
@@ -191,6 +202,26 @@ impl Session {
     }
 
     pub fn build(&mut self, request: Request<'_>) -> Result<Vec<u8>, Error> {
+        self.build_part(request, Part::Alone)
+    }
+
+    /// `requests` in one message, which the server answers in order (MS-SMB2
+    /// 3.2.4.1.4). Each after the first is about the file that the first opens,
+    /// so it has `FileId::NONE`. Needs a credit for each request. An error leaves
+    /// a message that nobody sends: close the session then.
+    pub fn build_related<const N: usize>(&mut self, requests: [Request<'_>; N]) -> Result<Vec<u8>, Error> {
+        let mut joined = Vec::new();
+        for (at, request) in requests.into_iter().enumerate() {
+            let part = Part::Joined { first: at == 0, last: at + 1 == N };
+            joined.extend_from_slice(&self.build_part(request, part)?);
+        }
+        if self.encrypted() {
+            return self.outgoing.as_mut().ok_or(Error)?.encrypt(&joined);
+        }
+        Ok(joined)
+    }
+
+    fn build_part(&mut self, request: Request<'_>, part: Part) -> Result<Vec<u8>, Error> {
         if self.is_closed() {
             return Err(Error);
         }
@@ -326,11 +357,21 @@ impl Session {
             .is_some_and(|n| n.capabilities & 4 != 0);
         message[6..8]
             .copy_from_slice(&(if multi_credit { charge as u16 } else { 0 }).to_le_bytes());
+        if let Part::Joined { first, last } = part {
+            if !first {
+                message[16] |= RELATED;
+            }
+            if !last {
+                message.resize(message.len().next_multiple_of(8), 0);
+                let next = u32::try_from(message.len()).map_err(|_| Error)?;
+                message[20..24].copy_from_slice(&next.to_le_bytes());
+            }
+        }
         let encrypted = command > 1 && (self.session_encrypt || self.tree_encrypt);
         if command > 1 && (!encrypted || command == 11) {
             sign(&self.keys.as_ref().ok_or(Error)?.signing, &mut message)?;
         }
-        let wire = if encrypted {
+        let wire = if encrypted && matches!(part, Part::Alone) {
             self.outgoing.as_mut().ok_or(Error)?.encrypt(&message)?
         } else {
             message.clone()
@@ -391,15 +432,45 @@ impl Session {
     /// once and are skipped; the eventual final response completes the request.
     /// Invalid integrity/correlation leaves the outstanding request untouched.
     pub fn consume(&mut self, wire: &[u8]) -> Result<Option<Response>, Error> {
+        let (message, encrypted) = self.opened(wire)?;
+        self.consume_part(message, encrypted, 0)
+    }
+
+    /// As `consume`, for a message that can have several responses: those that
+    /// complete a request, in order.
+    pub fn consume_related(&mut self, wire: &[u8]) -> Result<Vec<Response>, Error> {
+        let (message, encrypted) = self.opened(wire)?;
+        let (mut rest, mut responses) = (message.as_slice(), Vec::new());
+        loop {
+            let next = u32_at(rest, 20)? as usize;
+            if next != 0 && (next < 64 || next % 8 != 0 || next >= rest.len()) {
+                return Err(Error);
+            }
+            let (part, others) = rest.split_at(if next == 0 { rest.len() } else { next });
+            responses.extend(self.consume_part(part.to_vec(), encrypted, next)?);
+            if next == 0 {
+                return Ok(responses);
+            }
+            rest = others;
+        }
+    }
+
+    /// The message in `wire`, and whether it was encrypted.
+    fn opened(&self, wire: &[u8]) -> Result<(Vec<u8>, bool), Error> {
         if self.is_closed() {
             return Err(Error);
         }
-        let encrypted = wire.starts_with(b"\xfdSMB");
-        let message = if encrypted {
-            self.incoming.as_ref().ok_or(Error)?.decrypt(wire)?
-        } else {
-            wire.to_vec()
-        };
+        if wire.starts_with(b"\xfdSMB") {
+            return Ok((self.incoming.as_ref().ok_or(Error)?.decrypt(wire)?, true));
+        }
+        Ok((wire.to_vec(), false))
+    }
+
+    /// One response, which another one follows after `next` bytes unless that is 0.
+    fn consume_part(&mut self, mut message: Vec<u8>, encrypted: bool, next: usize) -> Result<Option<Response>, Error> {
+        if self.is_closed() {
+            return Err(Error);
+        }
         let flags = u32_at(&message, 16)?;
         let async_id = if flags & 2 != 0 {
             Some(u64_at(&message, 32)?)
@@ -414,7 +485,7 @@ impl Session {
         header_bytes[16..20].copy_from_slice(&(flags & !2).to_le_bytes());
         let mut header = SyncHeader::decode(&header_bytes)?;
         header.flags = flags;
-        if flags & 1 == 0 || flags & 0x0fff_ff80 != 0 || header.next_command != 0 {
+        if flags & 1 == 0 || flags & 0x0fff_ff80 != 0 || header.next_command as usize != next {
             return Err(Error);
         }
         let request = self.outstanding.get(&header.message_id).ok_or(Error)?;
@@ -472,6 +543,9 @@ impl Session {
             .checked_add(credits)
             .filter(|id| *id < u64::MAX)
             .ok_or(Error)?;
+        // It was checked as it came. From here on it is a message of its own.
+        header.next_command = 0;
+        message[20..24].fill(0);
         let response = Response {
             header,
             async_id,
