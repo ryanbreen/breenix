@@ -836,7 +836,8 @@ impl PathCache {
         #[cfg(test)]
         cost_test::record(cost_test::Event::AttrRetireLock);
         let mut page = set.attrs.lock();
-        let generation = set.generations[way].fetch_add(1, Ordering::Release).wrapping_add(1);
+        // The caller looks afterwards for what a retirement before this one was for.
+        let generation = set.generations[way].fetch_add(1, Ordering::AcqRel).wrapping_add(1);
         if let Some(entries) = page.as_mut() {
             #[cfg(test)]
             cost_test::record(cost_test::Event::AttrRetireProbe);

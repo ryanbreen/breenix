@@ -200,6 +200,33 @@ fn stores_through_a_mapping_count_as_blocks_at_once() {
     fs.shutdown("mapped-blocks", u64::MAX).unwrap();
 }
 
+/// A write(2) keeps the attributes that stat(2) had, with the new count. That has
+/// the pages stored through a mapping too, which no write-back took yet.
+#[test]
+fn a_write_beside_stores_through_a_mapping_loses_no_blocks() {
+    let (fs, _disk, node) = fixture();
+    let blocks = || fs.getattr(node.ino).unwrap().blocks;
+    let write = |page: u64| {
+        let req = WriteReq { at: WriteAt::Offset(page * 4096), limit: u64::MAX, clear_setid: false };
+        assert_eq!(fs.write(&node, req, &[9; 4096]).unwrap().bytes, 4096);
+    };
+    write(0);
+    assert_eq!((blocks(), blocks()), (8, 8));
+    let mapping = crate::memory::file_map::bind_host(node.clone(), 8 * 4096, true, true, false);
+    for page in [1, 2] {
+        mapping.store(page * 4096, 7).unwrap();
+    }
+    assert_eq!((blocks(), blocks()), (24, 24));
+    for (page, sectors) in [(0, 24), (4, 32), (2, 32)] {
+        write(page);
+        assert_eq!((blocks(), blocks()), (sectors, sectors), "after a write to page {page}");
+    }
+    fs.fsync(&node, false).unwrap();
+    assert_eq!(blocks(), 32, "after the write-back");
+    drop(mapping);
+    fs.shutdown("written-blocks", u64::MAX).unwrap();
+}
+
 #[test]
 fn c2_shutdown_publishes_shared_stores_before_stopping() {
     let (fs, disk, node) = fixture();
