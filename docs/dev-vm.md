@@ -75,7 +75,8 @@ or another input of the boot image, it says so and goes on.
 Each of these also brings the fonts, the text orders, the license texts, and the root certificates
 that the VM lacks or has otherwise.
 `build` and `upgrade` take their commands from Wonderland's main branch, Gus Kit from its own, and the libraries that draw from
-the commit of BreenGL that `breengel.toml` names, or from the ones that `--wonderland`, `--guskit`, and `--breengel` name.
+the commit of BreenGL that `breengel.toml` names. `--wonderland` and `--guskit` name others of the first two. An image names a Breenix
+commit, and with it the BreenGL of that commit, so another one is a change of `breengel.toml` on a branch.
 [bdev](../tools/bdev/README.md#update-a-running-boxs-userland) describes the
 record it keeps and what it leaves to the next image.
 

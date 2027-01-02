@@ -422,7 +422,8 @@ def main():
         subprocess.run([str(repo / 'scripts/lanes.py'), 'wonderland'], check=True)
     if (repo / 'guskit').is_symlink() and not (repo / 'guskit').exists():
         subprocess.run([str(repo / 'scripts/lanes.py'), 'guskit'], check=True)
-    if (repo / 'breengel').is_symlink() and not (repo / 'breengel').exists():
+    if (repo / 'breengel').is_symlink():
+        # A tree that was used before can have the one of another commit. It refuses one with changes.
         subprocess.run([str(repo / 'scripts/lanes.py'), 'breengel'], check=True)
     if metal and sys.platform == 'darwin':
         # No Linux mount namespaces on macOS. One private, clean build, with

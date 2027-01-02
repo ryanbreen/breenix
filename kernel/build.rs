@@ -335,6 +335,36 @@ fn assemble_x86(kernel_dir: &Path, out_dir: &Path, use_bas: bool) {
     }
 }
 
+/// Whether the BreenGL that this kernel checks drawing commands with is not the one that breengel.toml names, which
+/// scripts/lanes.py decides. It puts that one there first, unless the other has changes or somebody asked for it.
+fn other_breengel() -> bool {
+    let folder = Path::new("../breengel");
+    if !folder.is_symlink() {
+        return false; // A copy of the sources, without git.
+    }
+    for path in ["../breengel.toml", "../breengel/crates", "../breengel/breenix"] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    let git = |args: &[&str]| {
+        let output = Command::new("git").arg("-C").arg(folder).args(args).output().ok()?;
+        Some(String::from_utf8_lossy(&output.stdout).trim_end().to_owned())
+    };
+    if let Some(head) = git(&["rev-parse", "--path-format=absolute", "--git-path", "HEAD"]) {
+        println!("cargo:rerun-if-changed={head}");
+    }
+    let before = git(&["rev-parse", "HEAD"]);
+    let asked = Command::new("python3").args(["../scripts/lanes.py", "named", "--place"]).output();
+    // Cargo may have read and compiled the files of the one before.
+    assert_eq!(before, git(&["rev-parse", "HEAD"]), "BreenGL is now at the commit that breengel.toml names: build again");
+    let why = match asked {
+        Ok(output) if output.status.success() => return false,
+        Ok(output) => String::from_utf8_lossy(&output.stderr).trim_end().replace('\n', " "),
+        Err(error) => format!("python3 scripts/lanes.py named: {error}"),
+    };
+    println!("cargo:warning=this kernel's version says -dirty: {why}");
+    true
+}
+
 fn source_commit() -> Option<(String, bool)> {
     let git = |args: &[&str]| {
         let output = Command::new("git").args(args).output().ok()?;
@@ -375,7 +405,7 @@ fn source_commit() -> Option<(String, bool)> {
         "--porcelain=v1",
         "--untracked-files=normal",
     ])?;
-    Some((head.to_owned(), !status.is_empty()))
+    Some((head.to_owned(), other_breengel() || !status.is_empty()))
 }
 
 include!("src/release.rs");

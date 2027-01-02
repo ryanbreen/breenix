@@ -1480,10 +1480,16 @@ def snapshot_inputs(stamp, head, artifacts, into):
     return record, clones
 
 
+def unclean():
+    """Whether the tree is not what its commit says: it has changes, or not the BreenGL that the commit names."""
+    return bool(git("status", "--porcelain", "--untracked-files=no")) or (ROOT / "breengel").is_symlink() and \
+        subprocess.run([ROOT / "scripts/lanes.py", "named", "--place"]).returncode != 0
+
+
 def build_breenix():
     """Build the Breenix inputs (RIG.md) from a clean tree and stamp their commit."""
     with cache_lock(WORKTREE_CACHE / ".lock"):
-        if git("status", "--porcelain", "--untracked-files=no"):
+        if unclean():
             raise ValueError("commit the tree first: the build stamp records its commit")
         commit = git("rev-parse", "HEAD")
         env = toolchain_build_env()
@@ -1491,8 +1497,7 @@ def build_breenix():
         for words in BREENIX_BUILD:
             run_command(words, cwd=ROOT, env=env)
         stage_image(env)
-        if (git("rev-parse", "HEAD") != commit
-                or git("status", "--porcelain", "--untracked-files=no")):
+        if git("rev-parse", "HEAD") != commit or unclean():
             raise ValueError(f"the tree moved from {commit} during the build; nothing was stamped")
         write_build_stamp(BUILD_STAMP, commit, BREENIX_ARTIFACTS)
     print(f"Breenix inputs built and stamped at {commit} ({BUILD_STAMP})")

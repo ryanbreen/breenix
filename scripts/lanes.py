@@ -5,6 +5,7 @@
   lanes.py wonderland [W]
   lanes.py guskit [W]
   lanes.py breengel [W]
+  lanes.py named [--place]
   lanes.py bcrypt-pbkdf
   lanes.py yescrypt-hash
   lanes.py status
@@ -18,7 +19,10 @@ build/guskit, from the repository beside the main checkout or at $GUSKIT.
 The libraries that draw are BreenGL's: breengel, and through it a link of libs/ for each of them,
 leads to build/breengel, from the repository beside the main checkout or at $BREENGEL. The kernel
 takes its check of drawing commands from there too, so breengel.toml names the commit that W is by
-default.
+default. `named` fails, and says why in one line, when build/breengel is another commit or has changes:
+what is built then is not what a commit of Breenix says. A version says -dirty then, and a tool that
+makes something for a commit refuses. With --place it first puts the named commit there, if the one that
+was named before is there without changes.
 
 The programs bcrypt-pbkdf and yescrypt-hash have repositories of their own too. bcrypt-pbkdf.toml names
 the commit that build/bcrypt-pbkdf holds, from a clone beside the main Breenix checkout, or else from
@@ -43,6 +47,8 @@ LANES = range(1, 7)
 # The repositories whose programs Breenix builds: each one's name, and the link here that leads to it.
 LINKS = {'wonderland': 'userland', 'guskit': 'guskit', 'breengel': 'breengel'}
 TITLES = {'wonderland': 'Wonderland', 'guskit': 'Gus Kit', 'breengel': 'BreenGL'}
+# In build/breengel, the commit that is there because breengel.toml named it, and not because somebody asked for it.
+NAMED = 'refs/worktree/breenix-named'
 # The programs with a repository of their own, each at the commit that its .toml names.
 APART = ('bcrypt-pbkdf', 'yescrypt-hash')
 
@@ -75,6 +81,30 @@ def lacks(store, commit):
                           stderr=subprocess.DEVNULL).returncode != 0
 
 
+def changed(folder, held=()):
+    """Whether a checkout has files that are not in its commit."""
+    return bool(git(folder, '--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal', held=held))
+
+
+def unnamed(root, put=False):
+    """Why the BreenGL of the Breenix checkout `root` is not the commit that its breengel.toml names, or None if it is.
+    With `put` that commit is put there first, but not over changes, and not over a commit that somebody asked for."""
+    folder, commit = Path(root, 'build/breengel'), pin(root, 'breengel').get('commit')
+    if not Path(root, LINKS['breengel']).is_symlink():
+        return None  # A Breenix with a BreenGL of its own, or a copy of the sources without git.
+    if put and not folder.exists():
+        place(root, 'breengel')
+    if not folder.exists():
+        return f'there is no BreenGL at {folder} (scripts/lanes.py breengel puts it there)'
+    has = git(folder, 'rev-parse', 'HEAD')
+    if changed(folder):
+        return f'{folder} has changes that are in no commit of BreenGL'
+    if put and has != commit and has == git(folder, 'for-each-ref', '--format=%(objectname)', NAMED):
+        has = place(root, 'breengel')
+    if has != commit:
+        return f'BreenGL is at {has}, and breengel.toml names {commit} (scripts/lanes.py breengel puts that one there)'
+
+
 def place(root, repository, name=None, held=()):
     """Put the commit `name` of one of LINKS in build/ of the Breenix checkout `root`, or else the one that a .toml
     names, or else main."""
@@ -97,6 +127,10 @@ def place(root, repository, name=None, held=()):
     else:
         commit = git(source, 'rev-parse', '--verify', f'{name}^{{commit}}')
     folder = Path(root, 'build', repository)
+    if repository == 'breengel' and folder.exists() and changed(folder, held):
+        # git switch would take them along.
+        sys.exit(f'lanes: {folder} has changes that are in no commit of BreenGL. Commit them to its repository and name '
+                 'that commit, or remove them')
     # Another clone, the one named or the one in the environment now, has commits that the folder's own does not.
     store = folder if folder.exists() else repo
     if lacks(store, commit):
@@ -113,6 +147,8 @@ def place(root, repository, name=None, held=()):
             git(folder, 'restore', 'libs/libbreenix', 'userland/Cargo.lock', held=held)
         # As with a lane, each file that does not differ keeps its time, so Cargo finds it unchanged.
         git(folder, 'switch', '--quiet', '--detach', commit, held=held)
+    if repository == 'breengel':
+        git(folder, 'update-ref', *([NAMED, commit] if commit == pinned.get('commit') else ['-d', NAMED]), held=held)
     # Cargo finds Breenix's libbreenix beside the link userland, but rustc follows that link.
     if repository == 'wonderland' and not placeholder.is_symlink():
         shutil.rmtree(placeholder)
@@ -193,9 +229,12 @@ def take(task):
         for number in LANES:
             if handle := lock(number):
                 folder = DIRECTORY / f'lane-{number}'
-                if not (folder.exists() and git(folder, 'status', '--porcelain', held=[handle.fileno()])):
+                # The links of libs/ lead to BreenGL, so work on it ends up there, and Breenix's git does not see it.
+                work = [place for place in (folder, folder / 'build/breengel')
+                        if place.exists() and changed(place, [handle.fileno()])]
+                if not work:
                     return number, folder, handle
-                print(f'lanes: passing over {folder}, which has uncommitted work', file=sys.stderr)
+                print(f'lanes: passing over {work[0]}, which has uncommitted work', file=sys.stderr)
                 handle.close()
         print('lanes: waiting for a free lane', file=sys.stderr, flush=True)
         update(lambda state: waiting in state['waiting'] or state['waiting'].append(waiting))
@@ -258,10 +297,14 @@ def main():
         action.add_argument('name', nargs='?', metavar='W')
     for name in APART:
         actions.add_parser(name)
+    actions.add_parser('named').add_argument('--place', action='store_true')
     options = parser.parse_args()
     if options.action in LINKS:
         print(place(ROOT, options.action, options.name))
         return 0
+    if options.action == 'named':
+        why = unnamed(ROOT, options.place)
+        return why and f'lanes: {why}'
     if options.action in APART:
         print(pinned(ROOT, options.action))
         return 0

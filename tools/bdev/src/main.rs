@@ -314,6 +314,16 @@ fn git_state(checkout: &Path) -> Result<GitState> {
     })
 }
 
+/// The state that a stamp of the checkout's sources names. They are not its commit's if BreenGL's are not (scripts/lanes.py).
+fn stamp_state(checkout: &Path) -> Result<GitState> {
+    let mut state = git_state(checkout)?;
+    if checkout.join("breengel").is_symlink() {
+        let named = Command::new(checkout.join("scripts/lanes.py")).arg("named").status()?;
+        state.dirty |= !named.success();
+    }
+    Ok(state)
+}
+
 /// Copy the sources of `roots`. With `packages`, leave out every other package's suite.
 fn stage(
     checkout: &Path,
@@ -515,7 +525,7 @@ fn sync(
     let excludes = Excludes::new(&manifest.excludes)?;
     let snapshot = tempfile::tempdir()?;
     stage(checkout, snapshot.path(), roots, packages)?;
-    if !git_state(checkout)?.same_checkout(&git) {
+    if !stamp_state(checkout)?.same_checkout(&git) {
         return Err("Git state changed while preparing the source snapshot".into());
     }
 
@@ -862,7 +872,7 @@ fn source_command(remote: &BoxPaths<'_>, command: &[String]) -> Result<ExitCode>
                 &manifest,
                 &layout.roots,
                 None,
-                git_state(checkout)?,
+                stamp_state(checkout)?,
             )?;
             io::stdout().write_all(&stamp)?;
             Ok(ExitCode::SUCCESS)

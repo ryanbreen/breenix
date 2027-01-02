@@ -322,7 +322,7 @@ pub(super) fn test(config_path: Option<&Path>, selectors: &[String]) -> Result<E
     if !checkout.join("userland/Cargo.toml").is_file() {
         return Err("missing local workspace manifest userland/Cargo.toml".into());
     }
-    let state = super::git_state(checkout)?;
+    let state = super::stamp_state(checkout)?;
     let manifest = SyncManifest::load()?;
     let layout = manifest.layout(checkout)?;
     let changed = |base: &str| -> Result<_> {
