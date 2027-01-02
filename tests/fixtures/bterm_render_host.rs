@@ -30,6 +30,7 @@ impl Surface {
     fn fail(&mut self,e:i64){panic!("device error {e}")}
     fn mark(&mut self,_:Box64){}
     fn submit(&mut self,f:impl FnOnce(&mut Context)){f(&mut Context(self));}
+    fn draw(&mut self,p:u32,c:u32,t:u64,_:u64,parts:Vec<(Box64,[i32;5])>){if parts.is_empty(){return;}let all:Vec<Instance>=parts.iter().map(|(b,p)|instance(b.corners(),p)).collect();self.submit(|d|d.draw(p,c,t,0,0,&all));}
     fn rect(&mut self,b:Box64,value:u64){let b=b.intersect(&self.clip);for y in b.y0..b.y1{for x in b.x0..b.x1{self.pixels[y as usize*750+x as usize]=value;}}}
 }
 #[derive(Clone)]struct Instance{rect:[i32;4],params:[i32;5]}
@@ -38,6 +39,7 @@ struct Context<'a>(&'a mut Surface);
 impl Context<'_>{fn draw(&mut self,_:u32,c:u32,t:u64,_:u64,_:u64,instances:&[Instance]){for i in instances{self.0.glyphs+=1;let[x0,y0,x1,y1]=i.rect;for y in y0..y1{for x in x0..x1{let sx=i.params[2]+x-i.params[0];let sy=i.params[3]+y-i.params[1];self.0.pixels[y as usize*750+x as usize]=((t+1)<<48)|(u64::from(c)<<16)|((sx as u64+sy as u64)&65535);}}}}}
 fn word(c:Color)->u32{c.0}
 mod pipeline{pub const COVERAGE:u32=7;}
+fn steps(_:u32)->u64{5}
 mod abi{pub mod limits{pub const WORK:u64=4_000_000;}}
 mod work{pub fn add(_:u64){}}
 mod shapes{use super::*;pub fn fill_rect(f:&mut Surface,x:i32,y:i32,w:i32,h:i32,c:Color){f.fills+=1;f.rect(Box64::new(x,y,w,h),u64::from(c.0));}}
@@ -57,6 +59,7 @@ mod ttf_font {
     use std::sync::Arc;
     struct Target(u64);impl Target{fn handle(&self)->u64{self.0}}
     struct Region{x:usize,y:usize,target:Target}
+    impl Region{fn params(&self,whole:Box64,seen:Box64)->[i32;5]{[seen.x0 as i32,seen.y0 as i32,(self.x as i64+seen.x0-whole.x0)as i32,(self.y as i64+seen.y0-whole.y0)as i32,1]}}
     struct AtlasGlyph{x_offset:i32,y_offset:i32,width:usize,height:usize,region:Option<Region>}
     #[derive(Clone,Copy)]struct Stats{entries:usize,misses:u64}
     pub struct CachedFont{images:Vec<(u16,Arc<AtlasGlyph>)>,misses:u64}

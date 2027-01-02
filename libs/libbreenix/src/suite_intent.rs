@@ -143,7 +143,8 @@ pub(super) fn streams(source: [u32; 2], mode: [u32; 2], target: u64, texture: u6
     }
     let mut streams = vec![stream];
     let steps = abi::draw::steps(abi::pipeline::NEAREST_SCALED).ok_or("intent-pipeline")?;
-    let capacity = abi::limits::WORK / steps;
+    // A second pass's price is more than what the commands and the tiles count beside their own.
+    let capacity = (abi::limits::WORK - 2 * abi::limits::PASS) / steps;
     let mut remaining = capacity;
     let mut batch = Vec::new();
     let push_batch = |streams: &mut Vec<Vec<u32>>, batch: &mut Vec<abi::draw::Instance>| {

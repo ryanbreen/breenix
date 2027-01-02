@@ -4,12 +4,16 @@
   "boardMilestone": "25.4",
   "title": "Full native acceptance (plan PR 9.4)",
   "basis": "origin/main 37bea492 (2026-11-01), docs/suites/breengel.json manifest order; cumulative",
-  "added": 10,
-  "total": 402,
+  "added": 13,
+  "total": 405,
   "reasons": {
     "isolation": {
       "added": 8,
       "why": "x86 still dispatches syscalls 410-412 (kernel/src/syscall/handler.rs:494-496) and fb_draw answers EINVAL, not ENOSYS; retiring the x86 CPU framebuffer path makes both pass. The six console-seat cases (seat-unowned-refused, seat-owner-admitted, seat-assign-revokes, seat-assign-unmaps, seat-assign-root-only, and window-owner-uid) joined the manifest after steps 9.1 to 9.3 were fixed, so they enter here."
+    },
+    "sizes": {
+      "added": 3,
+      "why": "The sizes category joined the manifest after steps 9.1 to 9.3 were fixed, so it enters here."
     },
     "windows": {
       "added": 1,
@@ -240,6 +244,9 @@
     "icons/sin-approx",
     "icons/particles-bounded",
     "icons/assets",
+    "sizes/shapes",
+    "sizes/pictures",
+    "sizes/text",
     "windows/create",
     "windows/create-zeroed",
     "windows/register-listed",

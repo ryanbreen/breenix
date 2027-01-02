@@ -143,6 +143,17 @@ impl Box64 {
         [self.x0 as i32, self.y0 as i32, self.x1 as i32, self.y1 as i32]
     }
 
+    /// The box in rows, or in parts of one where a whole row is too much, each of at most half of the work that
+    /// one stream may ask for, at `steps` for a pixel.
+    fn bands(self, steps: u64) -> impl Iterator<Item = Box64> {
+        let most = (abi::limits::WORK / 2 / steps).max(1) as i64;
+        let width = (self.x1 - self.x0).max(1);
+        let (wide, high) = (most.min(width), (most / width).max(1));
+        (self.y0..self.y1).step_by(high as usize).flat_map(move |y0| (self.x0..self.x1).step_by(wide as usize).map(move |x0| {
+            Box64 { x0, y0, x1: (x0 + wide).min(self.x1), y1: (y0 + high).min(self.y1) }
+        }))
+    }
+
     fn rect(&self) -> Rect {
         Rect { x: self.x0 as i32, y: self.y0 as i32, w: (self.x1 - self.x0).max(0) as i32, h: (self.y1 - self.y0).max(0) as i32 }
     }
@@ -170,6 +181,20 @@ pub fn losses() -> u64 {
 /// The canonical BGRA colour word of an opaque colour (gpu-abi.md: B in bits 0 to 7).
 pub(crate) fn word(c: Color) -> u32 {
     c.b as u32 | (c.g as u32) << 8 | (c.r as u32) << 16 | 0xFF << 24
+}
+
+/// The work of a pixel of `pipe`, with the copy of it that blending reads.
+pub(crate) fn steps(pipe: u32) -> u64 {
+    abi::draw::steps(pipe).expect("a pipeline of the catalogue") + u64::from(abi::draw::blended(pipe))
+}
+
+/// An instance's parameters: `values`, and zeros.
+pub(crate) fn params(values: &[i64]) -> [u32; 16] {
+    let mut all = [0; 16];
+    for (slot, v) in all.iter_mut().zip(values) {
+        *slot = *v as i32 as u32;
+    }
+    all
 }
 
 /// A GPU render target (section 3) with its clip stack (section 4) and damage (section 6).
@@ -370,6 +395,33 @@ impl Surface {
         }
     }
 
+    /// Draw `parts` with one pipeline: boxes that are clipped already, each with its parameters. Every drawing
+    /// call whose boxes may be large comes here. The parameters say where a shape or its source begins, and
+    /// nothing of the box, so a box that is too much work for one draw is cut into bands, and the pixels
+    /// are the same. `steps` is the work of a pixel (`steps`, or a box filter's own).
+    pub(crate) fn draw(&mut self, pipe: u32, colour: u32, texture: u64, steps: u64, parts: impl IntoIterator<Item = (Box64, [u32; 16])>) {
+        let (mut instances, mut taken) = (Vec::new(), 0);
+        let mut send = |instances: &mut Vec<bgl::Instance>| {
+            if !instances.is_empty() {
+                crate::work::add(instances.len() as u64);
+                self.submit(|c| c.draw(pipe, colour, texture, 0, 0, instances));
+                instances.clear();
+            }
+        };
+        for (whole, params) in parts {
+            for band in whole.bands(steps) {
+                let cost = ((band.x1 - band.x0) * (band.y1 - band.y0)) as u64 * steps;
+                if taken + cost > abi::limits::WORK / 2 {
+                    send(&mut instances);
+                    taken = 0;
+                }
+                instances.push(bgl::Instance { rect: band.corners(), params });
+                taken += cost;
+            }
+        }
+        send(&mut instances);
+    }
+
     /// Draw `f`'s shapes, text and pictures into this surface in one submission. The pixels
     /// are the ones each draw alone gives: the commands keep their order, adjacent opaque
     /// shapes of one pipeline, colour and scissor share a draw, and a submission the core
@@ -567,12 +619,13 @@ mod tests {
             fn buffer_size(&self, _: u64) -> Option<u64> { None }
             fn buffer_rect(&self, _: u64, _: u64) -> [i32; 4] { unreachable!() }
         }
+        // Two of these shapes fit a stream with what its commands and its target count, and three do not.
         let mut params = [0; 16];
-        params[1] = 128;
+        params[1] = 127;
         params[2] = 0xffffffff;
-        let mut shape = alloc::vec![8, 6, 0, 0, 256, 128];
+        let mut shape = alloc::vec![8, 6, 0, 0, 256, 127];
         abi::draw::encode(&mut shape, pipeline::GRADIENT_V, 0xff000000, 0, 0, 0,
-            &[Instance { rect: [0, 0, 256, 128], params }]);
+            &[Instance { rect: [0, 0, 256, 127], params }]);
         let segments = alloc::vec![shape.clone(), shape.clone(), shape];
         let mut accepted = 0;
         let mut refused = 0;

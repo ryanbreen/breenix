@@ -640,7 +640,7 @@ pub fn translate(
 ) -> Option<(Output, Vec<u32>)> {
     let Extras { scratch, data_width, corrupt, mut suppress, swap } = x;
     // Pack each distinct crossing buffer once, before any draw can sample it.
-    let mut tables = [(0u64, 0u32, 0u32); stream::MAX_NAMED_BUFFERS];
+    let mut tables = [(0u64, 0u32, 0u32); gpu_abi::limits::BUFFERS];
     let mut table_count = 0;
     let mut scan = 0;
     while scan < words.len() {

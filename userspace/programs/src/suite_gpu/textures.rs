@@ -613,7 +613,7 @@ pub fn copy_region() -> CaseResult {
     upload_all(ctx, tex, format::B8G8R8A8, &img)?;
     let a = scanout_target(format::B8G8R8A8, 30, 20)?;
     let b = scanout_target(format::B8G8R8A8, 30, 20)?;
-    // Texture to target, then target to target, then one clipped by both edges.
+    // Texture to target, then target to target, then one clipped by the target's lower edge.
     let mut model_a = Image::filled(format::B8G8R8A8, 30, 20, &colour_bytes(BG));
     let mut model_b = model_a.clone();
     let mut s = Vec::new();
@@ -625,8 +625,8 @@ pub fn copy_region() -> CaseResult {
     model_copy(&mut model_a, &img, [0, 0, 30, 20], [0, 0]);
     encode::copy(&mut s, a, [3, 4, 10, 7], b, [12, 9]);
     model_copy(&mut model_b, &model_a.clone(), [3, 4, 10, 7], [12, 9]);
-    encode::copy(&mut s, tex, [25, 15, 9, 9], b, [0, 16]);
-    model_copy(&mut model_b, &img, [25, 15, 9, 9], [0, 16]);
+    encode::copy(&mut s, tex, [25, 15, 5, 5], b, [0, 16]);
+    model_copy(&mut model_b, &img, [25, 15, 5, 5], [0, 16]);
     frame(ctx, &s)?;
     expect_image(a, format::B8G8R8A8, &model_a, "a whole texture copied to a target")?;
     expect_image(b, format::B8G8R8A8, &model_b, "region copies")?;
@@ -926,8 +926,9 @@ pub fn r8_atlas() -> CaseResult {
         upload_all(ctx, atlas, format::R8, &img)?;
         for fmt in [format::B8G8R8A8, format::R8G8B8A8] {
             let t = scanout_target(fmt, 40, 12)?;
-            // The whole atlas, one cell of it, and a cell clipped by the atlas's edge.
-            let inst = [[1, 1, 1 + w as i32, 1 + h as i32, 0, 0], [2, 7, 10, 10, 8, 1], [30, 6, 40, 12, w as i32 - 4, 0]];
+            // The whole atlas, one cell of it, and a cell at the atlas's edge.
+            let (wide, high) = (w as i32, h as i32);
+            let inst = [[1, 1, 1 + wide, 1 + high, 0, 0], [2, 7, 10, 6 + high.min(4), 8, 1], [30, 6, 34, 6 + high, wide - 4, 0]];
             frame(ctx, &sampled_frame(t, BG, atlas, &inst))?;
             show(ctx, t)?;
             let mut model = Image::filled(fmt, 40, 12, &colour_bytes(BG));

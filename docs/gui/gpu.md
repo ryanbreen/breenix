@@ -346,8 +346,9 @@ and 415 (`652a4494`) was reverted (`0f53872e`) and is not reapplied.
   per-fragment steps are a constant of the pipeline, except `coverage_spans`, whose steps for a row are the
   number of crossings on that row's 8 sub-scanlines (read from the buffer's per-sub-scanline offsets in
   `O(rows × 8)`). Limits per submission: 65,536 draws, 1,048,576 instances, 64 MiB of buffers, 2³¹ estimated
-  fragment-steps; per context, 4 submissions in flight. Every shader loop has a trip count fixed by the
-  pipeline or clamped by a validated parameter, so the estimate bounds the device work.
+  steps of work, of which each command, instance, and pass takes its part, and 2²⁷ in one pixel of one
+  instance (`docs/gui/gpu-abi.md`); per context, 4 submissions in flight. Every shader loop has a trip count
+  fixed by the pipeline or clamped by a validated parameter, so the estimate bounds the device work.
 - **The watchdog.** A submission whose fence has not completed 2 s after it was sent is treated as hung: its
   context is quarantined (its pending fences complete with EIO `device-hung`, its targets become invalid,
   further submissions to it are refused with ESTALE) and the kernel destroys the device context. If the device's queue

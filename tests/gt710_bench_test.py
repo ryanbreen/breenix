@@ -33,7 +33,7 @@ class Baseline(unittest.TestCase):
             gpc = [row for row in rows if row['kind']=='gpc']
             self.assertEqual((len(core),len(gpc)), (62,27))
             self.assertTrue(all(row['work']==819200000 for row in core))
-            self.assertTrue(all(row['work']==524288 and row['batches']==8 for row in gpc))
+            self.assertTrue(all(row['work']==491520 and row['batches']==8 for row in gpc))
 
 
 

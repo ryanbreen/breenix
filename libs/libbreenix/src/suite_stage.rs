@@ -670,7 +670,9 @@ impl Gpu {
         // The validator charges each output pixel for its maximum source bin.
         let bin = w.div_ceil(tw) as u64 * h.div_ceil(th) as u64;
         let pixel_work = 16384 + bin * gpu::abi::draw::steps(pipeline::BOX_FILTER).unwrap();
-        let rows = (gpu::abi::limits::WORK / (tw as u64 * pixel_work)) as usize;
+        // A second pass's price is more than what the commands count beside their own.
+        let budget = gpu::abi::limits::WORK - 2 * gpu::abi::limits::PASS;
+        let rows = (budget / (tw as u64 * pixel_work)) as usize;
         if rows == 0 {
             return Err(String::from("stage thumbnail row exceeds submission work limit"));
         }
