@@ -15,7 +15,7 @@ mod save;
 #[path = "bfontpicker/view.rs"]
 mod view;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use breengel::app::{run, App, AppError, Ui, UiEvent};
 use breengel::job::{Job, Worker, LOOK};
@@ -34,7 +34,18 @@ const FONT_DIR: &str = "/usr/share/fonts";
 const SCROLL: u64 = 1;
 const STATUS: u64 = 2;
 
-/// The fonts in `dir`. A file that is not a usable font is an entry that says why.
+/// The names that the files of a family have for its bold and italic letters.
+const STYLES: [&str; 5] = ["-Bold", "-Italic", "-BoldItalic", "-Oblique", "-BoldOblique"];
+
+/// Whether `path` holds the bold or italic letters of a family whose plain ones are in `files` too: who chooses a
+/// family has those with it.
+fn is_style(path: &Path, files: &[PathBuf]) -> bool {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let Some(family) = STYLES.iter().find_map(|style| stem.strip_suffix(style)) else { return false };
+    ["", "-Regular"].iter().any(|plain| files.contains(&path.with_file_name(format!("{family}{plain}.ttf"))))
+}
+
+/// The fonts in `dir` that a person can choose. A file that is not a usable font is an entry that says why.
 fn scan(dir: &str, worker: &Worker) -> std::io::Result<Vec<Entry>> {
     let mut files = Vec::new();
     for file in std::fs::read_dir(dir)? {
@@ -44,12 +55,14 @@ fn scan(dir: &str, worker: &Worker) -> std::io::Result<Vec<Entry>> {
         }
     }
     let mut fonts = Vec::new();
-    for (done, path) in files.iter().enumerate() {
+    let chosen: Vec<_> = files.iter().filter(|path| !is_style(path, &files)).collect();
+    for (done, path) in chosen.iter().enumerate() {
         if worker.cancelled() {
             break;
         }
-        worker.progress(done, files.len());
-        fonts.push(read(path));
+        worker.progress(done, chosen.len());
+        // A font of pictures has no letters to show.
+        fonts.extend(Some(read(path)).filter(|entry| entry.font.as_ref().map_or(true, |font| font.glyph_index('a') != 0)));
     }
     Ok(fonts)
 }
