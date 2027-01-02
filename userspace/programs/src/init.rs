@@ -774,6 +774,15 @@ fn older_programs() -> Option<String> {
         so some do not work, such as the desktop: install the programs that came with this kernel"))
 }
 
+/// Say above each login prompt that the desktop did not start, and why if that is known: a login terminal
+/// clears the screen, and with it what init printed there.
+fn greet_logins(why: Option<&str>) {
+    let text = format!("The desktop did not start.\n{}\n", why.map_or(String::new(), |why| format!("{}\n", why.trim_start_matches("[init] "))));
+    if let Err(error) = std::fs::create_dir_all("/run/issue.d").and_then(|()| std::fs::write("/run/issue.d/desktop.issue", text)) {
+        eprintln!("[init] login greeting: {error}");
+    }
+}
+
 /// The boot script is done: give the console's text the screen, which ends the
 /// boot splash (`KDSETMODE(KD_TEXT)` on tty1, `docs/console/contract.md` section 7).
 fn console_text_mode() {
