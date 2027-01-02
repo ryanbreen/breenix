@@ -18,8 +18,12 @@ static MADE: Mutex<u64> = Mutex::new(0);
 static REFUSE: Mutex<Option<i64>> = Mutex::new(None);
 /// The context of any fence, and what a wait for it answers.
 static FENCES: Mutex<(u64, Result<(), i64>)> = Mutex::new((0, Ok(())));
-mod libbreenix {
-    pub mod process { pub fn yield_now() -> Result<(), ()> { std::thread::yield_now(); Ok(()) } }
+mod breengel_system {
+    #[path = "@SLOT@"] pub mod slot;
+    pub mod process {
+        pub struct Pid; impl Pid { pub fn raw(&self) -> u64 { 1 } }
+        pub fn getpid() -> Result<Pid, ()> { Ok(Pid) }
+    }
     pub mod gpu {
         pub mod abi { pub mod errno { pub const EIO: i64 = 5; pub const EINVAL: i64 = 22; pub const ESTALE: i64 = 116; } }
         pub fn resource_destroy(_: u64) -> i64 { 0 }
@@ -112,7 +116,7 @@ fn batch_order() {
 }
 trait Words { fn concat_words(&self) -> Vec<u32>; }
 impl Words for Vec<(u64, Vec<u32>)> { fn concat_words(&self) -> Vec<u32> { self.iter().flat_map(|p| p.1.clone()).collect() } }
-'''.replace('@DEVICE@', device))
+'''.replace('@DEVICE@', device).replace('@SLOT@', str(ROOT / 'libs/system/src/shared/slot.rs')))
 
 
 if __name__ == '__main__':

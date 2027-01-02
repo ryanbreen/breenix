@@ -60,6 +60,8 @@ def main():
     os.chdir(ROOT)
     if subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=normal']):
         sys.exit('deploy-mac: dirty tree')
+    if (ROOT / 'breengel').is_symlink() and subprocess.run([ROOT / 'scripts/lanes.py', 'named', '--place']).returncode:
+        sys.exit('deploy-mac: not the BreenGL that this commit names')
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
     subprocess.run([str(ROOT / 'scripts/boot-interactive.sh'), '--mode', 'desktop', '--gpu-gl', '--build-only'], check=True)
     manifest = subprocess.check_output(['python3', str(ROOT / 'scripts/boot-artifacts.py'), '--mode', 'desktop', '--gpu-gl', '--json'], text=True)

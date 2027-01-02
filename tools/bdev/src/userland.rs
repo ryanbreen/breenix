@@ -1,5 +1,5 @@
-//! Update a box's userland in place, from a Breenix commit, a Wonderland one, and one of Gus Kit. The programs
-//! are built and laid out in a directory on the Mac, a whole userland by the image's own recipe
+//! Update a box's userland in place, from a Breenix commit, a Wonderland one, one of Gus Kit, and one of BreenGL. The
+//! programs are built and laid out in a directory on the Mac, a whole userland by the image's own recipe
 //! up to where that makes the image. The files and links that differ from the box's /bin, /sbin,
 //! /usr, and /lib are renamed into the running root. The kernel keeps running, so a sync warns when
 //! its Breenix commit changes the kernel's inputs.
@@ -7,7 +7,7 @@
 pub(super) mod test_files;
 
 use super::{checked, git, git_state, toolchain_arch, toolchain_id, BoxPaths, Metadata};
-use super::{GUSKIT, GUSKIT_APP, TOOLCHAIN, USAGE, WONDERLAND, WORKSPACES};
+use super::{BREENGEL, GUSKIT, GUSKIT_APP, TOOLCHAIN, USAGE, WONDERLAND, WORKSPACES};
 use crate::testing;
 use bsync::Result;
 use libjson::{json, FromJson, ToJson, Value};
@@ -230,6 +230,8 @@ pub(super) struct Sync {
     pub wonderland: String,
     /// The Gus Kit commit, unless this Breenix is from before Gus Kit had a repository of its own.
     pub guskit: Option<String>,
+    /// The BreenGL commit, unless this Breenix is from before BreenGL had one.
+    pub breengel: Option<String>,
     /// The programs this sync is limited to, and the paths of the text orders and fonts that go too.
     /// Such a sync leaves the box's commit alone.
     pub only: Vec<String>,
@@ -262,6 +264,8 @@ pub(super) struct Record {
     pub wonderland: Option<String>,
     /// The commit of a Gus Kit that `programs` does not list.
     pub guskit: Option<String>,
+    /// The commit of the BreenGL that each program is built with which `programs` does not list.
+    pub breengel: Option<String>,
     /// The commit of the defaults of /etc, once a sync has brought them into /etc and said it.
     pub factory: Option<String>,
     /// The commit of the defaults that are on the box, but that no reconciliation has brought into /etc yet.
@@ -284,6 +288,8 @@ pub(super) struct Program {
     pub wonderland: String,
     /// Gus Kit's own commit, and none for another program.
     pub guskit: Option<String>,
+    /// The commit of the BreenGL that it was built with.
+    pub breengel: Option<String>,
     /// The Breenix commit that it was built from, if that does not have all of the record's.
     pub breenix: Option<String>,
     pub version: String,
@@ -294,13 +300,13 @@ type Read<T> = std::result::Result<T, libjson::Error>;
 read_from_json! {
     Change { name, path, old, new }
     Image { commit, root }
-    Program { wonderland, guskit, breenix, version }
+    Program { wonderland, guskit, breengel, breenix, version }
 }
 
 write_to_json! {
     Change { name, path, old, new }
     Image { commit, root }
-    Record { image, commit, wonderland, guskit, factory, outstanding, programs, syncs }
+    Record { image, commit, wonderland, guskit, breengel, factory, outstanding, programs, syncs }
     Outdated { pid, name, files }
 }
 
@@ -362,6 +368,9 @@ impl ToJson for Program {
         if let Some(commit) = &self.guskit {
             program["guskit"] = json!(commit);
         }
+        if let Some(commit) = &self.breengel {
+            program["breengel"] = json!(commit);
+        }
         if let Some(commit) = &self.breenix {
             program["breenix"] = json!(commit);
         }
@@ -378,6 +387,7 @@ impl FromJson for Sync {
             time_unix_ms: value.take("timeUnixMs")?,
             wonderland: value.take::<Option<_>>("wonderland")?.unwrap_or_default(),
             guskit: value.take("guskit")?,
+            breengel: value.take("breengel")?,
             only: value.take("only")?,
             changes: value.take("changes")?,
         })
@@ -392,6 +402,7 @@ impl ToJson for Sync {
             "timeUnixMs": self.time_unix_ms,
             "wonderland": self.wonderland,
             "guskit": self.guskit,
+            "breengel": self.breengel,
             "only": self.only,
             "changes": self.changes,
         })
@@ -405,6 +416,7 @@ impl FromJson for Record {
             commit: value.take("commit")?,
             wonderland: value.take("wonderland")?,
             guskit: value.take("guskit")?,
+            breengel: value.take("breengel")?,
             factory: value.take("factory")?,
             outstanding: value.take("outstanding")?,
             programs: value.take::<Option<_>>("programs")?.unwrap_or_default(),
@@ -419,8 +431,43 @@ pub(super) struct Source {
     pub inputs: BTreeSet<String>,
 }
 
-/// The paths that differ between two commits and that a sync does not send.
-pub(super) fn image_changes(repo: &Path, base: &str, target: &str) -> Result<Vec<String>> {
+/// What breengel.toml names in a Breenix commit: the BreenGL that it draws with.
+pub(super) fn pinned(repo: &Path, commit: &str) -> Option<String> {
+    let text = git(repo, &["show", &format!("{commit}:breengel.toml")]).ok()?;
+    let text = String::from_utf8(text).ok()?;
+    let commit = text.lines().find_map(|line| line.strip_prefix("commit = \"")?.strip_suffix('"'));
+    commit.map(str::to_owned)
+}
+
+/// The files that differ between two commits of BreenGL in `paths`, without its tests and its documents.
+fn drawing_changes(breengel: &Path, from: &str, to: &str, paths: &[&str]) -> Result<Vec<String>> {
+    let args = ["diff", "--name-only", "--no-renames", "-z", from, to, "--"];
+    let others = [":(exclude)*/tests/*", ":(exclude)*.md", ":(exclude)*Cargo.lock"];
+    let files = String::from_utf8(git(breengel, &[&args[..], paths, &others].concat())?)?;
+    Ok(files.split_terminator('\0').map(str::to_owned).collect())
+}
+
+/// What the kernel takes of BreenGL and differs between two commits of it, or its pin if that cannot be read.
+fn image_drawing_changes(repo: &Path, from: &str, to: &str) -> Vec<String> {
+    let mut places: Vec<_> = env::var_os("BREENGEL").map(PathBuf::from).into_iter().collect();
+    places.push(repo.join(BREENGEL));
+    if let Ok(common) = git(repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
+        let common = PathBuf::from(String::from_utf8_lossy(&common).trim_end());
+        places.extend(common.ancestors().nth(2).map(|above| above.join("breengel")));
+    }
+    let inputs = ["crates/console-font", "crates/libpixcheck", "crates/stream"];
+    let found = places.iter().filter(|place| place.exists()).find_map(|place| {
+        drawing_changes(place, from, to, &inputs).ok()
+    });
+    found.map_or_else(
+        || vec!["breengel.toml".into()],
+        |files| files.iter().map(|path| format!("breengel/{path}")).collect(),
+    )
+}
+
+/// The paths that differ between two commits and that a sync does not send. `breengel` is the commit of BreenGL that
+/// the second is built with, if that is not the one it names.
+pub(super) fn image_changes(repo: &Path, base: &str, target: &str, breengel: Option<&str>) -> Result<Vec<String>> {
     let mut args = vec![
         "diff",
         "--name-only",
@@ -477,6 +524,12 @@ pub(super) fn image_changes(repo: &Path, base: &str, target: &str) -> Result<Vec
     };
     if boot_sections(base) != boot_sections(target) {
         paths.push("Cargo.toml".into());
+    }
+    // Where one of the two has these libraries itself, its links differ above.
+    if let (Some(from), Some(to)) = (pinned(repo, base), breengel.map(str::to_owned).or_else(|| pinned(repo, target))) {
+        if from != to {
+            paths.extend(image_drawing_changes(repo, &from, &to));
+        }
     }
     Ok(paths)
 }
@@ -1489,6 +1542,7 @@ impl Live<'_> {
                 // An image from before the commands came from Wonderland's checkout names none.
                 wonderland: named(GENERATION, "wonderland")?,
                 guskit: named(GENERATION, "guskit")?,
+                breengel: named(GENERATION, "breengel")?,
                 factory: None,
                 outstanding: None,
                 programs: BTreeMap::new(),
@@ -1721,6 +1775,7 @@ impl Live<'_> {
             record.commit = Some(sync.commit.clone());
             record.wonderland = Some(sync.wonderland.clone());
             record.guskit.clone_from(&sync.guskit);
+            record.breengel.clone_from(&sync.breengel);
             // They are of this commit once `settle_etc` has brought them into /etc.
             record.outstanding = Some(sync.commit.clone());
             record.programs.clear();
@@ -2294,20 +2349,57 @@ pub(super) fn changed(
             names.push(name.clone());
         }
     }
+    not_sent(source, &known.values().flatten().flatten().cloned().collect())?;
+    Ok(names)
+}
+
+/// Say which of the `changed` directories the programs of userspace/programs use: only a whole sync brings those.
+fn not_sent(source: &Path, changed: &BTreeSet<String>) -> Result<()> {
     let manifest = fs::read_to_string(source.join("userspace/programs/Cargo.toml"))?;
-    let directories: BTreeSet<_> = known.values().flatten().flatten().collect();
-    let mut shared = manifest
-        .split('"')
-        .filter_map(|text| text.strip_prefix("../../"))
-        .filter(|path| directories.contains(&(*path).to_owned()))
-        .peekable();
-    if shared.peek().is_some() {
-        let shared: Vec<_> = shared.collect();
+    let used = manifest.split('"').filter_map(|text| text.strip_prefix("../../"));
+    let shared: Vec<_> = used.filter(|path| changed.contains(*path)).collect();
+    if !shared.is_empty() {
         eprintln!(
             "bdev: programs of userspace/programs that use {} are not in this sync; --commit builds them",
             shared.join(", ")
         );
     }
+    Ok(())
+}
+
+/// The programs that use a library which differs between the BreenGL that the box has them with and `commit`.
+pub(super) fn redrawn(
+    source: &Path,
+    record: &Record,
+    commit: &str,
+    sources: &BTreeMap<String, Source>,
+) -> Result<BTreeSet<String>> {
+    // The place in libs/ of what a file of BreenGL belongs to. The commands see its stream as a part of gpu-abi.
+    let place = |path: &String| {
+        let (library, _) = path.strip_prefix("crates/").unwrap_or(path).split_once('/')?;
+        Some(match library {
+            "stream" => "libs/gpu-abi".to_owned(),
+            "breenix" => "libs/system".to_owned(),
+            _ => format!("libs/{library}"),
+        })
+    };
+    let mut known: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut names = BTreeSet::new();
+    for (name, program) in sources {
+        let has = record.programs.get(name).and_then(|program| program.breengel.as_ref());
+        let Some(from) = has.or(record.breengel.as_ref()) else {
+            names.insert(name.clone());
+            continue;
+        };
+        if !known.contains_key(from.as_str()) {
+            let files = drawing_changes(&source.join(BREENGEL), from, commit, &["crates", "breenix/system"])?;
+            known.insert(from, files.iter().filter_map(place).collect());
+        }
+        if !known[from.as_str()].is_disjoint(&program.inputs) {
+            names.insert(name.clone());
+        }
+    }
+    not_sent(source, &known.into_values().flatten().collect())?;
     Ok(names)
 }
 
@@ -2455,6 +2547,8 @@ pub(super) enum Action {
         wonderland: String,
         /// The commit of Gus Kit, if one was asked for.
         guskit: Option<String>,
+        /// The commit of BreenGL, if not the one that the Breenix commit names.
+        breengel: Option<String>,
         only: Vec<String>,
     },
     Status,
@@ -2466,7 +2560,7 @@ pub(super) fn parse(options: &[String]) -> Result<Action> {
         _ => {}
     }
     let mut commit = None;
-    let (mut wonderland, mut guskit) = (None, None);
+    let (mut wonderland, mut guskit, mut breengel) = (None, None, None);
     let mut only = Vec::new();
     let mut words = options.iter().map(String::as_str);
     while let Some(word) = words.next() {
@@ -2478,6 +2572,7 @@ pub(super) fn parse(options: &[String]) -> Result<Action> {
             "--commit" if commit.is_none() => commit = Some(value()?),
             "--wonderland" if wonderland.is_none() => wonderland = Some(value()?),
             "--guskit" if guskit.is_none() => guskit = Some(value()?),
+            "--breengel" if breengel.is_none() => breengel = Some(value()?),
             flag if flag.is_empty() || flag.starts_with('-') => return Err(USAGE.into()),
             command => only.push(command.to_owned()),
         }
@@ -2494,29 +2589,23 @@ pub(super) fn parse(options: &[String]) -> Result<Action> {
         commit,
         wonderland: named(wonderland.unwrap_or_else(|| "main".into()))?,
         guskit: guskit.map(named).transpose()?,
+        breengel: breengel.map(named).transpose()?,
         only,
     })
 }
 
-/// The commit of Gus Kit that a sync takes: the one asked for, or main. A Breenix commit from
-/// before the link `guskit` has a Gus Kit of its own and can take no other.
-pub(super) fn guskit_wanted(
-    repo: &Path,
-    commit: &str,
-    asked: Option<String>,
-) -> Result<Option<String>> {
-    let entry = git(repo, &["ls-tree", commit, "--", "guskit"])?;
-    if entry.starts_with(b"120000") {
-        return Ok(Some(asked.unwrap_or_else(|| "main".into())));
-    }
-    if let Some(asked) = asked {
-        return Err(format!(
-            "Breenix {commit} is from before Gus Kit had a repository of its own, so it cannot \
-             take Gus Kit {asked}. Sync the whole userland once with --commit origin/main"
+/// Whether a Breenix commit takes `title` from a repository of its own, by the `link` that leads to it. A commit from
+/// before that link has one in its tree, and can take no other that was `asked` for.
+pub(super) fn takes(repo: &Path, commit: &str, link: &str, title: &str, asked: Option<&str>) -> Result<bool> {
+    let linked = git(repo, &["ls-tree", commit, "--", link])?.starts_with(b"120000");
+    match asked {
+        Some(asked) if !linked => Err(format!(
+            "Breenix {commit} is from before {title} had a repository of its own, so it cannot \
+             take {title} {asked}. Sync the whole userland once with --commit origin/main"
         )
-        .into());
+        .into()),
+        _ => Ok(linked),
     }
-    Ok(None)
 }
 
 fn is_commit(name: &str) -> bool {
@@ -2579,7 +2668,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         })
     };
-    let (commit, wonderland, guskit, only) = match action {
+    let (commit, wonderland, guskit, breengel, only) = match action {
         Action::Status => {
             return on_box(&mut |live, image| {
                 let (record, pending) = live.record(&image)?;
@@ -2591,8 +2680,9 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             commit,
             wonderland,
             guskit,
+            breengel,
             only,
-        } => (commit, wonderland, guskit, only),
+        } => (commit, wonderland, guskit, breengel, only),
     };
     let whole = commit.is_some() && only.is_empty();
 
@@ -2636,12 +2726,8 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         found = Some((record, kernel, arch, has, image.root, live.toolchain()?));
         Ok(())
     })?;
-    let (record, kernel, arch, has, root, toolchain) = found.ok_or("the box said nothing")?;
-    if let Some(commit) = &named {
-        if let Some(warning) = kernel_warning(repo, &kernel, commit) {
-            eprintln!("bdev: warning: {warning}");
-        }
-    }
+    let (mut record, kernel, arch, has, root, toolchain) = found.ok_or("the box said nothing")?;
+    let moves = named.is_some() || breengel.is_some();
     let commit = named.or_else(|| record.commit.clone()).ok_or(
         "the box does not say which Breenix commit its programs are from. \
          Sync the whole userland once with --commit origin/main",
@@ -2655,7 +2741,11 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         )
         .into());
     }
-    let guskit = guskit_wanted(repo, &commit, guskit)?;
+    let takes_guskit = takes(repo, &commit, "guskit", "Gus Kit", guskit.as_deref())?;
+    let guskit = takes_guskit.then(|| guskit.unwrap_or_else(|| "main".into()));
+    let takes_breengel = takes(repo, &commit, "breengel", "BreenGL", breengel.as_deref())?;
+    // A record from before bdev wrote it down.
+    record.breengel = record.breengel.or_else(|| pinned(repo, record.commit.as_deref()?));
     let recipe = format!("{commit}:scripts/create_ext2_disk.sh");
     if whole && !output(repo, &["show", &recipe])?.contains("--root)") {
         return Err(format!(
@@ -2694,6 +2784,18 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     } else {
         None
     };
+    let breengel = if takes_breengel {
+        let words = ["scripts/lanes.py", "breengel"].into_iter().chain(breengel.as_deref());
+        step(&source, &search_path(), None, &words.collect::<Vec<_>>())?;
+        Some(output(&source.join(BREENGEL), &["rev-parse", "HEAD"])?)
+    } else {
+        None
+    };
+    if moves {
+        if let Some(warning) = kernel_warning(repo, &kernel, &commit, breengel.as_deref()) {
+            eprintln!("bdev: warning: {warning}");
+        }
+    }
     let guskit_fits = || -> Result<()> {
         let manifest = ["show", "HEAD:app/Cargo.toml"];
         let manifest = output(&source.join(GUSKIT), &manifest)?;
@@ -2726,8 +2828,13 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
     } else {
         let sources = sources(&source, true)?;
         let mut only = changed(&source, &record, &wonderland, &sources)?;
+        let redrawn = breengel.as_ref().map(|commit| redrawn(&source, &record, commit, &sources));
+        let mut redrawn = redrawn.transpose()?.unwrap_or_default();
+        let redraws_guskit = redrawn.remove("guskit");
+        redrawn.extend(only);
+        only = redrawn.into_iter().collect();
         if let Some(commit) = &guskit {
-            if guskit_differs(&source, &record, commit)? {
+            if redraws_guskit || guskit_differs(&source, &record, commit)? {
                 match guskit_fits() {
                     Ok(()) => only.push("guskit".into()),
                     // The commands can go out without it.
@@ -2737,7 +2844,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
         }
         let only = with_data(only)?;
         if only.is_empty() {
-            eprintln!("bdev: no program differs in Wonderland {wonderland} and Gus Kit");
+            eprintln!("bdev: no program differs in Wonderland {wonderland}, Gus Kit, and BreenGL");
             let (mut record, mut etc) = (record, None);
             if record.outstanding.is_some() {
                 on_box(&mut |live, image| {
@@ -2785,6 +2892,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
             let program = Program {
                 wonderland,
                 guskit,
+                breengel: breengel.clone(),
                 breenix: behind.then(|| commit.clone()),
                 version,
             };
@@ -2852,6 +2960,7 @@ pub(super) fn command(config: &Path, options: &[String]) -> Result<ExitCode> {
                 .try_into()?,
             wonderland: wonderland.clone(),
             guskit: guskit.clone(),
+            breengel: breengel.clone(),
             only: only.clone(),
             changes,
         };
@@ -2907,8 +3016,8 @@ pub(super) fn older(record: &Record, commit: &str, only: &[String]) -> Option<St
 }
 
 /// Names what a sync to this commit leaves as the running kernel's commit has it.
-pub(super) fn kernel_warning(repo: &Path, kernel: &str, commit: &str) -> Option<String> {
-    match image_changes(repo, kernel, commit) {
+pub(super) fn kernel_warning(repo: &Path, kernel: &str, commit: &str, breengel: Option<&str>) -> Option<String> {
+    match image_changes(repo, kernel, commit, breengel) {
         Ok(left) if left.is_empty() => None,
         Ok(left) => Some(format!(
             "the box runs the kernel of {kernel}. This sync sends programs only, not what \
@@ -2947,7 +3056,8 @@ pub(super) fn parts(
     };
 
     let mut programs = record.commit.as_deref().map_or("of no known commit".into(), of);
-    for (name, commit) in [("Wonderland", &record.wonderland), ("Gus Kit", &record.guskit)] {
+    let named = [("Wonderland", &record.wonderland), ("Gus Kit", &record.guskit), ("BreenGL", &record.breengel)];
+    for (name, commit) in named {
         if let Some(commit) = commit {
             programs.push_str(&format!(", {name} {}", short(commit)));
         }
@@ -2986,10 +3096,14 @@ pub(super) fn parts(
         files.push_str(&format!(", but these stay as this machine has them: {}", own.join(", ")));
     }
 
-    let running = if kernel == commit {
+    // The programs can have another BreenGL than the one that this commit names.
+    let breengel = record.breengel.as_deref().filter(|_| record.commit.as_deref() == Some(commit));
+    let other = breengel.filter(|has| pinned(repo, commit).is_some_and(|pin| pin != *has));
+    let running = if kernel == commit && other.is_none() {
         of(kernel)
     } else {
-        match image_changes(repo, kernel, commit) {
+        match image_changes(repo, kernel, commit, breengel) {
+            Ok(_) if kernel == commit => format!("{}, with the BreenGL that it names", of(kernel)),
             Ok(changes) if changes.is_empty() => format!("Breenix {}, the same as this sync's", short(kernel)),
             Ok(_) if reaches(repo, kernel, commit).unwrap_or(false) => {
                 format!("{}: a sync brings no kernel", of(kernel))
@@ -3032,6 +3146,7 @@ fn report(record: &Record, sync: Option<&Sync>) {
         "commit": record.commit,
         "wonderland": record.wonderland,
         "guskit": record.guskit,
+        "breengel": record.breengel,
         "sync": sync,
     });
     print(&summary);
@@ -3047,6 +3162,7 @@ pub(super) fn status(record: &Record, pending: bool, outdated: &[Outdated]) -> V
         "commit": record.commit,
         "wonderland": record.wonderland,
         "guskit": record.guskit,
+        "breengel": record.breengel,
         "programs": record.programs,
         "sync": done.next(),
         "interrupted": interrupted,

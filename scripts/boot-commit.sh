@@ -6,6 +6,7 @@ boot_commit() {
         sha=$(git rev-parse HEAD) || return 2
         dirty=0
         [ -z "$(git status --porcelain)" ] || dirty=1
+        [ ! -L breengel ] || scripts/lanes.py named || dirty=1
         printf '%s dirty=%s\n' "$sha" "$dirty"
     elif [ -f .deployed-commit ]; then
         sha=$(cat .deployed-commit) || return 2

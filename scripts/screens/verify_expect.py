@@ -32,13 +32,31 @@ CHECKS = 'libs/libimg/tests/checks.rs'
 
 
 @lru_cache(maxsize=256)
+def source_place(path, commit=None):
+    """The repository, commit, and path of a source. git follows no link, and a library that draws is one to BreenGL."""
+    link, inside = '/'.join(path.split('/')[:2]), path.split('/')[2:]
+    command = ['git', 'ls-files', '-s', '--', link] if commit is None else ['git', 'ls-tree', commit, '--', link]
+    entry = subprocess.run(command, cwd=ROOT, capture_output=True, text=True).stdout
+    if not entry.startswith('120000 '):
+        return ROOT, commit, path
+    blob = entry.split()[1 if commit is None else 2]
+    target = subprocess.check_output(['git', 'cat-file', 'blob', blob], cwd=ROOT, text=True)
+    if not target.startswith('../breengel/'):
+        return ROOT, commit, path
+    if commit is not None:
+        commit = re.search(r'^commit = "([0-9a-f]{40})"$', source_bytes('breengel.toml', commit).decode(), re.MULTILINE)[1]
+    return ROOT / 'build/breengel', commit, '/'.join([target.removeprefix('../breengel/'), *inside])
+
+
+@lru_cache(maxsize=256)
 def source_bytes(path, commit=None):
     """Use the captured case's code, never a decoder or the candidate as oracle."""
     if commit is None:
         return (ROOT / path).read_bytes()
     if not re.fullmatch(r'[0-9a-f]{40}', commit):
         raise ValueError('invalid fixture source commit')
-    result = subprocess.run(['git', 'show', f'{commit}:{path}'], cwd=ROOT, capture_output=True)
+    repository, its_commit, its_path = source_place(path, commit)
+    result = subprocess.run(['git', 'show', f'{its_commit}:{its_path}'], cwd=repository, capture_output=True)
     if result.returncode:
         raise ValueError(f'fixture source unavailable: {commit}:{path}')
     return result.stdout
@@ -468,9 +486,13 @@ FIXED_RENDERER_PATHS = (
 def fixed_renderer_sources(commit=None):
     if commit is not None and not re.fullmatch(r'[0-9a-f]{40}', commit):
         raise ValueError('invalid renderer source commit')
-    command = (['git', 'ls-files', '--', *FIXED_RENDERER_PATHS] if commit is None else
-               ['git', 'ls-tree', '-r', '--name-only', commit, '--', *FIXED_RENDERER_PATHS])
-    names = subprocess.check_output(command, cwd=ROOT, text=True).splitlines()
+    names = []
+    for path in FIXED_RENDERER_PATHS:
+        repository, its_commit, its_path = source_place(path, commit)
+        command = (['git', 'ls-files', '--', its_path] if commit is None else
+                   ['git', 'ls-tree', '-r', '--name-only', its_commit, '--', its_path])
+        listed = subprocess.check_output(command, cwd=repository, text=True).splitlines()
+        names += [path + name.removeprefix(its_path) for name in listed]
     if not names: raise ValueError('missing renderer sources')
     return {name: hashlib.sha256(source_bytes(name,commit)).hexdigest() for name in names}
 

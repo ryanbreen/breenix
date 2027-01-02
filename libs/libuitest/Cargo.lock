@@ -6,8 +6,7 @@ version = 4
 name = "bgl"
 version = "0.1.0"
 dependencies = [
- "gpu-abi",
- "libbreenix",
+ "breengel-system",
  "libfont",
  "libimg",
 ]
@@ -16,8 +15,7 @@ dependencies = [
 name = "breengel"
 version = "0.1.0"
 dependencies = [
- "bu-time",
- "libbreenix",
+ "breengel-system",
  "libbui",
  "libclipboard",
  "libfont",
@@ -28,6 +26,14 @@ dependencies = [
 [[package]]
 name = "breengel-abi"
 version = "0.1.0"
+
+[[package]]
+name = "breengel-system"
+version = "0.1.0"
+dependencies = [
+ "bu-time",
+ "libbreenix",
+]
 
 [[package]]
 name = "breenix-suite"
@@ -85,7 +91,7 @@ dependencies = [
 name = "libbui"
 version = "0.1.0"
 dependencies = [
- "libbreenix",
+ "breengel-system",
  "libgfx",
  "libjson",
 ]
@@ -93,6 +99,9 @@ dependencies = [
 [[package]]
 name = "libclipboard"
 version = "0.1.0"
+dependencies = [
+ "breengel-system",
+]
 
 [[package]]
 name = "libfont"
@@ -103,8 +112,8 @@ name = "libgfx"
 version = "0.1.0"
 dependencies = [
  "bgl",
+ "breengel-system",
  "console-font",
- "libbreenix",
  "libfont",
  "libgfx-pixel",
  "libimg",

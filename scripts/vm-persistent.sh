@@ -107,6 +107,8 @@ esac
 # these characters; reject them instead of interpreting caller-supplied syntax.
 case "$run" in *[!a-zA-Z0-9_./-]*) echo 'invalid run directory path' >&2; exit 2 ;; esac
 case "$run" in /*) ;; *) run="$PWD/$run" ;; esac
+# Whether BreenGL is the one that this commit names, so that what is built here is that commit's.
+breengel_named() { [ ! -L "$ROOT/breengel" ] || "$ROOT/scripts/lanes.py" named "$@"; }
 breenfs_tools="${BREENFS_TOOLS_DIR:-${CARGO_TARGET_DIR:-$ROOT/tools/breenfs/target}/release}"
 if [ "$op" = build ]; then
     [ -f "$account" ] && { [ -z "$system" ] || [ -f "$system" ]; } || { echo 'system image and operator account must exist' >&2; exit 1; }
@@ -117,7 +119,7 @@ if [ "$op" = build ]; then
     # The source path rebuilds both outputs before sealing their actual bytes.
     source_commit=
     if [ -z "$system" ]; then
-        [ -z "$(git -C "$ROOT" status --porcelain)" ] || { echo 'source build requires a clean checkout' >&2; exit 1; }
+        [ -z "$(git -C "$ROOT" status --porcelain)" ] && breengel_named --place || { echo 'source build requires a clean checkout' >&2; exit 1; }
         source_commit=$(git -C "$ROOT" rev-parse HEAD)
         export CARGO_BUILD_JOBS=4
         unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
@@ -133,7 +135,7 @@ if [ "$op" = build ]; then
         fi
         "$ROOT/userspace/programs/build.sh" --arch aarch64
         BREENIX_REPRODUCIBLE_EXT2=1 "$ROOT/scripts/create_ext2_disk.sh" --arch aarch64
-        [ "$source_commit" = "$(git -C "$ROOT" rev-parse HEAD)" ] && [ -z "$(git -C "$ROOT" status --porcelain)" ] || { echo 'sources changed during build' >&2; exit 1; }
+        [ "$source_commit" = "$(git -C "$ROOT" rev-parse HEAD)" ] && [ -z "$(git -C "$ROOT" status --porcelain)" ] && breengel_named || { echo 'sources changed during build' >&2; exit 1; }
         system="$ROOT/target/ext2-aarch64.img"
     elif [ -f "$ROOT/target/aarch64-breenix-kernel/release/kernel-aarch64" ]; then
         # Snapshot the diagnostic default now. Imported images remain ineligible.
@@ -220,13 +222,13 @@ if [ "$op" = stage-candidate ]; then
     trap 'if [ -n "$candidate_tmp" ]; then rm -rf -- "$candidate_tmp"; fi; rmdir "$run/boot.lock"' EXIT
     [ ! -e "$run/migration-cycle.json" ] || { echo 'the ext2 images are frozen' >&2; exit 1; }
     candidate_tmp=$(mktemp -d "$run/candidate-stage.XXXXXX")
-    [ -z "$(git -C "$ROOT" status --porcelain)" ] || { echo 'source build requires a clean checkout' >&2; exit 1; }
+    [ -z "$(git -C "$ROOT" status --porcelain)" ] && breengel_named --place || { echo 'source build requires a clean checkout' >&2; exit 1; }
     source_commit=$(git -C "$ROOT" rev-parse HEAD)
     export CARGO_BUILD_JOBS=4
     unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
     "$ROOT/userspace/programs/build.sh" --arch aarch64
     (cd "$ROOT" && BREENIX_REPRODUCIBLE_EXT2=1 "$ROOT/scripts/create_ext2_disk.sh" --arch aarch64)
-    [ "$source_commit" = "$(git -C "$ROOT" rev-parse HEAD)" ] && [ -z "$(git -C "$ROOT" status --porcelain)" ] || { echo 'sources changed during build' >&2; exit 1; }
+    [ "$source_commit" = "$(git -C "$ROOT" rev-parse HEAD)" ] && [ -z "$(git -C "$ROOT" status --porcelain)" ] && breengel_named || { echo 'sources changed during build' >&2; exit 1; }
     cp "$ROOT/target/ext2-aarch64.img" "$candidate_tmp/image"
     python3 -B "$ROOT/scripts/vm_site.py" operator-account --out "$candidate_tmp/account"
     PATH="$PATH:/opt/homebrew/opt/e2fsprogs/sbin:/usr/local/opt/e2fsprogs/sbin"

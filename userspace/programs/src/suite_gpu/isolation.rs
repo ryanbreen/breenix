@@ -1119,6 +1119,7 @@ pub fn fuzz_streams() -> CaseResult {
 /// One unit of `bounded-validation`'s mix, about 2 KiB: a draw, a buffer draw at a falling
 /// offset, a sampled draw, a shape, a coverage table of its own, eight scissors, and shapes outside
 /// the target. Every 32nd has a copy: with one in each, the passes would be more than a stream may ask for.
+/// The table's box is beside the target for the same reason: blended in it, each would take a pass of its own.
 fn validation_unit(s: &mut Vec<u32>, f: &FuzzSet, buffer_slots: u32, i: u32, table: Option<(u64, u32, u32)>) {
     let start = s.len();
     encode::begin(s, f.target);
@@ -1134,8 +1135,8 @@ fn validation_unit(s: &mut Vec<u32>, f: &FuzzSet, buffer_slots: u32, i: u32, tab
     abi::draw::encode(s, pipeline::CIRCLE_FILL, GREEN, 0, 0, 0, &[abi::draw::Instance { rect: [0, 0, 4, 4], params }]);
     if let Some((buffer, data_bytes, offset)) = table {
         let mut params = [0u32; 16];
-        params[..5].copy_from_slice(&[0, 0, 1, 1, offset]);
-        abi::draw::encode(s, pipeline::COVERAGE_SPANS, GREEN, 0, buffer, data_bytes, &[abi::draw::Instance { rect: [0, 0, 1, 1], params }]);
+        params[..5].copy_from_slice(&[8, 8, 1, 1, offset]);
+        abi::draw::encode(s, pipeline::COVERAGE_SPANS, GREEN, 0, buffer, data_bytes, &[abi::draw::Instance { rect: [8, 8, 9, 9], params }]);
     }
     for _ in 0..8 {
         s.extend_from_slice(&[stream::cmd::SCISSOR, 6, 0, 0, 8, 8]);

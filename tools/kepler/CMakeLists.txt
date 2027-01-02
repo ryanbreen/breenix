@@ -53,7 +53,7 @@ add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/assets/manifest.json"
           --tools "${CMAKE_CURRENT_BINARY_DIR}" --output "${CMAKE_CURRENT_BINARY_DIR}/assets"
           --cpp "${KEPLER_CPP}"
   DEPENDS envyas envydis kepler-compile ${KEPLER_INPUTS}
-          "${CMAKE_CURRENT_SOURCE_DIR}/assets.py" "${ROOT}/libs/gpu-abi/src/lib.rs"
+          "${CMAKE_CURRENT_SOURCE_DIR}/assets.py" "${ROOT}/libs/gpu-abi/src/breengel/lib.rs"
   VERBATIM)
 add_custom_target(kepler-assets DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/assets/manifest.json")
 

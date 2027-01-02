@@ -291,7 +291,8 @@ class MetalSuiteStageTest(unittest.TestCase):
             root = Path(directory)
             repo = root / 'repo'
             (repo / 'build').mkdir(parents=True)
-            (repo / 'build/wonderland').symlink_to(ROOT / 'build/wonderland')
+            for name in ('wonderland', 'breengel'):
+                (repo / 'build' / name).symlink_to(ROOT / 'build' / name)
             for name in ('Cargo.toml', 'Cargo.lock', 'bobj/Cargo.toml', 'bobj/src/lib.rs'):
                 path = repo / 'toolchain' / name
                 path.parent.mkdir(parents=True, exist_ok=True)

@@ -68,14 +68,15 @@ bdev --host arm64-dev sync-userland less tar  # these two
 bdev --host arm64-dev sync-userland guskit    # Gus Kit
 ```
 
-`--wonderland` names another checkout or commit of Wonderland, `--guskit` one of Gus Kit, and
+`--wonderland` names another checkout or commit of Wonderland, `--guskit` one of Gus Kit, `--breengel` one of BreenGL, and
 `--commit REF` installs the whole system of a Breenix commit but the kernel, with the new files of `/etc`. Those that
 you changed stay, and it names them. When that commit changes the kernel
 or another input of the boot image, it says so and goes on.
 Each of these also brings the fonts, the text orders, the license texts, and the root certificates
 that the VM lacks or has otherwise.
-`build` and `upgrade` take their commands from Wonderland's main branch and Gus Kit from its own, or from
-the ones that `--wonderland` and `--guskit` name.
+`build` and `upgrade` take their commands from Wonderland's main branch, Gus Kit from its own, and the libraries that draw from
+the commit of BreenGL that `breengel.toml` names. `--wonderland` and `--guskit` name others of the first two. An image names a Breenix
+commit, and with it the BreenGL of that commit, so another one is a change of `breengel.toml` on a branch.
 [bdev](../tools/bdev/README.md#update-a-running-boxs-userland) describes the
 record it keeps and what it leaves to the next image.
 

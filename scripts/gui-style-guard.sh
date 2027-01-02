@@ -64,8 +64,8 @@ while IFS= read -r file; do
     fi
 done < <(grep -lE 'bwm/look\.rs|libbui/src/theme\.rs' tests/*.rs | sort)
 
-# Crates built on libbui, or that compile its theme themselves.
-crates=(rust-crates:libs/libbui rust-crates:libs/breengel rust-crates:libs/libuitest
+# Crates built on libbui, or that compile its theme themselves. BreenGL's repository tests its own.
+crates=(rust-crates:libs/libuitest
         rust-host-crates:tools/ui-host-tests rust-crates:tools/gfx-refgen)
 for check in "${crates[@]}"; do
     dir="${check#*:}"

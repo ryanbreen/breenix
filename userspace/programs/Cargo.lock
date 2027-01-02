@@ -6,8 +6,7 @@ version = 4
 name = "bgl"
 version = "0.1.0"
 dependencies = [
- "gpu-abi",
- "libbreenix",
+ "breengel-system",
  "libfont",
  "libimg",
 ]
@@ -16,8 +15,7 @@ dependencies = [
 name = "breengel"
 version = "0.1.0"
 dependencies = [
- "bu-time",
- "libbreenix",
+ "breengel-system",
  "libbui",
  "libclipboard",
  "libfont",
@@ -28,6 +26,14 @@ dependencies = [
 [[package]]
 name = "breengel-abi"
 version = "0.1.0"
+
+[[package]]
+name = "breengel-system"
+version = "0.1.0"
+dependencies = [
+ "bu-time",
+ "libbreenix",
+]
 
 [[package]]
 name = "breenix-logo"
@@ -63,12 +69,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "bu-answer"
+version = "0.1.0"
+dependencies = [
+ "bu-bytes",
+ "bu-nls",
+ "bu-regex",
+]
+
+[[package]]
 name = "bu-bytes"
 version = "0.1.0"
 
 [[package]]
 name = "bu-calls"
 version = "0.1.0"
+
+[[package]]
+name = "bu-choice"
+version = "0.1.0"
+dependencies = [
+ "bu-quote",
+]
 
 [[package]]
 name = "bu-cipher"
@@ -85,6 +107,7 @@ version = "0.1.0"
 dependencies = [
  "bu-bytes",
  "bu-nls",
+ "bu-sys",
 ]
 
 [[package]]
@@ -197,6 +220,7 @@ dependencies = [
  "bu-sys",
  "bu-syslog",
  "bu-utmp",
+ "rm",
 ]
 
 [[package]]
@@ -250,6 +274,9 @@ dependencies = [
  "bu-accounts",
  "bu-crypt",
  "bu-diag",
+ "bu-hash",
+ "bu-mac",
+ "bu-mount",
  "bu-shadow",
  "bu-sqlite",
  "bu-sys",
@@ -257,6 +284,7 @@ dependencies = [
  "bu-time",
  "bu-utmp",
  "bu-walk",
+ "rm",
 ]
 
 [[package]]
@@ -398,7 +426,7 @@ dependencies = [
 name = "libbui"
 version = "0.1.0"
 dependencies = [
- "libbreenix",
+ "breengel-system",
  "libgfx",
  "libjson",
 ]
@@ -406,6 +434,9 @@ dependencies = [
 [[package]]
 name = "libclipboard"
 version = "0.1.0"
+dependencies = [
+ "breengel-system",
+]
 
 [[package]]
 name = "libfont"
@@ -416,8 +447,8 @@ name = "libgfx"
 version = "0.1.0"
 dependencies = [
  "bgl",
+ "breengel-system",
  "console-font",
- "libbreenix",
  "libfont",
  "libgfx-pixel",
  "libimg",
@@ -492,6 +523,19 @@ name = "libvt"
 version = "0.1.0"
 dependencies = [
  "bu-locale",
+]
+
+[[package]]
+name = "rm"
+version = "0.1.5"
+dependencies = [
+ "bu-answer",
+ "bu-choice",
+ "bu-diag",
+ "bu-opt",
+ "bu-quote",
+ "bu-sys",
+ "bu-walk",
 ]
 
 [[package]]

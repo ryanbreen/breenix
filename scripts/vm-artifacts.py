@@ -95,12 +95,18 @@ def git(root, *args):
     return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
 
 
+def unclean(root):
+    """Whether `root` builds something else than its commit: it has changes, or not the BreenGL that the commit names."""
+    return bool(git(root, 'status', '--porcelain')) or (Path(root) / 'breengel').is_symlink() and subprocess.run(
+        [Path(root) / 'scripts/lanes.py', 'named']).returncode != 0
+
+
 def seal(root, run, source_commit):
     run = Path(run)
     if source_commit and (run / KEPT).exists():
         raise ValueError('a run that keeps its disks cannot attest a source build')
     commit = git(root, 'rev-parse', 'HEAD')
-    dirty = bool(git(root, 'status', '--porcelain'))
+    dirty = unclean(root)
     if source_commit and (source_commit != commit or dirty):
         raise ValueError('sources changed during build')
     artifacts = {name: digest(run / name) for name in ('system.img', 'home.img', 'power-token')}
@@ -120,7 +126,7 @@ def seal(root, run, source_commit):
 
 def seal_candidate(root, run, staging, commit):
     run, staging = Path(run), Path(staging)
-    if commit != git(root, 'rev-parse', 'HEAD') or git(root, 'status', '--porcelain'):
+    if commit != git(root, 'rev-parse', 'HEAD') or unclean(root):
         raise ValueError('sources changed during candidate staging')
     # Another build at the same commit can stamp a different BUILD_ID.
     # Check the copied bytes before publishing a seal.

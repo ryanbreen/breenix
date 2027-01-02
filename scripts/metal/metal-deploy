@@ -24,7 +24,11 @@ for argument in "$@"; do
 done
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TAG=$(git -C "$HERE" rev-parse HEAD)
-[ -z "$(git -C "$HERE" status --porcelain -- .)" ] || TAG="$TAG-dirty"
+# The boot manager's font is BreenGL's, and a link of the stub leads to it.
+if [ -n "$(git -C "$HERE" status --porcelain -- .)" ] ||
+    { [ -L "$HERE/../../breengel" ] && ! "$HERE/../lanes.py" named --place; }; then
+    TAG="$TAG-dirty"
+fi
 # ustar carries no extended attributes, so a macOS checkout sends plain files.
 pack() { COPYFILE_DISABLE=1 tar -C "$HERE" --format=ustar --exclude=__pycache__ --exclude=target -cf - "$@"; }
 

@@ -9,7 +9,8 @@ key known before the first login and a launcher detached from its shell.
   devvm.sh build --toolchain VERSION [--wonderland W] [--guskit W]
                                        build the disks (VERSION: a staged <out>/<id>), with the
                                        commands of a Wonderland branch, commit, or path (main),
-                                       and Gus Kit from one of its own
+                                       Gus Kit from one of its own, and the libraries that draw
+                                       from the commit of BreenGL that breengel.toml names
   devvm.sh kernel                      build this checkout's kernel for the VM's next start
   devvm.sh upgrade --sha COMMIT [--wonderland W] [--guskit W]
                                        replace the stopped VM's system and kernel, keeping home
@@ -377,6 +378,9 @@ def kernel(vm):
     boot leaves it alone. The first swap of a VM with no such record keeps the kernel it replaces."""
     vm.require_built()
     programs_reach(vm)
+    if (ROOT / 'breengel').is_symlink():
+        # It can stay at another BreenGL, which it says. The kernel's version says -dirty then.
+        subprocess.run([ROOT / 'scripts/lanes.py', 'named', '--place'])
     subprocess.run(['cargo', 'build', '--release', '--target', 'aarch64-breenix-kernel.json',
                     '-Z', 'build-std=core,alloc', '-Z', 'build-std-features=compiler-builtins-mem',
                     '-p', 'kernel', '--bin', 'kernel-aarch64'], check=True, cwd=ROOT, env=build_environment())
@@ -425,9 +429,10 @@ def assemble(vm, version, commit=None, path=None, wonderland=None, guskit=None):
                 subprocess.run([source / 'scripts/rust-fork.sh', 'snapshot', fork, source / 'rust-fork'],
                                check=True)
             subprocess.run([source / 'scripts/rust-fork.sh', 'verify'], env=environment, check=True)
-        for repository, link, name in (('wonderland', 'userland', wonderland), ('guskit', 'guskit', guskit)):
+        for repository, link, name in (('wonderland', 'userland', wonderland), ('guskit', 'guskit', guskit),
+                                       ('breengel', 'breengel', None)):
             if (source / link).is_symlink():
-                subprocess.run([source / 'scripts/lanes.py', repository, 'main' if name is None else name], check=True)
+                subprocess.run([source / 'scripts/lanes.py', repository, *([] if name is None else [name])], check=True)
             elif name is not None:
                 sys.exit(f'{commit or "this Breenix"} is from before --{repository}, so it cannot take {name}')
         account = scratch / 'account'

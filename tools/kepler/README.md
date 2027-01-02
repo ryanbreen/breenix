@@ -50,7 +50,7 @@ is refused.
   position vertex program, and diagnostic position/color vertex and interpolating
   fragment programs, two triangle stage controls, and a position-based gradient
   fragment program, and two native admission probes. Pipeline IDs come from
-  `libs/gpu-abi/src/lib.rs`.
+  `libs/gpu-abi/src/breengel/lib.rs`.
 - Per program: `.bin` GK110 instructions including scheduling words, `.sph`
   80-byte program header, `.json` GPR/TLS/constant/texture/linkage information,
   and `.asm` inspection output from the pinned MIT decoder. An unknown encoding

@@ -47,6 +47,8 @@ E6_TARGETS = 'toolchain/targets/e6'
 WONDERLAND = ROOT / 'build/wonderland'
 # The worktree that the link guskit leads to.
 GUSKIT = ROOT / 'build/guskit'
+# The worktree that the link breengel leads to, and through it a link of libs for each library that draws.
+BREENGEL = ROOT / 'build/breengel'
 
 
 def elf_dir(arch):
@@ -74,6 +76,8 @@ def fingerprint(arch):
         names |= listed(WONDERLAND, 'userland', 'libs/libvt') - {'userland/Cargo.lock'}
     if GUSKIT.exists():
         names |= {f'guskit/{name}' for name in listed(GUSKIT, 'app', 'libs')}
+    if BREENGEL.exists():
+        names |= {f'breengel/{name}' for name in listed(BREENGEL, 'crates', 'breenix')}
     names.update(name for name in LOCKFILES if (ROOT / name).is_file())
     result = hashlib.sha256(f'breenix-userspace-v1\0{arch}\0'.encode())
     for name in sorted(names):
@@ -144,7 +148,8 @@ def write(arch, expected, toolchain=None):
         raise ValueError(f'expected {arch} ELFs are missing: {", ".join(missing)}')
     text = json.dumps(dict(arch=arch, sources=fingerprint(arch), elfs=elfs, expected=expected,
                            generation=generation(arch), toolchain=toolchain,
-                           wonderland=commit(WONDERLAND), guskit=commit(GUSKIT)), indent=1, sort_keys=True) + '\n'
+                           wonderland=commit(WONDERLAND), guskit=commit(GUSKIT), breengel=commit(BREENGEL)),
+                      indent=1, sort_keys=True) + '\n'
     path = elf_dir(arch) / MANIFEST
     if not path.is_file() or path.read_text() != text:
         path.write_text(text)
@@ -215,7 +220,7 @@ def main():
         manifest = json.loads((elf_dir(args.arch) / MANIFEST).read_text())
         args.generation_record.write_text(json.dumps(
             dict(arch=args.arch, generation=manifest['generation'], wonderland=manifest['wonderland'],
-                 guskit=manifest['guskit']), indent=1, sort_keys=True) + '\n')
+                 guskit=manifest['guskit'], breengel=manifest['breengel']), indent=1, sort_keys=True) + '\n')
     print(f'Prebuilt {args.arch} userspace matches its sources')
     return 0
 

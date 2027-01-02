@@ -190,17 +190,24 @@ impl stream::Resolver for Wide {
     fn buffer_rect(&self, _: u64, _: u64) -> [i32; 4] { panic!("no buffer") }
 }
 
-/// The pixels of each copy that the encoded commands make.
-fn copied(words: &[u32]) -> Vec<u64> {
+/// The pixels of each copy to the scratch texture that the encoded commands make, in lists of those that follow one another.
+fn copied(words: &[u32]) -> Vec<Vec<u64>> {
     let mut enc = encode::Enc::new();
     encode::translate(&mut enc, &mut encode::Objects::new(), words, &Wide, encode::Extras {
         vertex_buffer: VERTICES, scratch: [SCRATCH; 2], data: 0, data_width: 1024, flip_y: false, corrupt: None, suppress: None, swap: None });
-    let mut sizes = Vec::new();
+    let (mut sizes, mut drawn) = (Vec::<Vec<u64>>::new(), true);
     for chunk in enc.finish().unwrap() {
         let mut at = 0;
         while at < chunk.len() {
             let head = chunk.word(at);
-            if head & 255 == ccmd::RESOURCE_COPY_REGION { sizes.push(u64::from(chunk.word(at + 11)) * u64::from(chunk.word(at + 12))); }
+            match head & 255 {
+                ccmd::RESOURCE_COPY_REGION if chunk.word(at + 1) == SCRATCH => {
+                    if core::mem::take(&mut drawn) { sizes.push(Vec::new()); }
+                    sizes.last_mut().unwrap().push(u64::from(chunk.word(at + 11)) * u64::from(chunk.word(at + 12)));
+                }
+                ccmd::DRAW_VBO => drawn = true,
+                _ => {}
+            }
             at += 1 + (head >> 16) as usize;
         }
     }
@@ -217,8 +224,10 @@ fn the_estimate_charges_what_the_copies_take() {
         }
         let plan = stream::validate(&words[..], &Wide).unwrap();
         let sizes = copied(&words);
+        assert_eq!(sizes.len() as u64, plan.shared);
+        let sizes = sizes.concat();
         let charged = plan.estimate - plan.area * draw::steps(pipeline::OVER).unwrap();
-        assert!(sizes.iter().sum::<u64>() <= charged, "{pairs} pairs: {} copied and {charged} charged", sizes.iter().sum::<u64>());
+        assert_eq!(sizes.iter().sum::<u64>(), charged, "{pairs} pairs");
         sizes
     };
     assert_eq!(corners(1, 256), [256 * 256], "one copy for two draws takes what lies between them");
@@ -238,8 +247,42 @@ fn a_draw_that_a_pass_has_no_room_for_is_copied_with_the_next_ones() {
     over(&mut words, &[instance([1, 1, 513, 513], 0, false)]);
     let plan = stream::validate(&words[..], &Wide).unwrap();
     let sizes = copied(&words);
-    let charged = plan.estimate - plan.area * draw::steps(pipeline::OVER).unwrap();
-    assert_eq!(sizes, [1, 512 * 512], "{charged} charged");
+    let charged = plan.estimate - 63 - (plan.area - 63) * draw::steps(pipeline::OVER).unwrap();
+    assert_eq!(sizes, [vec![1], vec![512 * 512]]);
+    assert_eq!((charged, plan.shared), (1 + 512 * 512, 2));
+}
+
+/// The price and the translation mean the same by a blended draw that needs a copy.
+#[test]
+fn a_stream_pays_for_every_copy_that_it_makes_the_device_take() {
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    let (mut all, mut shared) = (0, 0);
+    for round in 0..4000 {
+        let mut words = Vec::new();
+        stream::encode::begin(&mut words, 1);
+        // All in one corner, or in the whole of a large target.
+        let reach = [60, 600, WIDE - 40][round % 3];
+        for _ in 0..1 + random.below(160) {
+            let [x, y] = [0; 2].map(|_| random.below(reach) as i32);
+            let place = [x, y, x + 1 + random.below(20) as i32, y + 1 + random.below(20) as i32];
+            match random.below(48) {
+                0 => stream::encode::begin(&mut words, 1),
+                1 => stream::encode::copy(&mut words, 2, [5, 5, 9, 9], 1, [x as u32, y as u32]),
+                2 => stream::encode::copy(&mut words, 1, [5, 4000, 9, 9], 1, [x as u32, y as u32 / 2]),
+                3 => { stream::encode::clear(&mut words, 7); }
+                4 => words.extend([stream::cmd::SCISSOR, 6, 0, 0, WIDE, WIDE]),
+                5 | 6 => shapes(&mut words, &[instance(place, 0, false)]),
+                7..=9 => stream::encode::draw(&mut words, pipeline::SOLID, 7, &[place; 3]),
+                _ => over(&mut words, &[instance(place, 0, false)]),
+            }
+        }
+        let plan = stream::validate(&words[..], &Wide).unwrap();
+        let sizes = copied(&words);
+        assert_eq!(sizes.len() as u64, plan.shared, "round {round}");
+        all += sizes.concat().len();
+        shared += sizes.len();
+    }
+    assert!(all > shared && shared > 4000, "{all} copies in {shared} places");
 }
 
 struct Random(u64);

@@ -69,6 +69,8 @@ def record(args):
                                     text=True).strip()
     if dirty:
         raise ValueError('commit the tree first: the candidates name the commit they were captured at')
+    if (ROOT / 'breengel').is_symlink() and subprocess.run([ROOT / 'scripts/lanes.py', 'named', '--place']).returncode:
+        raise ValueError('the candidates name a commit, and BreenGL is not the one that it names')
     boot = [str(ROOT / 'scripts/boot-interactive.sh'), '--mode', 'suite', '--suite', SUITE,
             '--case', 'reference', '--gpu-gl', '--no-display', '--screen-capture', str(disk),
             '--serial-log', str(serial)]

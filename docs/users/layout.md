@@ -32,7 +32,7 @@ there too.
 `/usr/share/doc` holds the license texts, which `scripts/licenses.py` takes from the
 repositories: `breenix` has the license, its exceptions, and `THIRD_PARTY_NOTICES`
 with each text that it links to, those of the fonts among them; `wonderland` has
-those of the commands, `guskit` those of Gus Kit, and `bcrypt-pbkdf` and `yescrypt-hash` the one of
+those of the commands, `guskit` those of Gus Kit, `breengel` those of BreenGL, and `bcrypt-pbkdf` and `yescrypt-hash` the one of
 each of those programs.
 
 Init makes `/etc/machine-id` (machine-id(5)) at the first start, and keeps it from then on. An image has none, so

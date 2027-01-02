@@ -102,7 +102,7 @@ fn a_kernel_input_is_named_and_a_userland_change_is_not() {
             ("kernel-notes.md", "new"),
         ],
     );
-    assert_eq!(image_changes(repo, &base, &userland).unwrap(), [""; 0]);
+    assert_eq!(image_changes(repo, &base, &userland, None).unwrap(), [""; 0]);
     let kernel = commit(
         repo,
         &[
@@ -123,16 +123,40 @@ fn a_kernel_input_is_named_and_a_userland_change_is_not() {
         "libs/libbreenix/src/kd.rs",
         "Cargo.toml",
     ];
-    assert_eq!(image_changes(repo, &base, &kernel).unwrap(), expected);
+    assert_eq!(image_changes(repo, &base, &kernel, None).unwrap(), expected);
     // A box already past the kernel change can go back to neither side of it.
-    assert_eq!(image_changes(repo, &kernel, &base).unwrap(), expected);
+    assert_eq!(image_changes(repo, &kernel, &base, None).unwrap(), expected);
 
     // The sync goes on in each case.
-    assert_eq!(kernel_warning(repo, &base, &userland), None);
-    let warning = kernel_warning(repo, &base, &kernel).unwrap();
+    assert_eq!(kernel_warning(repo, &base, &userland, None), None);
+    let warning = kernel_warning(repo, &base, &kernel, None).unwrap();
     assert!(warning.contains("kernel/src/main.rs"), "{warning}");
-    let unknown = kernel_warning(repo, &"0".repeat(40), &kernel).unwrap();
+    let unknown = kernel_warning(repo, &"0".repeat(40), &kernel, None).unwrap();
     assert!(unknown.starts_with("cannot compare"), "{unknown}");
+}
+
+#[test]
+fn the_kernel_differs_when_what_it_takes_of_breengel_does() {
+    let files = tempfile::tempdir().unwrap();
+    let repo = files.path();
+    let breengel = repo.join("build/breengel");
+    fs::create_dir_all(&breengel).unwrap();
+    for folder in [repo, &breengel] {
+        git(folder, &["init", "-q"]).unwrap();
+    }
+    fs::write(repo.join(".gitignore"), "build\n").unwrap();
+    let old = commit(&breengel, &[("crates/stream/src/draw.rs", "old"), ("crates/libgfx/src/lib.rs", "old")]);
+    let picture = commit(&breengel, &[("crates/libgfx/src/lib.rs", "new"), ("crates/stream/tests/a.rs", "new")]);
+    let check = commit(&breengel, &[("crates/stream/src/draw.rs", "new")]);
+    let pin = |name: &str| commit(repo, &[("breengel.toml", &format!("# Why.\ncommit = \"{name}\"\n"))]);
+    let (base, libraries, validator, unknown) = (pin(&old), pin(&picture), pin(&check), pin(&"0".repeat(40)));
+    let changes = |to: &str, with: Option<&str>| image_changes(repo, &base, to, with).unwrap();
+    assert_eq!(changes(&libraries, None), [""; 0]);
+    assert_eq!(changes(&validator, None), ["breengel/crates/stream/src/draw.rs"]);
+    // The BreenGL that was asked for counts, and not the pin.
+    assert_eq!(changes(&base, Some(&check)), ["breengel/crates/stream/src/draw.rs"]);
+    assert_eq!(changes(&validator, Some(&picture)), [""; 0]);
+    assert_eq!(changes(&unknown, None), ["breengel.toml"]);
 }
 
 #[test]
@@ -247,8 +271,12 @@ fn image_inputs_cover_what_the_kernel_reads_outside_its_directory() {
     ] {
         assert!(found.contains(Path::new(known)), "{known}: {found:?}");
     }
+    // The build script asks lanes.py which BreenGL this is, and compiles in neither. Of BreenGL, image_changes compares
+    // what the kernel takes by the two commits' pins (the_kernel_differs_when_what_it_takes_of_breengel_does).
+    let asked = ["breengel", "breengel/breenix", "breengel/crates", "breengel.toml", "scripts/lanes.py"];
     let missing: Vec<_> = found
         .iter()
+        .filter(|path| !asked.iter().any(|name| path.as_path() == Path::new(name)))
         .filter(|path| !IMAGE_INPUTS.iter().any(|input| path.starts_with(input)))
         .collect();
     assert!(missing.is_empty(), "add to IMAGE_INPUTS: {missing:?}");
@@ -577,6 +605,7 @@ fn sync(commit: &str, previous: &str, only: &[&str], changes: Vec<Change>) -> Sy
         time_unix_ms: 1,
         wonderland: "wonder".into(),
         guskit: Some("kit".into()),
+        breengel: Some("gl".into()),
         only: only.iter().map(|name| name.to_string()).collect(),
         changes,
     }
@@ -783,6 +812,7 @@ fn one_command_can_be_synced_without_moving_the_boxs_commit() {
         let program = |version: &str| Program {
             wonderland: "wonder".into(),
             guskit: None,
+            breengel: None,
             breenix: None,
             version: version.into(),
         };
@@ -806,6 +836,7 @@ fn one_command_can_be_synced_without_moving_the_boxs_commit() {
         let record = live.install(record, next, &built, all.clone()).unwrap();
         assert_eq!(record.wonderland.as_deref(), Some("wonder"));
         assert_eq!(record.guskit.as_deref(), Some("kit"));
+        assert_eq!(record.breengel.as_deref(), Some("gl"));
         assert_eq!(record.programs, all);
     });
 }
@@ -855,6 +886,7 @@ fn a_sync_without_names_takes_the_programs_whose_sources_changed() {
         commit: Some("base".into()),
         wonderland: None,
         guskit: None,
+        breengel: None,
         factory: None,
         outstanding: None,
         programs: BTreeMap::new(),
@@ -884,6 +916,7 @@ fn a_sync_without_names_takes_the_programs_whose_sources_changed() {
     let synced = Program {
         wonderland: wonderland_commit,
         guskit: None,
+        breengel: None,
         breenix: None,
         version,
     };
@@ -919,6 +952,7 @@ fn gus_kit_goes_out_when_its_own_sources_changed() {
         commit: Some("base".into()),
         wonderland: None,
         guskit: None,
+        breengel: None,
         factory: None,
         outstanding: None,
         programs: BTreeMap::new(),
@@ -932,6 +966,7 @@ fn gus_kit_goes_out_when_its_own_sources_changed() {
     let synced = Program {
         wonderland: "wonder".into(),
         guskit: Some(new.clone()),
+        breengel: Some("gl".into()),
         breenix: None,
         version: "0.1.0".into(),
     };
@@ -941,6 +976,59 @@ fn gus_kit_goes_out_when_its_own_sources_changed() {
     assert!(!differs(&record, &new));
     record.programs.get_mut("guskit").unwrap().breenix = Some("older".into());
     assert!(differs(&record, &new));
+}
+
+#[test]
+fn a_library_of_breengel_takes_the_programs_that_use_it() {
+    let files = tempfile::tempdir().unwrap();
+    let source = files.path();
+    let breengel = source.join("build/breengel");
+    fs::create_dir_all(&breengel).unwrap();
+    git(&breengel, &["init", "-q"]).unwrap();
+    let old = commit(&breengel, &[("crates/libgfx/src/lib.rs", "old"), ("README.md", "old")]);
+    let text = commit(&breengel, &[("README.md", "new"), ("crates/libgfx/tests/a.rs", "new")]);
+    let picture = commit(&breengel, &[("crates/libgfx/src/lib.rs", "new")]);
+    let check = commit(&breengel, &[("crates/stream/src/draw.rs", "new")]);
+    let system = commit(&breengel, &[("breenix/system/src/lib.rs", "new")]);
+    fs::create_dir_all(source.join("userspace/programs")).unwrap();
+    fs::write(source.join("userspace/programs/Cargo.toml"), "").unwrap();
+    let program = |inputs: &[&str]| Source {
+        version: "0.1.0".into(),
+        inputs: inputs.iter().map(|path| path.to_string()).collect(),
+    };
+    let sources = BTreeMap::from([
+        ("cat".to_owned(), program(&["userland/cat", "libs/gpu-abi"])),
+        ("guskit".to_owned(), program(&["guskit/app", "libs/libgfx", "libs/system", "libs/gpu-abi"])),
+        ("true".to_owned(), program(&["userland/true"])),
+    ]);
+    let mut record = Record {
+        image: image("base"),
+        commit: Some("base".into()),
+        wonderland: None,
+        guskit: None,
+        breengel: Some(old.clone()),
+        factory: None,
+        outstanding: None,
+        programs: BTreeMap::new(),
+        syncs: Vec::new(),
+    };
+    let names = |record: &Record, to: &str| Vec::from_iter(redrawn(source, record, to, &sources).unwrap());
+    assert_eq!(names(&record, &old), [""; 0]);
+    assert_eq!(names(&record, &text), [""; 0]);
+    assert_eq!(names(&record, &picture), ["guskit"]);
+    assert_eq!(names(&record, &check), ["cat", "guskit"]);
+    // A sync by name brought this one since.
+    let synced = Program {
+        wonderland: "wonder".into(),
+        guskit: Some("kit".into()),
+        breengel: Some(check.clone()),
+        breenix: None,
+        version: "0.1.0".into(),
+    };
+    record.programs.insert("guskit".into(), synced);
+    assert_eq!(names(&record, &check), ["cat"]);
+    assert_eq!(names(&record, &system), ["cat", "guskit"]);
+    assert_eq!(names(&record, &old), ["guskit"]);
 }
 
 #[test]
@@ -1063,6 +1151,8 @@ fn an_option_without_its_value_is_refused() {
     assert!(
         matches!(action, Action::Sync { wonderland, guskit, .. } if wonderland == "main" && guskit.as_deref() == Some("topic"))
     );
+    let action = parse("--commit main --breengel topic").unwrap();
+    assert!(matches!(action, Action::Sync { breengel, .. } if breengel.as_deref() == Some("topic")));
 }
 
 #[test]
@@ -1074,11 +1164,11 @@ fn a_gus_kit_that_an_older_breenix_cannot_take_is_refused() {
     symlink("build/guskit", repo.join("guskit")).unwrap();
     let new = commit(repo, &[]);
     let wanted = |commit: &str, asked: Option<&str>| {
-        guskit_wanted(repo, commit, asked.map(str::to_owned)).map_err(|error| error.to_string())
+        takes(repo, commit, "guskit", "Gus Kit", asked).map_err(|error| error.to_string())
     };
-    assert_eq!(wanted(&new, None), Ok(Some("main".into())));
-    assert_eq!(wanted(&new, Some("topic")), Ok(Some("topic".into())));
-    assert_eq!(wanted(&old, None), Ok(None));
+    assert_eq!(wanted(&new, None), Ok(true));
+    assert_eq!(wanted(&new, Some("topic")), Ok(true));
+    assert_eq!(wanted(&old, None), Ok(false));
     let error = wanted(&old, Some("topic")).unwrap_err();
     assert!(error.contains(&old) && error.contains("Gus Kit topic"));
 }
@@ -2630,6 +2720,7 @@ fn programs_of_an_older_commit_are_named_until_a_sync_brings_them_forward() {
     let program = |breenix: Option<&str>| Program {
         wonderland: "w".into(),
         guskit: None,
+        breengel: None,
         breenix: breenix.map(str::to_owned),
         version: "1".into(),
     };
@@ -2638,6 +2729,7 @@ fn programs_of_an_older_commit_are_named_until_a_sync_brings_them_forward() {
         commit: Some("newer".into()),
         wonderland: Some("w".into()),
         guskit: None,
+        breengel: None,
         factory: None,
         outstanding: None,
         programs: BTreeMap::from([("cat".into(), program(None)), ("getconf".into(), program(Some("older")))]),
@@ -2688,6 +2780,7 @@ fn a_sync_ends_with_the_commit_of_each_part_and_says_what_is_older() {
         commit: Some(new.clone()),
         wonderland: Some("w1".into()),
         guskit: Some("g1".into()),
+        breengel: Some("b1".into()),
         factory: Some(new.clone()),
         outstanding: None,
         programs: BTreeMap::new(),
@@ -2697,20 +2790,20 @@ fn a_sync_ends_with_the_commit_of_each_part_and_says_what_is_older() {
     let own = ["hostname".to_owned(), "motd".to_owned()];
     let compiler = format!("toolchain: x86_64-1-2, from Breenix {}", short(&old));
     let lines = parts(repo, &new, &record, Some(&own), false, &old, Some(&toolchain));
-    assert_eq!(lines[0], format!("programs: Breenix {}, Wonderland w1, Gus Kit g1", short(&new)));
+    assert_eq!(lines[0], format!("programs: Breenix {}, Wonderland w1, Gus Kit g1, BreenGL b1", short(&new)));
     let stay = "but these stay as this machine has them: hostname, motd";
     assert_eq!(lines[1], format!("files of /etc: Breenix {}, {stay}", short(&new)));
     assert_eq!(lines[2], format!("kernel: Breenix {}, older than this sync's: a sync brings no kernel", short(&old)));
     assert!(lines[3].starts_with(&format!("{compiler}, older than this sync's")), "{}", lines[3]);
 
     // A sync of one program leaves the rest where it was.
-    let program = |wonderland: &str| Program { wonderland: wonderland.into(), guskit: None, breenix: None, version: "1".into() };
+    let program = |wonderland: &str| Program { wonderland: wonderland.into(), guskit: None, breengel: None, breenix: None, version: "1".into() };
     record.commit = Some(old.clone());
     record.factory = None;
     record.programs = BTreeMap::from([("cat".into(), program("w2")), ("ls".into(), program("w1"))]);
     let lines = parts(repo, &programs, &record, None, false, &old, Some(&toolchain));
     let older = format!("Breenix {}, older than this sync's", short(&old));
-    assert_eq!(lines[0], format!("programs: {older}, Wonderland w1, Gus Kit g1; since then by name: cat"));
+    assert_eq!(lines[0], format!("programs: {older}, Wonderland w1, Gus Kit g1, BreenGL b1; since then by name: cat"));
     assert_eq!(lines[1], format!("files of /etc: {older}"));
     assert_eq!(lines[2], format!("kernel: Breenix {}, the same as this sync's", short(&old)));
     assert_eq!(lines[3], compiler);

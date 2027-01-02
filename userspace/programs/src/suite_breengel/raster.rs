@@ -280,17 +280,13 @@ impl Drawn {
         let mut record = [0u8; libbreenix::gpu::abi::record::SIZE];
         let rect = [0, 0, g.width as u32, g.height as u32];
         let result = if g.bpp == 4 && g.bgr {
-            // SAFETY: the mapping holds stride × height writable bytes from base.
-            let pixels = unsafe { std::slice::from_raw_parts_mut(g.base, g.stride * g.height) };
-            match libbreenix::gpu::readback(self.target, rect, pixels, g.stride as u32, &mut record) { 0 => Ok(()), e => Err(outcome(e)) }
+            match libbreenix::gpu::readback(self.target, rect, g.fb().memory_mut(), g.stride as u32, &mut record) { 0 => Ok(()), e => Err(outcome(e)) }
         } else {
             let mut canonical = vec![0u8; g.width * 4 * g.height];
             match libbreenix::gpu::readback(self.target, rect, &mut canonical, (g.width * 4) as u32, &mut record) {
                 0 => {
                     let format = Format { bpp: g.bpp, is_bgr: g.bgr, premultiplied: false };
-                    // SAFETY: as above; `convert` writes only each row's pixel bytes.
-                    let dst = unsafe { std::slice::from_raw_parts_mut(g.base, g.stride * g.height) };
-                    libgfx::surface::convert(&canonical, g.width * 4, g.width, g.height, dst, g.stride, format).map_err(|e| e.to_string())
+                    libgfx::surface::convert(&canonical, g.width * 4, g.width, g.height, g.fb().memory_mut(), g.stride, format).map_err(|e| e.to_string())
                 }
                 e => Err(outcome(e)),
             }
@@ -715,12 +711,7 @@ fn raster_bgr_order() -> CaseResult {
     let (bgr, rgb) = (&bgr.mem, &rgb.mem);
     for y in 0..18 {
         for x in 0..14 {
-            // SAFETY: (x, y) is inside both surfaces' readbacks.
-            let (a, b) = unsafe {
-                let a = bgr.base.add(y * bgr.stride + x * 4);
-                let b = rgb.base.add(y * rgb.stride + x * 4);
-                ([*a, *a.add(1), *a.add(2), *a.add(3)], [*b, *b.add(1), *b.add(2), *b.add(3)])
-            };
+            let (a, b) = (bgr.bytes(x, y), rgb.bytes(x, y));
             if a != [b[2], b[1], b[0], b[3]] {
                 return at("2", format!("pixel ({x},{y}) is {a:02x?} on the BGR surface and {b:02x?} on the RGB one; only bytes 0 and 2 may swap"));
             }

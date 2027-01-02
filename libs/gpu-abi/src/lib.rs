@@ -40,14 +40,20 @@ DEALINGS IN THE SOFTWARE.
 //! Every structure is little-endian and `#[repr(C)]` with its offsets fixed; reserved
 //! fields are zero on the way in and the kernel writes them zero on the way out.
 //!
-//! [`stream`] defines the command stream and the validator the kernel runs over a
-//! submission before anything reaches the device. [`float`] builds IEEE-754 binary32 bit
-//! patterns from integers with integer arithmetic, for a kernel that never touches the FPU.
+//! [`breengel`] has the command stream with its check, as BreenGL's repository writes them for every
+//! system: `src/breengel` is a link to its `crates/stream/src`. [`stream`] adds what only Breenix has, and
+//! gives the check that the kernel runs over a submission before anything reaches the device.
+//! [`float`] builds IEEE-754 binary32 bit patterns from integers with integer arithmetic, for a
+//! kernel that never touches the FPU.
 
 #![no_std]
 #[cfg(any(feature = "alloc", test))]
 extern crate alloc;
 
+/// The crate `breengel-stream`, whose own attributes count for nothing here.
+#[path = "breengel/lib.rs"]
+#[allow(unused_attributes)]
+pub mod breengel;
 pub mod float;
 pub mod stream;
 pub mod probe;
@@ -240,21 +246,8 @@ pub mod profile {
     pub const REGION_COPY: u32 = 1 << 2;
 }
 
-/// BGL pixel formats (also record v2's `format`).
-pub mod format {
-    pub const B8G8R8A8: u32 = 0;
-    pub const R8G8B8A8: u32 = 1;
-    pub const R8: u32 = 2;
-
-    /// Bytes per pixel.
-    pub const fn bytes(format: u32) -> u32 {
-        match format {
-            B8G8R8A8 | R8G8B8A8 => 4,
-            R8 => 1,
-            _ => 0,
-        }
-    }
-}
+/// BGL formats.
+pub use breengel::format;
 
 /// `FormatCaps::flags`.
 pub mod format_flag {
@@ -262,49 +255,15 @@ pub mod format_flag {
     pub const RENDER: u32 = 1 << 1;
 }
 
-/// The pipeline catalogue (`docs/gui/gpu.md` section 1.3), numbered in the table's order.
+/// The pipeline catalogue (`docs/gui/gpu.md` section 1.3): BreenGL's, and the one of `PROBE`.
 pub mod pipeline {
-    pub const SOLID: u32 = 0;
-    pub const COPY: u32 = 1;
-    pub const COPY_SCALED: u32 = 2;
-    pub const NEAREST_SCALED: u32 = 3;
-    pub const BOX_FILTER: u32 = 4;
-    pub const OVER: u32 = 5;
-    pub const OVER_STRAIGHT: u32 = 6;
-    pub const COVERAGE: u32 = 7;
-    pub const COVERAGE_SPANS: u32 = 8;
-    pub const BITMAP_TEXT: u32 = 9;
-    pub const LINE: u32 = 10;
-    pub const CIRCLE_FILL: u32 = 11;
-    pub const CIRCLE_OUTLINE: u32 = 12;
-    pub const ROUNDED_RECT: u32 = 13;
-    pub const GRADIENT_V: u32 = 14;
-    pub const TRIANGLE: u32 = 15;
+    pub use crate::breengel::pipeline::*;
     pub const PROBE_INT: u32 = 16;
     pub const COUNT: u32 = 17;
-
-    /// Per-fragment steps of a pipeline whose cost does not depend on its geometry
-    /// (section 1.4.1, the work estimate). `None` for pipelines not built yet.
-    pub const fn steps(pipeline: u32) -> Option<u64> {
-        match pipeline {
-            SOLID | COPY => Some(1),
-            PROBE_INT => Some(crate::probe::STEPS),
-            _ => None,
-        }
-    }
-
-    /// Whether a pipeline samples a texture, and so is drawn with `DRAW_SAMPLED`.
-    pub const fn samples(pipeline: u32) -> bool {
-        matches!(pipeline, COPY | COPY_SCALED | NEAREST_SCALED | BOX_FILTER | OVER | OVER_STRAIGHT | COVERAGE | BITMAP_TEXT)
-    }
 }
 
 /// `RESOURCE_CREATE` kinds.
-pub mod kind {
-    pub const TARGET: u32 = 1;
-    pub const TEXTURE: u32 = 2;
-    pub const BUFFER: u32 = 3;
-}
+pub use breengel::kind;
 
 /// A fence's outcome, as `Wait::status` reports it.
 pub mod fence_status {
@@ -336,39 +295,16 @@ pub mod context_state {
     pub const WARMING: u64 = 3;
 }
 
-/// Limits of section 1.4.1 and the kernel's quotas.
+/// What one submission may ask, which is BreenGL's, and the kernel's quotas.
 pub mod limits {
-    /// Draws per submission.
-    pub const DRAWS: u64 = 65_536;
-    /// Instances per submission.
-    pub const INSTANCES: u64 = 1_048_576;
-    /// Bytes of buffers one submission may name.
-    pub const BUFFER_BYTES: u64 = 64 << 20;
-    /// The distinct buffers that one stream may name.
-    pub const BUFFERS: usize = 64;
-    /// Steps of work per submission, all together.
-    pub const WORK: u64 = 1 << 31;
+    pub use crate::breengel::limits::*;
     /// Steps of work in one pixel of one instance. BreenGL's other systems allow 2^29, and VirGL needs the
     /// smaller limit (`docs/gui/gpu-abi.md`).
     pub const PIXEL: u64 = 1 << 27;
-    /// Steps for each command, and for each of its instances, also one that draws nothing.
-    pub const COMMAND: u64 = 1 << 12;
-    pub const INSTANCE: u64 = 1 << 8;
-    /// Steps for each time that the device begins on a target: for a `CLEAR` of all of it, for a `COPY`, and
-    /// for the first draw after either, or after a `BEGIN` of another target.
-    pub const PASS: u64 = 1 << 19;
-    /// The pixels between the boxes of two blended draws that one copy for both may take,
-    /// and all such pixels in a submission. The estimate charges them.
-    pub const COPY_BETWEEN: u64 = 1 << 16;
-    pub const COPIES_BETWEEN: u64 = 1 << 24;
     /// Submissions in flight per context.
     pub const IN_FLIGHT: usize = 4;
-    /// The longest stream `SUBMIT` reads, in bytes.
-    pub const STREAM_BYTES: u64 = 80 << 20;
     /// Contexts per process.
     pub const CONTEXTS: usize = 8;
-    /// The largest target or texture side.
-    pub const SIDE: u32 = 16_384;
     /// The watchdog's hang threshold and its no-progress threshold before a reset.
     pub const WATCHDOG_NS: u64 = 2_000_000_000;
 }
@@ -533,59 +469,8 @@ pub struct Upload {
     pub reserved: u32,
 }
 
-/// `Upload::source`: the layout of the caller's pixels.
-pub mod upload_source {
-    /// Bytes B, G, R, A.
-    pub const B8G8R8A8: u32 = 0;
-    /// Bytes R, G, B, A.
-    pub const R8G8B8A8: u32 = 1;
-    /// One byte: an R8 texel, or a buffer byte.
-    pub const R8: u32 = 2;
-    /// Bytes B, G, R; alpha 255.
-    pub const B8G8R8: u32 = 3;
-    /// Bytes R, G, B; alpha 255.
-    pub const R8G8B8: u32 = 4;
-
-    /// Bytes per source pixel, 0 for an unknown layout.
-    pub const fn bytes(source: u32) -> u32 {
-        match source {
-            B8G8R8A8 | R8G8B8A8 => 4,
-            R8 => 1,
-            B8G8R8 | R8G8B8 => 3,
-            _ => 0,
-        }
-    }
-
-    /// Whether a resource of `kind` and BGL `format` takes this source.
-    pub const fn fits(source: u32, kind: u32, format: u32) -> bool {
-        match kind {
-            crate::kind::BUFFER => source == R8,
-            crate::kind::TEXTURE => match format {
-                crate::format::R8 => source == R8,
-                crate::format::B8G8R8A8 | crate::format::R8G8B8A8 => matches!(source, B8G8R8A8 | R8G8B8A8 | B8G8R8 | R8G8B8),
-                _ => false,
-            },
-            _ => false,
-        }
-    }
-
-    /// The `(b, g, r, a)` channels of the source pixel at the start of `px`.
-    pub fn channels(source: u32, px: &[u8]) -> [u8; 4] {
-        match source {
-            B8G8R8A8 => [px[0], px[1], px[2], px[3]],
-            R8G8B8A8 => [px[2], px[1], px[0], px[3]],
-            B8G8R8 => [px[0], px[1], px[2], 255],
-            R8G8B8 => [px[2], px[1], px[0], 255],
-            _ => [0, 0, px[0], 255],
-        }
-    }
-}
-
-/// `Upload::purpose` (`docs/gui/gpu.md` section 2.4).
-pub mod purpose {
-    pub const IMAGE: u32 = 1;
-    pub const FIXTURE: u32 = 2;
-}
+/// The layout of the bytes given to `UPLOAD`, and why they are given (`docs/gui/gpu.md` section 2.4).
+pub use breengel::{purpose, upload_source};
 
 /// `RESOURCE_CREATE` flags (`docs/gui/gpu-abi.md`).
 pub mod resource_flag {

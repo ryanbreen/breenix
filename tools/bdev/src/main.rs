@@ -48,7 +48,7 @@ const SSH: &str = "/usr/bin/ssh";
 const STAMP: &str = ".btest-tree.json";
 const TOOLCHAIN: &str = "/opt/breenix/rust";
 const USAGE: &str =
-    "usage: bdev [--config FILE | --host ALIAS] test [--installed] <prog>... | test --changed [--base REF]\n       bdev --host ALIAS sync [--delete] | build PACKAGE\n       bdev --host ALIAS sync-userland [COMMAND]... [--wonderland PATH|REF] [--guskit PATH|REF] [--commit REF] | sync-userland --status\n       bdev --host USER@HOST --source /BOX/SOURCE --cache /BOX/CACHE sync [--delete] | build PACKAGE";
+    "usage: bdev [--config FILE | --host ALIAS] test [--installed] <prog>... | test --changed [--base REF]\n       bdev --host ALIAS sync [--delete] | build PACKAGE\n       bdev --host ALIAS sync-userland [COMMAND]... [--wonderland PATH|REF] [--guskit PATH|REF] [--breengel PATH|REF] [--commit REF] | sync-userland --status\n       bdev --host USER@HOST --source /BOX/SOURCE --cache /BOX/CACHE sync [--delete] | build PACKAGE";
 
 /// The workspaces of the commands: Wonderland's, and Breenix's own.
 const WORKSPACES: [&str; 2] = ["userland", "userspace/commands"];
@@ -57,6 +57,8 @@ const WONDERLAND: &str = "build/wonderland";
 /// Gus Kit's worktree, where the link guskit leads, and its program's workspace.
 const GUSKIT: &str = "build/guskit";
 const GUSKIT_APP: &str = "guskit/app";
+/// BreenGL's worktree, where the link breengel leads, and through it each library of libs/ that draws.
+const BREENGEL: &str = "build/breengel";
 
 read_from_json! {
     Metadata { packages, resolve }
@@ -312,6 +314,16 @@ fn git_state(checkout: &Path) -> Result<GitState> {
     })
 }
 
+/// The state that a stamp of the checkout's sources names. They are not its commit's if BreenGL's are not (scripts/lanes.py).
+fn stamp_state(checkout: &Path) -> Result<GitState> {
+    let mut state = git_state(checkout)?;
+    if checkout.join("breengel").is_symlink() {
+        let named = Command::new(checkout.join("scripts/lanes.py")).arg("named").status()?;
+        state.dirty |= !named.success();
+    }
+    Ok(state)
+}
+
 /// Copy the sources of `roots`. With `packages`, leave out every other package's suite.
 fn stage(
     checkout: &Path,
@@ -378,6 +390,9 @@ fn stage_from(
         fs::create_dir_all(destination.parent().ok_or("source file has no parent")?)?;
         if metadata.is_file() {
             fs::copy(&source, &destination)?;
+        } else if metadata.is_symlink() && source.is_dir() {
+            // libs/gpu-abi has BreenGL's check of drawing commands this way. The box gets the files.
+            stage_from(&source, &destination, &["."], None)?;
         } else if metadata.is_symlink() {
             symlink(fs::read_link(source)?, destination)?;
         } else {
@@ -510,7 +525,7 @@ fn sync(
     let excludes = Excludes::new(&manifest.excludes)?;
     let snapshot = tempfile::tempdir()?;
     stage(checkout, snapshot.path(), roots, packages)?;
-    if !git_state(checkout)?.same_checkout(&git) {
+    if !stamp_state(checkout)?.same_checkout(&git) {
         return Err("Git state changed while preparing the source snapshot".into());
     }
 
@@ -857,7 +872,7 @@ fn source_command(remote: &BoxPaths<'_>, command: &[String]) -> Result<ExitCode>
                 &manifest,
                 &layout.roots,
                 None,
-                git_state(checkout)?,
+                stamp_state(checkout)?,
             )?;
             io::stdout().write_all(&stamp)?;
             Ok(ExitCode::SUCCESS)

@@ -822,7 +822,9 @@ class Rig:
             # userland and libs/libvt are Wonderland's, and Cargo adds the libraries of Breenix's
             # libbreenix to the lock files, which are therefore not the committed ones.
             shared, trees = ROOT / "build/wonderland", []
-            for repo, words in ((ROOT, [self.commit, *paths]), (shared, ["HEAD", "userland", "libs/libvt"])):
+            # libs/gpu-abi has a link to these files of BreenGL.
+            for repo, words in ((ROOT, [self.commit, *paths]), (shared, ["HEAD", "userland", "libs/libvt"]),
+                                (ROOT / "build/breengel", ["--prefix=breengel/", "HEAD", "crates/stream/src"])):
                 trees.append(self.run_dir / f"source-{len(trees)}.tar")
                 run_command(["git", "-C", repo, "archive", "--format=tar", "-o", trees[-1], *words])
             for workspace in ("userland", "userspace/commands"):
@@ -1478,10 +1480,16 @@ def snapshot_inputs(stamp, head, artifacts, into):
     return record, clones
 
 
+def unclean():
+    """Whether the tree is not what its commit says: it has changes, or not the BreenGL that the commit names."""
+    return bool(git("status", "--porcelain", "--untracked-files=no")) or (ROOT / "breengel").is_symlink() and \
+        subprocess.run([ROOT / "scripts/lanes.py", "named", "--place"]).returncode != 0
+
+
 def build_breenix():
     """Build the Breenix inputs (RIG.md) from a clean tree and stamp their commit."""
     with cache_lock(WORKTREE_CACHE / ".lock"):
-        if git("status", "--porcelain", "--untracked-files=no"):
+        if unclean():
             raise ValueError("commit the tree first: the build stamp records its commit")
         commit = git("rev-parse", "HEAD")
         env = toolchain_build_env()
@@ -1489,8 +1497,7 @@ def build_breenix():
         for words in BREENIX_BUILD:
             run_command(words, cwd=ROOT, env=env)
         stage_image(env)
-        if (git("rev-parse", "HEAD") != commit
-                or git("status", "--porcelain", "--untracked-files=no")):
+        if git("rev-parse", "HEAD") != commit or unclean():
             raise ValueError(f"the tree moved from {commit} during the build; nothing was stamped")
         write_build_stamp(BUILD_STAMP, commit, BREENIX_ARTIFACTS)
     print(f"Breenix inputs built and stamped at {commit} ({BUILD_STAMP})")

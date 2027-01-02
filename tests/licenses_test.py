@@ -23,7 +23,7 @@ class Licenses(unittest.TestCase):
                     for text in found[font]:
                         self.assertEqual((Path(directory) / 'breenix' / text).read_bytes(), (ROOT / text).read_bytes())
             # The SDK holds no command.
-            self.assertEqual([path.name for path in Path(directory).iterdir()], ['breenix'])
+            self.assertEqual({path.name for path in Path(directory).iterdir()}, {'breengel', 'breenix'})
 
     def test_an_older_wonderland_lacks_only_the_texts_of_data_that_it_lacks(self):
         with tempfile.TemporaryDirectory() as directory:

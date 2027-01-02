@@ -115,7 +115,7 @@ asks the box once for the modes and SHA-256 of what it has, and sends the
 files that differ as one compressed tar stream. The others keep their times, so
 Cargo does not rebuild them. `sync.json` lists the roots and
 exclusions. Cargo metadata adds the library dependencies of the commands' two
-workspaces. After all roots have transferred,
+workspaces. The root under `breengel/` is BreenGL's check of drawing commands, which `libs/gpu-abi` links to. After all roots have transferred,
 the driver publishes `.btest-tree.json` atomically via `bput`. That stamp
 records the commit, local `origin/main` ref, ancestry and dirty state,
 and one SHA-256 per root. Each root digest covers the sorted bsync paths,
@@ -134,7 +134,7 @@ artifact is `libbobj.rlib`.
 ## Update a running box's programs
 
 `sync-userland` puts programs on a running box without a restart. It does not run suites.
-Run it from a Breenix checkout, with the Wonderland and Gus Kit repositories beside the main one:
+Run it from a Breenix checkout, with the Wonderland, Gus Kit, and BreenGL repositories beside the main one:
 
 ```sh
 bdev --host arm64-dev sync-userland ls sort
@@ -142,6 +142,7 @@ bdev --host arm64-dev sync-userland
 bdev --host arm64-dev sync-userland --wonderland ~/code/wonderland.worktrees/my-topic ls
 bdev --host arm64-dev sync-userland --guskit ~/code/guskit.worktrees/my-topic guskit
 bdev --host arm64-dev sync-userland --commit origin/main
+bdev --host arm64-dev sync-userland --commit origin/main --breengel ~/code/breengel.worktrees/my-topic
 bdev --host arm64-dev sync-userland --status
 ```
 
@@ -157,6 +158,15 @@ and a sync without names takes `guskit` when its commit differs from the box's. 
 userland is from before Gus Kit had a repository of its own refuses `--guskit` until a whole
 sync with `--commit origin/main`. No commit in Breenix is involved: these syncs build with the
 libbreenix of the Breenix commit that the box's userland is already at.
+
+The libraries that draw are BreenGL's. Without `--breengel`, a sync takes the commit that `breengel.toml` names in its
+Breenix commit, so a new BreenGL reaches a box with the Breenix commit that names it. `--breengel` is another branch or
+commit, or the path of a checkout, as for `--wonderland`. A program is built again when a library that it uses differs
+between the BreenGL that the box has it with and this one. Without names, it looks at the commands and at Gus Kit. The desktop
+and the other programs of `userspace/programs` come with `--commit` and no names, or by name, and a sync says so when it
+leaves them behind. The kernel takes three of BreenGL's libraries: the console's font, the check of what the screen
+shows, and the check of drawing commands. Where they differ from the running kernel's, the sync names their files
+under `breengel/`.
 
 `--commit REF` moves the box's whole userland to another Breenix commit, merged or not,
 with Breenix's own programs, and the shared C library and its loader, `/lib/libc.so` and
@@ -278,7 +288,8 @@ A userland sync sends no source. `test` sends its own, and `build` needs a `sync
 The record is `/var/lib/btest/userland-sync.json`. It is separate from btest's
 `installed.json`, whose readers expect one history per package. It holds the
 image's commit, the userland's Breenix commit, the Wonderland commit and version of each
-program (`programs`, and `wonderland` for those not listed), Gus Kit's commit (`guskit`), the Breenix commit of the
+program (`programs`, and `wonderland` for those not listed), Gus Kit's commit (`guskit`), BreenGL's (`breengel`, of a
+program too), the Breenix commit of the
 defaults in `/etc` (`factory`), that of defaults that wait for their reconciliation (`outstanding`), and each sync's changes with
 the name, path, and the old and new file's device, inode, SHA-256, mode, and owner. Only records are in
 `/var/lib/btest`, which can be on another mount than the programs. Another system image starts

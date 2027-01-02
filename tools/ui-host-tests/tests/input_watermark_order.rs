@@ -1,7 +1,8 @@
 //! Dispatch the real client events and record the metadata at the syscall boundary.
+extern crate breengel_system as real_system;
 extern crate libbreenix as real_breenix;
 extern crate libgfx as real_gfx;
-extern crate self as libbreenix;
+extern crate self as breengel_system;
 extern crate self as libgfx;
 
 use std::cell::RefCell;
@@ -20,9 +21,7 @@ mod app_window;
 /// on the look.
 mod look {
     pub(crate) fn apply() {}
-    pub(crate) fn follow() {}
-    pub(crate) fn changes() -> u64 { 0 }
-    pub(crate) fn dark() -> bool { true }
+    pub(crate) fn appearance(_dark: bool) {}
 }
 /// A window names itself to the clipboard before it delivers events; no field here uses it.
 mod clipboard {
@@ -47,12 +46,6 @@ struct Device {
 
 thread_local! {
     static DEVICE: RefCell<Device> = RefCell::new(Device::default());
-}
-
-mod memory {
-    pub fn munmap(_: *mut u8, _: usize) -> Result<(), super::error::Error> {
-        Ok(())
-    }
 }
 
 mod surface {
@@ -86,7 +79,25 @@ mod surface {
 mod window {
     use super::{error::Error, DEVICE};
     use abi::Plain;
+    pub use super::real_system::window::{leave, more, next_frame_ns, scale, set_caret, set_fine_scroll, set_full_screen, stay};
     pub use breengel_abi as abi;
+
+    pub struct Trees;
+    impl Trees {
+        pub fn of(window: &abi::Create) -> Result<Self, Error> {
+            assert_eq!(window.id, 1);
+            Ok(Self)
+        }
+        pub fn readers(&self) -> u64 {
+            0
+        }
+        pub fn page_len(&self) -> usize {
+            0
+        }
+        pub fn page(&mut self, _: u32) -> &mut [u8] {
+            &mut []
+        }
+    }
 
     pub fn create(
         width: u32,
@@ -113,11 +124,6 @@ mod window {
     pub fn destroy(id: u64) -> Result<u64, Error> {
         assert_eq!(id, 1);
         Ok(0)
-    }
-
-    pub fn map_tree_readers(id: u64) -> Result<abi::MapTree, Error> {
-        assert_eq!(id, 1);
-        Ok(abi::MapTree::default())
     }
 
     pub fn set_title(_: u64, _: &[u8]) -> Result<u64, Error> {

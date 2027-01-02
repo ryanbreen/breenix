@@ -14,9 +14,11 @@ fork=$(scripts/rust-fork.sh e6-library)
 # Files keep their times, so Cargo compiles what changed here since the last run.
 rsync -a --delete --relative --exclude target --exclude .git --exclude '*.elf' \
     .cargo rust-toolchain.toml rust-fork.toml aarch64-breenix.json toolchain/targets/e6 scripts libs \
-    userland build/wonderland/userland build/wonderland/libs guskit build/guskit \
+    userland build/wonderland/userland build/wonderland/libs guskit build/guskit breengel build/breengel \
     userspace/programs userspace/commands userspace/breenfs tools/breenfs \
     userspace/sdk-suite/hello.c "$root/"
+# For a library without a workspace of its own, Cargo would otherwise take the checkout's above this tree, also for the commands.
+printf '[workspace]\nexclude = ["breengel", "build", "guskit", "userland"]\n' > "$root/Cargo.toml"
 # bdev's snapshot of the pinned library is rust-fork-e6, and devvm's is rust-fork.
 rsync -a --delete "$(dirname "$fork")/" "$root/rust-fork"
 rsync -a --delete "$(dirname "$fork")-hosted/" "$root/rust-fork-hosted"

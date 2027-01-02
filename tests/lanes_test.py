@@ -170,6 +170,64 @@ class LanesTest(unittest.TestCase):
         asked.communicate(timeout=60)
         self.assertNotEqual(asked.returncode, 0)
 
+    def test_breengel_is_the_commit_that_breenix_names_until_another_is_asked_for(self):
+        shared, network, at = self.repo.parent / 'breengel', self.repo.parent / 'network', self.repo / 'breengel'
+        at.symlink_to('build/breengel')
+        def commit(repo, text):
+            repo.mkdir(exist_ok=True)
+            (repo / 'lib.rs').write_text(text)
+            for words in (['init', '--quiet', '-b', 'main'], ['add', '.'],
+                          ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'x']):
+                subprocess.run(['git', '-C', repo, *words], check=True)
+            return subprocess.check_output(['git', '-C', repo, 'rev-parse', 'HEAD'], text=True).strip()
+        def move(*name):
+            commit = subprocess.check_output([self.repo / 'scripts/lanes.py', 'breengel', *name], text=True).strip()
+            return commit, (at / 'lib.rs').read_text()
+        def name(commit):
+            (self.repo / 'breengel.toml').write_text(f'repo = "{network}"\ncommit = "{commit}"\n')
+        old, new = commit(shared, 'one'), commit(shared, 'two')
+        name(old)
+        self.assertEqual((move(), move('main'), move()), ((old, 'one'), (new, 'two'), (old, 'one')))
+        # The clone beside Breenix has not fetched the commit yet.
+        newer = commit(network, 'three')
+        name(newer)
+        self.assertEqual(move(), (newer, 'three'))
+
+        def ask(*words):
+            done = subprocess.run([self.repo / 'scripts/lanes.py', 'named', *words], text=True, capture_output=True)
+            return done.returncode, len(done.stderr.splitlines()), (at / 'lib.rs').read_text()
+        self.assertEqual(ask(), (0, 0, 'three'))
+        # A pull brings another name.
+        name(new)
+        self.assertEqual((ask(), ask('--place'), ask()), ((1, 1, 'three'), (0, 0, 'two'), (0, 0, 'two')))
+        # A build leaves a commit that somebody asked for, and changes, and says so.
+        move(old)
+        self.assertEqual(ask('--place'), (1, 1, 'one'))
+        move()
+        (at / 'lib.rs').write_text('tried')
+        self.assertEqual(ask('--place'), (1, 1, 'tried'))
+        for asked in ([], [old]):
+            done = subprocess.run([self.repo / 'scripts/lanes.py', 'breengel', *asked], capture_output=True)
+            self.assertEqual((done.returncode, (at / 'lib.rs').read_text()), (1, 'tried'))
+
+    def test_a_lane_whose_breengel_has_changes_is_passed_over(self):
+        shared = self.repo.parent / 'breengel'
+        shared.mkdir()
+        (shared / 'lib.rs').write_text('named')
+        for words in (['init', '--quiet', '-b', 'main'], ['add', '.'],
+                      ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '--quiet', '-m', 'x']):
+            subprocess.run(['git', '-C', shared, *words], check=True)
+        commit = subprocess.check_output(['git', '-C', shared, 'rev-parse', 'HEAD'], text=True).strip()
+        (self.repo / 'breengel').symlink_to('build/breengel')
+        (self.repo / 'breengel.toml').write_text(f'repo = "{shared}"\ncommit = "{commit}"\n')
+        (self.repo / '.gitignore').write_text('build/\n')
+        self.git('add', '.')
+        self.commit('links')
+        show = ['--commit', 'main', '--', 'sh', '-c', 'pwd; cat breengel/lib.rs; echo changed > breengel/lib.rs']
+        self.assertEqual(self.run_in(*show), [f'{self.lanes}/lane-1', 'named'])
+        self.assertEqual(self.run_in(*show), [f'{self.lanes}/lane-2', 'named'])
+        self.assertEqual((self.lanes / 'lane-1/breengel/lib.rs').read_text(), 'changed\n')
+
     def test_a_pinned_program_with_local_changes_is_refused(self):
         shared, at = self.repo.parent / 'yescrypt-hash', self.repo / 'build/yescrypt-hash'
         def commit(**files):

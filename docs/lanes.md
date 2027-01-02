@@ -32,6 +32,18 @@ checkout. Wonderland is the repository beside the main checkout, or the one `WON
 [Gus Kit](https://github.com/ryanbreen/guskit) works the same way: `build/guskit`, `--guskit`,
 `scripts/lanes.py guskit [NAME]`, and `GUSKIT`.
 
+So does [BreenGL](https://github.com/ryanbreen/breengel), whose libraries the links of `libs/` lead to: `build/breengel`, `--breengel`,
+`scripts/lanes.py breengel [NAME]`, and `BREENGEL`. Without a name it is the commit that `breengel.toml` names, and not main, because
+the kernel checks drawing commands with it too. If the repository beside the main checkout does not have that commit yet, it comes from the
+network.
+
+To try a change of BreenGL, edit `build/breengel`, or put another commit there by its name. The builds go on with it and say so, and
+the version of a kernel then ends with `-dirty`. What makes a payload, an image, the SDK, or a sync for a commit refuses changes, and all
+but `bdev sync-userland --breengel`, whose record names both commits, refuse another commit. `scripts/lanes.py named` is what they
+all ask: it fails, and says why, unless `build/breengel` is the commit that `breengel.toml` names, without changes. After a pull that
+changes that file, a build outside a lane puts the new commit there by itself. A lane passes over a folder whose `build/breengel` has changes, as
+it does for Breenix's own.
+
 The programs bcrypt-pbkdf and yescrypt-hash have repositories of their own. `bcrypt-pbkdf.toml` names the
 commit to build, and a build of all programs, or of that one, puts it in `build/bcrypt-pbkdf`
 (`scripts/lanes.py bcrypt-pbkdf`), from a clone beside the main checkout if there is one. `yescrypt-hash.toml`,

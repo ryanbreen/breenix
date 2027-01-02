@@ -542,19 +542,6 @@ def _package_name(crate):
     return _manifest(crate / "Cargo.toml").get("package", {}).get("name")
 
 
-GRAPHICS_DRIVER = "scripts/host-test-graphics.sh"
-
-
-def serial_test_crates(root):
-    """The crates scripts/host-test-graphics.sh tests one test at a time (its CRATES array):
-    their work counters are process-wide, so parallel test threads see each other's steps."""
-    path = Path(root) / GRAPHICS_DRIVER
-    if not path.exists():
-        return set()
-    block = re.search(r"^CRATES=\((.*?)^\)", path.read_text(), re.M | re.S)
-    return set(block.group(1).split()) if block else set()
-
-
 def discover(root=ROOT):
     """Return (checks, exclusions). Exclusions are (group, path, reason)."""
     root = Path(root)
@@ -675,7 +662,6 @@ def discover(root=ROOT):
     workspace_paths |= {c.resolve() for w in ("toolchain", "userspace/commands", "userspace/breenfs") for c in _members(root, w)}
     workspace_paths |= {(root / "toolchain").resolve(), (root / "userspace/commands").resolve(),
                         (root / "userspace/breenfs").resolve()}
-    serial = serial_test_crates(root)
     fixtures = ("toolchain/corpus", "toolchain/rust-host", "toolchain/rt", "sdk/templates", "userspace/",
                 "scripts/fixtures", "tests/fixtures")
     for manifest in _walk(root, ".", "Cargo.toml"):
@@ -697,8 +683,6 @@ def discover(root=ROOT):
         argv = ["python3", "scripts/host_safety.py", "test", "--manifest-path", f"{rel}/Cargo.toml"]
         if features:
             argv += ["--features", ",".join(features)]
-        if rel in serial:
-            argv += ["--", "--test-threads=1"]
         if rel == "libs/ld-breenix":
             argv = ["python3", TOOLCHAIN_DRIVER, "loader"]
         elif rel == "libs/libbreenix":
@@ -1362,6 +1346,8 @@ def main(argv=None):
         subprocess.run([ROOT / "scripts/lanes.py", "wonderland"], check=True, stdout=sys.stderr)
     if not (ROOT / "guskit").exists():
         subprocess.run([ROOT / "scripts/lanes.py", "guskit"], check=True, stdout=sys.stderr)
+    if not (ROOT / "breengel").exists():
+        subprocess.run([ROOT / "scripts/lanes.py", "breengel"], check=True, stdout=sys.stderr)
     checks, exclusions = discover(ROOT)
     missing = uncovered_features(ROOT)
     if missing:

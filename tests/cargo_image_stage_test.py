@@ -67,7 +67,8 @@ class CargoImageStageTest(unittest.TestCase):
             (repo / 'toolchain/Cargo.toml').write_text('members = ["bobj"]\n')
             (repo / 'toolchain/Cargo.lock').write_text('')
             (repo / 'build').mkdir()
-            (repo / 'build/wonderland').symlink_to(ROOT / 'build/wonderland')
+            for name in ('wonderland', 'breengel'):
+                (repo / 'build' / name).symlink_to(ROOT / 'build' / name)
             subprocess.run(['git', 'init', '-q', str(repo)], check=True)
             subprocess.run(['git', '-C', str(repo), 'add', 'toolchain'], check=True)
             subprocess.run(['git', '-C', str(repo), '-c', 'user.name=Fixture',

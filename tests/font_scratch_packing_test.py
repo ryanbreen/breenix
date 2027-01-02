@@ -1,7 +1,5 @@
 """Drive actual LCD scratch allocation with cold-run rectangles and ownership changes."""
 from pathlib import Path
-import os
-import subprocess
 import unittest
 from gt710_gr_live_unwind_test import item
 from suite_collection_test import run_rust
@@ -9,10 +7,9 @@ ROOT=Path(__file__).resolve().parents[1]
 class ScratchPacking(unittest.TestCase):
     def test_disjoint_lcd_regions_share_targets_and_respect_context_owner(self):
         rel='libs/libgfx/src/ttf_font.rs'
-        old=os.environ.get('UITEST_OLD_COMMIT')
-        source=subprocess.check_output(['git','show',f'{old}:{rel}'],cwd=ROOT,text=True) if old else (ROOT/rel).read_text()
+        source=(ROOT/rel).read_text()
         run_rust(self,r'''
-use std::{cell::UnsafeCell,sync::{Arc,atomic::{AtomicU64,Ordering}}};
+use std::{sync::{Arc,Mutex,MutexGuard,atomic::{AtomicU64,Ordering}}};
 enum Error{Device(i64)}
 impl std::fmt::Debug for Error{fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{let Self::Device(e)=self;write!(f,"device {e}")}}
 static COUNT:AtomicU64=AtomicU64::new(0);
@@ -24,11 +21,9 @@ fn target(w:usize,h:usize)->Result<Surface,Error>{Ok(Surface{id:COUNT.fetch_add(
 struct Context;impl Context{fn handle(&self)->u64{CONTEXT.load(Ordering::Relaxed)}}
 struct Device{context:Context}
 mod device{pub fn with<T>(f:impl FnOnce(&mut super::Device)->Result<T,i64>)->Result<T,i64>{f(&mut super::Device{context:super::Context})}}
-fn scratch_lock()->Result<(),Error>{Ok(())}
-struct Slots{targets:UnsafeCell<[Option<Scratch>;2]>}
-// The fixture runs the single allocation sequence on one thread.
-unsafe impl Sync for Slots{}
-static SCRATCH:Slots=Slots{targets:UnsafeCell::new([None,None])};
+struct Slots{targets:[Option<Scratch>;2]}
+static SCRATCH:Mutex<Slots>=Mutex::new(Slots{targets:[None,None]});
+fn scratch_lock()->Result<MutexGuard<'static,Slots>,Error>{Ok(SCRATCH.lock().unwrap())}
 const SCRATCH_SIDE:usize=256;
 @SCRATCH@
 struct Region{target:Arc<Surface>,x:usize,y:usize}

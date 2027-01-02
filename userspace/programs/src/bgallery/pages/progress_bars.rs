@@ -172,7 +172,7 @@ impl page::Page for Page {
 
 impl Page {
     fn step(&mut self, how: &str) {
-        if self.live.is_cancelled() {
+        if self.live.is_canceled() {
             self.report = format!("{how}: cancelled, so nothing moves until Reset");
             return;
         }

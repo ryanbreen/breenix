@@ -17,7 +17,7 @@ REPLAY = ROOT / "toolchain/rust-host/d1/x86_64-mac.json"
 SHARED = ["userland/Cargo.toml", *(f"userland/crates/{name}/{part}"
           for name in ("bu-ar", "bu-bytes", "bu-json", "bu-locale", "bu-quote", "bu-sys")
           for part in ("Cargo.toml", "src"))]
-# What bu-sys links on Breenix, from this repository.
+# What bu-sys links on Breenix, from this repository, and the files of BreenGL that gpu-abi has a link to.
 LIBRARIES = [f"libs/{name}/{part}" for name in ("libbreenix", "breengel-abi", "gpu-abi", "input-abi")
              for part in ("Cargo.toml", "src")]
 MIB = 1 << 20
@@ -42,7 +42,8 @@ def main(tree, mkfs, disk):
     for name in replay["workspace"].keys() - {"Cargo.toml", "Cargo.lock"}:
         workspace.extend([f"toolchain/{name}/Cargo.toml", f"toolchain/{name}/src"])
     tree.mkdir()
-    for repo, words in ((ROOT, ["HEAD", *workspace, *LIBRARIES]), (ROOT / "build/wonderland", ["HEAD", *SHARED])):
+    for repo, words in ((ROOT, ["HEAD", *workspace, *LIBRARIES]), (ROOT / "build/wonderland", ["HEAD", *SHARED]),
+                        (ROOT / "build/breengel", ["--prefix=breengel/", "HEAD", "crates/stream/src"])):
         with subprocess.Popen(["git", "-C", repo, "archive", *words], stdout=subprocess.PIPE) as tar:
             subprocess.run(["tar", "-xf", "-", "-C", tree], stdin=tar.stdout, check=True)
             tar.stdout.close()

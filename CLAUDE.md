@@ -32,7 +32,8 @@ FreeBSD standard practice and puts quality before speed. `AGENTS.md` is a link t
 
 ```
 kernel/            # Core kernel (no_std, no_main), ARM64 and x86-64
-libs/              # libbreenix, clean-room C library, graphics/font/GUI and support crates
+libs/              # libbreenix, clean-room C library, and support crates; the graphics/font/GUI ones are links into breengel
+breengel           # BreenGL, the drawing library: a link to build/breengel, a checkout that scripts/lanes.py breengel puts at the commit of breengel.toml
 userland           # Wonderland's commands: a link into build/wonderland, a checkout that scripts/lanes.py wonderland moves
 guskit             # Gus Kit, the drawing app: a link to build/guskit, a checkout that scripts/lanes.py guskit moves
 userspace/         # System programs, Breenix's own commands (commands/), and the guest-side suites

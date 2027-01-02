@@ -28,6 +28,10 @@ import tempfile
 import time
 import tomllib
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import lanes
+
+
 def run(command, **options):
     return subprocess.run(command, check=True, **options)
 
@@ -37,10 +41,53 @@ def git(repo, *arguments):
 
 
 def linked(repo, commit, folder):
-    """What the symbolic links in a folder of a commit lead to: the EFI stub shares files with the kernel and the libraries."""
-    entries = [line.split('\t') for line in git(repo, 'ls-tree', '-r', commit, folder).splitlines()]
-    return [os.path.normpath(Path(name).parent / git(repo, 'cat-file', 'blob', entry.split()[2]))
-            for entry, name in entries if entry.startswith('120000 ')]
+    """What the symbolic links in a folder of a commit lead to, and the links on the way there, which git does not
+    follow: the EFI stub shares files with the kernel and the libraries, and the one with its font is BreenGL's."""
+    found = []
+
+    def follow(path):
+        entry = git(repo, 'ls-tree', commit, '--', path)
+        if entry.startswith('120000 '):
+            found.append(path)
+            return walk(os.path.normpath(Path(path).parent / git(repo, 'cat-file', 'blob', entry.split()[2])))
+        return path
+
+    def walk(path):
+        done = ''
+        for name in path.split('/'):
+            done = follow(os.path.join(done, name))
+        return done
+
+    for line in git(repo, 'ls-tree', '-r', commit, folder).splitlines():
+        entry, name = line.split('\t')
+        if entry.startswith('120000 '):
+            found.append(walk(name))
+    return sorted(set(found))
+
+
+def unpack(repo, commit, paths, folder, prefix=''):
+    """Put files of a commit in a folder."""
+    archive = subprocess.Popen(['git', '-C', str(repo), 'archive', f'--prefix={prefix}', commit, *paths],
+                               stdout=subprocess.PIPE)
+    extracted = subprocess.run(['tar', '-C', str(folder), '-xf', '-'], stdin=archive.stdout)
+    archive.stdout.close()
+    if archive.wait() or extracted.returncode:
+        raise ValueError(f'could not materialize {" ".join(paths)} of {commit}')
+
+
+def unpack_tools(repo, commit, tools):
+    """Put the scripts of a commit in a folder, with what the EFI stub's links lead to."""
+    paths, breengel = linked(repo, commit, 'scripts/metal/efi-stub'), 'build/breengel/'
+    drawing = [path.removeprefix(breengel) for path in paths if path.startswith(breengel)]
+    unpack(repo, commit, ['scripts', *(path for path in paths if not path.startswith(breengel))], tools)
+    if drawing:
+        pin = tomllib.loads(git(repo, 'show', commit + ':breengel.toml'))
+        store = repo / breengel
+        if not store.exists():
+            store = Path(os.environ.get('BREENGEL') or lanes.beside(repo, 'breengel'))
+        if lanes.lacks(store, pin['commit']):
+            git(store, 'fetch', '--quiet', '--no-write-fetch-head', pin['repo'], pin['commit'])
+        unpack(store, pin['commit'], drawing, tools, breengel)
 
 
 def load_build(path):
@@ -183,6 +230,8 @@ def build(args, repo, checkout, cache):
         raise ValueError(f'{checkout} is not at {args.sha}; run this in a build lane at that commit (docs/lanes.md)')
     if git(checkout, 'status', '--porcelain'):
         raise ValueError(f'{checkout} has uncommitted work, and a payload names its commit')
+    if why := lanes.unnamed(checkout, put=True):
+        raise ValueError(f'{why}, and a payload names its commit')
     git(repo, 'fetch', '--no-tags', 'origin', 'main')
     tools_commit = git(repo, 'rev-parse', args.tools_commit + '^{commit}')
     policy_commit = git(repo, 'rev-parse', 'origin/main')
@@ -191,12 +240,7 @@ def build(args, repo, checkout, cache):
     tools = tmp / 'tools'
     tools.mkdir()
     try:
-        archive = subprocess.Popen(['git', '-C', str(repo), 'archive', tools_commit, 'scripts',
-                                    *linked(repo, tools_commit, 'scripts/metal/efi-stub')], stdout=subprocess.PIPE)
-        extracted = subprocess.run(['tar', '-C', str(tools), '-xf', '-'], stdin=archive.stdout)
-        archive.stdout.close()
-        if archive.wait() or extracted.returncode:
-            raise ValueError('could not materialize the tools commit')
+        unpack_tools(repo, tools_commit, tools)
         helper = load_build(tools / 'scripts/metal/metal-build')
         if args.features not in helper.PROFILES:
             raise ValueError('--features is not supported by the selected tools commit')
@@ -317,11 +361,7 @@ def bootstrap():
     repo = Path(git(Path(__file__).resolve().parent, 'rev-parse', '--show-toplevel'))
     commit = git(repo, 'rev-parse', options.tools_commit + '^{commit}')
     with tempfile.TemporaryDirectory(prefix='breenix-metal-tools-') as temporary:
-        archive = subprocess.Popen(['git', '-C', str(repo), 'archive', commit, 'scripts'], stdout=subprocess.PIPE)
-        extracted = subprocess.run(['tar', '-C', temporary, '-xf', '-'], stdin=archive.stdout)
-        archive.stdout.close()
-        if archive.wait() or extracted.returncode:
-            raise ValueError('could not materialize the tools entry point')
+        unpack(repo, commit, ['scripts'], temporary)
         command = [sys.executable, str(Path(temporary) / 'scripts/metal/metal-build-local'),
                    *sys.argv[1:], '--source-repo', str(repo), '--tools-commit', commit]
         return subprocess.run(command).returncode

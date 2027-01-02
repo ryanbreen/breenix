@@ -12,6 +12,10 @@ is fixed here. The GPU rebuild follows `gpu.md` section 2 and rulings B1–B8; i
 [case reconciliation](breengel-gpu-cases.md) assigns all 399 cases and the five retired identities;
 ruling B41 adds `events/resize-request`, the 400th.
 
+The libraries are not in this repository. They are [BreenGL's own](https://github.com/ryanbreen/breengel), for every system that it runs
+on, and the links `libs/breengel`, `libs/libgfx`, `libs/libbui`, and so on lead to the checkout of it at the commit that
+`breengel.toml` names (`docs/lanes.md`). `libs/system` is the part of it that is written for Breenix.
+
 Each case's failure message names the section it checks. A case whose layer is not present fails with a
 message naming the missing piece and its section, never skips, and never passes because a layer is missing.
 

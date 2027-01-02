@@ -17,21 +17,21 @@ class ScaledBlit(unittest.TestCase):
     def test_full_screen_canvas_and_clipped_damage(self):
         with tempfile.TemporaryDirectory(prefix='scaled-blit-') as directory:
             path = Path(directory)
-            for name in ('libgfx', 'bgl', 'libbreenix', 'app'):
+            for name in ('libgfx', 'bgl', 'system', 'app'):
                 (path / name).mkdir()
             for name in ('libgfx', 'bgl'):
                 manifest = (ROOT / f'libs/{name}/Cargo.toml').read_text()
                 def dependency(match):
                     dep = match[1]
-                    target = path / dep if dep in ('libbreenix', 'bgl') else ROOT / 'libs' / dep
+                    target = path / dep if dep in ('system', 'bgl') else ROOT / 'libs' / dep
                     return f'path = "{target}"'
                 manifest = re.sub(r'path = "../([^\"]+)"', dependency, manifest)
                 library = f'path = "{ROOT}/libs/{name}/src/lib.rs"'
                 manifest = (manifest.replace('[lib]', f'[lib]\n{library}') if '[lib]' in manifest
                             else manifest + f'\n[lib]\n{library}\n')
                 (path / name / 'Cargo.toml').write_text(manifest)
-            (path / 'libbreenix/Cargo.toml').write_text(f'''[package]
-name="libbreenix"
+            (path / 'system/Cargo.toml').write_text(f'''[package]
+name="breengel-system"
 version="0.1.0"
 edition="2021"
 [workspace]
@@ -45,9 +45,14 @@ suite=[]
 ''')
             boundary = (ROOT / 'tests/fixtures/blauncher_gpu_admission.rs').read_text()
             boundary = boundary.replace('Ok(_) => {', 'Ok(_) => {\n crate::record(words);')
-            (path / 'libbreenix/host.rs').write_text(boundary)
-            (path / 'libbreenix/lib.rs').write_text(f'''
-#[path="{ROOT}/libs/libbreenix/src/gpu.rs"] pub mod gpu;
+            (path / 'system/host.rs').write_text(boundary)
+            (path / 'system/lib.rs').write_text(f'''
+#[path="{ROOT}/libs/libbreenix/src/gpu.rs"] mod calls;
+pub mod gpu {{ pub use crate::calls::*; pub const BLENDS_IN_ORDER: bool = false; }}
+#[path="{ROOT}/libs/system/src/shared/slot.rs"] pub mod slot;
+#[path="{ROOT}/libs/system/src/shared/memory.rs"] pub mod memory;
+#[path="{ROOT}/libs/system/src/shared/tree_page.rs"] pub mod tree_page;
+
 #[path="{ROOT}/libs/libbreenix/src/errno.rs"] pub mod errno;
 mod host;
 pub mod window {{pub use breengel_abi as abi;}}
@@ -89,13 +94,13 @@ name="check"
 path="main.rs"
 [dependencies]
 libgfx={path="../libgfx"}
-libbreenix={path="../libbreenix"}
+breengel-system={path="../system"}
 ''')
             (path / 'app/main.rs').write_text(f'''
 use libgfx::{{surface::{{Surface,Format,Rect}},blit::blit_scaled}};
 fn main() {{
     for scale in [2,1] {{
-        libbreenix::SCALE.store(scale,std::sync::atomic::Ordering::Relaxed);
+        breengel_system::SCALE.store(scale,std::sync::atomic::Ordering::Relaxed);
         // A window that fills the screen, whose canvas starts below a bar.
         let (w,h)=(2560u32,1600u32);
         let (left,top)=(3*scale as i32,56*scale);
@@ -107,12 +112,12 @@ fn main() {{
                 let (x,y)=if clipped {{(-3,top as i32-1)}} else {{(left,top as i32)}};
                 let clip=if clipped {{Rect::new(5,top as i32+3,w as i32-14,h as i32-top as i32-11)}} else {{Rect::new(0,0,w as i32,h as i32)}};
                 dst.push_clip(clip);
-                libbreenix::DRAWS.with(|d|d.borrow_mut().clear());
+                breengel_system::DRAWS.with(|d|d.borrow_mut().clear());
                 blit_scaled(&mut dst,&src,x,y,scale as i32);
                 println!("scale={{scale}} canvas={{sw}}x{{sh}} clipped={{clipped}} error={{:?}}",dst.error());
                 assert_eq!(dst.error(),None,"a scaled canvas must be admitted without changing the GPU work cap");
                 let mut coverage=vec![0u8;(w*h) as usize];
-                libbreenix::DRAWS.with(|d|for (r,a) in d.borrow().iter() {{
+                breengel_system::DRAWS.with(|d|for (r,a) in d.borrow().iter() {{
                     for py in r[1]..r[3] {{for px in r[0]..r[2] {{
                         assert_eq!(a[2]+(px-a[0])/a[4],(px-x)/scale as i32);
                         assert_eq!(a[3]+(py-a[1])/a[4],(py-y)/scale as i32);
