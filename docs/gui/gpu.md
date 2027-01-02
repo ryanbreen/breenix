@@ -258,7 +258,7 @@ ARM64; x86-64's dispatch arrives when x86-64 joins (section 1.6.4).
 | 7 | `SUBMIT` | a BGL command stream, validated whole before anything is sent (EINVAL with the failing command's index), with its work estimate checked (EDQUOT past the cap); returns a fence |
 | 8 | `WAIT` | fence wait with timeout; ETIMEDOUT, EINTR, EIO for an errored or reset fence; killable within 250 ms |
 | 9 | `READBACK` | a target or texture rectangle into user memory, with a 1,024-byte `ObservationRecord` version 2; ENOMEM if staging cannot be charged to the process's guest-backing quota or `RLIMIT_AS` (section 1.8) |
-| 10, 11 | `MODES`, `SET_MODE` | display owner only for `SET_MODE` |
+| 10, 11 | `MODES`, `SET_MODE` | `SET_MODE` is for the display owner; while the display has no owner, root and the owner of the seat may choose the first mode |
 | 12 | `PRESENT` | display owner only; EINVAL for a never-written target or one created without the scanout flag; returns a fence of the context it names, never a raw device fence number (section 1.7) |
 | 13 | `COUNTERS` | per-context submissions, draws, instances, fragment area, work estimate, uploads by purpose, readbacks, catalogue warm-up state |
 | 14 | `CURRENT_MODE` | current physical dimensions and UI scale in a 16-byte `Mode`, without MODES' firmware diagnostics |
