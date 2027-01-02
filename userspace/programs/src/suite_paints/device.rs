@@ -100,6 +100,23 @@ pub fn nothing_old() -> CaseResult {
         }).collect();
         drop(many);
     })?;
+    let clear = |s: &Surface, what: &str| {
+        let mut read = vec![0; 4 * side * side];
+        s.read(&mut read, 4 * side).map_err(|e| format!("reading: {e}"))?;
+        match read.iter().position(|&b| b != 0) {
+            Some(at) => fail(format!("byte {} of the pixel {}, {} of {what} is {}, of a picture that nobody drew", at % 4, at / 4 % side, at / 4 / side, read[at])),
+            None => Ok(()),
+        }
+    };
+    // Targets that nothing was drawn on, as another one that takes their pixels sees them.
+    let new: Vec<Surface> = (0..12).map(|_| Surface::new(side, side, Format::BGRA_PREMULTIPLIED)).collect::<Result<_, _>>().map_err(|e| format!("{e:?}"))?;
+    let all = Rect { x: 0, y: 0, w: side as i32, h: side as i32 };
+    for new in &new {
+        let mut s = Surface::new(side, side, Format::BGRA_PREMULTIPLIED).map_err(|e| format!("{e:?}"))?;
+        paint::fill(&mut s, Area::new(0.0, 0.0, side as f32, side as f32), Corners::SQUARE, Rgba::new(0, 0, 0, 255), Style::blend(blend::CUT));
+        libgfx::blit::blit_over_parts(&mut s, new, &[(all, (0, 0))]);
+        clear(&s, "a new target")?;
+    }
     // A layer that nothing is drawn on, put down over black: whatever comes of it was there before. A mode that reads what
     // is below, and a blur, have copies and layers of their own.
     for (style, filters) in [(Style::PLAIN, vec![Filter::Blur(5.0)]), (Style { opacity: 255, blend: blend::PLUS }, vec![]), (Style::opacity(200), vec![Filter::Blur(30.0)])] {
@@ -112,11 +129,7 @@ pub fn nothing_old() -> CaseResult {
                 s.pop_matrix();
             });
         });
-        let mut read = vec![0; 4 * side * side];
-        s.read(&mut read, 4 * side).map_err(|e| format!("reading: {e}"))?;
-        if let Some(at) = read.iter().position(|&b| b != 0) {
-            return fail(format!("byte {} of the pixel {}, {} is {}, of a picture that nobody drew", at % 4, at / 4 % side, at / 4 / side, read[at]));
-        }
+        clear(&s, "a group with nothing in it")?;
     }
     Ok(())
 }
