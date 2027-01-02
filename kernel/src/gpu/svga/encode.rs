@@ -777,9 +777,12 @@ pub fn translate(
                 tx.programs(gpu_abi::pipeline::SOLID);
                 tx.sample([wire::INVALID; 3]);
                 let record = tx.constants(&rgba_floats(words.word(at + 3)));
-                let count = if code == bgl::DRAW { words.word(at + 4) as usize } else { words.word(at + 7) as usize };
-                let buffer = words.word(at + 4) as u64 | (words.word(at + 5) as u64) << 32;
-                let source = words.word(at + 6) as u64;
+                // A DRAW without rectangles ends before the places of a buffer's words.
+                let (count, buffer, source) = if code == bgl::DRAW {
+                    (words.word(at + 4) as usize, 0, 0)
+                } else {
+                    (words.word(at + 7) as usize, words.word(at + 4) as u64 | (words.word(at + 5) as u64) << 32, words.word(at + 6) as u64)
+                };
                 rects.clear();
                 for r in 0..count {
                     let rect = if code == bgl::DRAW {

@@ -72,6 +72,7 @@ pub mod caps {
     pub const SAMPLER_MASK: usize = 4;
     pub const RENDER_MASK: usize = 68;
     pub const GLSL_LEVEL: usize = 264;
+    pub const MAX_DUAL_SOURCE_RENDER_TARGETS: usize = 276;
     pub const CAPABILITY_BITS: usize = 392;
     pub const CAPABILITY_BITS_V2: usize = 688;
     pub const MAX_TEXTURE_2D_SIZE: usize = 484;
@@ -178,4 +179,11 @@ pub const RS_S0_HALF_PIXEL_CENTER: u32 = 1 << 29;
 /// Blend state per-target word (`VIRGL_OBJ_BLEND_S2_RT_COLORMASK`).
 pub const fn blend_s2_colormask(mask: u32) -> u32 {
     (mask & 0xF) << 27
+}
+/// The same for a target whose channels are all `color 0 x color 1 + target x (1 - color 1)`, where the program hands
+/// out two colors (`VIRGL_OBJ_BLEND_S2_RT_*`, `PIPE_BLEND_ADD`, `PIPE_BLENDFACTOR_SRC1_COLOR`, and
+/// `PIPE_BLENDFACTOR_INV_SRC1_COLOR`, in this order for the colors and for alpha).
+pub const fn blend_s2_by_second(mask: u32) -> u32 {
+    let (from, to) = (0x9, 0x19);
+    blend_s2_colormask(mask) | 1 | from << 4 | to << 9 | from << 17 | to << 22
 }

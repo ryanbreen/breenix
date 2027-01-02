@@ -23,12 +23,14 @@ use host_rows::Rows;
 use alloc::vec::Vec;
 
 use gpu_abi::float::{ratio_bits, scaled_int_bits};
-use gpu_abi::breengel::blend::Group;
+use gpu_abi::breengel::{blend::Group, paint};
 use gpu_abi::stream::{self, cmd as bgl, TargetInfo, Words};
 
 use super::wire::{self, ccmd, cmd0, obj, pipe};
 #[path = "pipelines/mod.rs"]
 mod pipelines;
+#[path = "paints/mod.rs"]
+mod paints;
 #[path = "profile/mod.rs"]
 mod profile;
 #[path = "shader_chunks.rs"]
@@ -282,6 +284,13 @@ pub struct Objects {
     pub copy_vs: u32,
     pub copy_fs: u32,
     pub catalogue: [(u32, u32); 14],
+    /// The pipelines from `pipeline::SHARED` on.
+    over: [(u32, u32); 2],
+    /// `PAINT`'s, one for each source.
+    paints: [(u32, u32); gpu_abi::breengel::paint::source::COUNT as usize],
+    /// The pipelines as they are where clips hold, and how the ones that read no target are blended.
+    clipped: [(u32, u32); gpu_abi::pipeline::COUNT as usize],
+    blend_clipped: u32,
     /// Each `probe_int` routine's pair, 0 until that routine's first PROBE.
     pub probe: [(u32, u32); PROBE_ROUTINES],
     pub sampler: u32,
@@ -304,6 +313,10 @@ impl Objects {
             copy_vs: 0,
             copy_fs: 0,
             catalogue: [(0,0); 14],
+            over: [(0, 0); 2],
+            paints: [(0, 0); gpu_abi::breengel::paint::source::COUNT as usize],
+            clipped: [(0, 0); gpu_abi::pipeline::COUNT as usize],
+            blend_clipped: 0,
             probe: [(0, 0); PROBE_ROUTINES],
             sampler: 0,
             elements: 0,
@@ -324,6 +337,10 @@ impl Objects {
             copy_vs: self.copy_vs,
             copy_fs: self.copy_fs,
             catalogue: self.catalogue,
+            over: self.over,
+            paints: self.paints,
+            clipped: self.clipped,
+            blend_clipped: self.blend_clipped,
             probe: self.probe,
             sampler: self.sampler,
             elements: self.elements,
@@ -399,19 +416,22 @@ fn setup(enc: &mut Enc, o: &mut Objects, vertex_buffer: u32) {
 /// CREATE_OBJECT SHADER: handle, type, offset word (its value the text's whole length in
 /// bytes initially, then continuation offsets), token count, no stream-output, then text.
 fn shader(enc: &mut Enc, handle: u32, p: &Program) {
-    let terminated = p.text.ends_with(&[0]);
-    let bytes = p.text.len() + usize::from(!terminated);
+    shader_text(enc, handle, p.kind, p.text, p.tokens);
+}
+fn shader_text(enc: &mut Enc, handle: u32, kind: u32, source: &[u8], tokens: u32) {
+    let terminated = source.ends_with(&[0]);
+    let bytes = source.len() + usize::from(!terminated);
     let mut text = Vec::new();
     if text.try_reserve_exact(bytes.div_ceil(4)).is_err() {
         enc.oom = true;
         return;
     }
-    for chunk in p.text.chunks(4) {
+    for chunk in source.chunks(4) {
         let mut b = [0u8; 4];
         b[..chunk.len()].copy_from_slice(chunk);
         text.push(u32::from_le_bytes(b));
     }
-    if !terminated && p.text.len() % 4 == 0 {
+    if !terminated && source.len() % 4 == 0 {
         text.push(0);
     }
     // P:273–282: the first offset carries the entire byte length; following
@@ -420,10 +440,38 @@ fn shader(enc: &mut Enc, handle: u32, p: &Program) {
         enc.cmd_with(
             ccmd::CREATE_OBJECT,
             obj::SHADER,
-            &[handle, p.kind, offset, p.tokens, 0],
+            &[handle, kind, offset, tokens, 0],
             part,
         );
     }
+}
+
+/// A program of the catalog as it is where clips hold: what it hands out goes into a register, and the end that
+/// `tools/gpu-profile/paints.rs` wrote takes it from there. `None` when there is no memory for it.
+fn clipped_text(program: &Program, [declared, end]: [&Program; 2]) -> Option<Vec<u8>> {
+    let name = b"OUT[0]";
+    let text = program.text.strip_suffix(&[0]).unwrap_or(program.text);
+    let lines = || text.split(|&b| b == b'\n').filter(|l| !l.is_empty() && *l != b"END");
+    let outputs = text.windows(name.len()).filter(|w| w == name).count();
+    let mut out = Vec::new();
+    out.try_reserve_exact(text.len() + 1 + outputs * paints::COLOR.len() + declared.text.len() + end.text.len()).ok()?;
+    let mut head = true;
+    for line in lines() {
+        if head && !line.starts_with(b"FRAG") && !line.starts_with(b"DCL") {
+            out.extend_from_slice(declared.text);
+            head = false;
+        }
+        let mut rest = line;
+        while let Some(at) = rest.windows(name.len()).position(|w| w == name).filter(|_| !head) {
+            out.extend_from_slice(&rest[..at]);
+            out.extend_from_slice(paints::COLOR);
+            rest = &rest[at + name.len()..];
+        }
+        out.extend_from_slice(rest);
+        out.push(b'\n');
+    }
+    out.extend_from_slice(end.text);
+    Some(out)
 }
 
 /// The four binary32 channel values of a BGRA-packed colour, in RGBA order.
@@ -473,6 +521,121 @@ enum Bound {
     Copy,
     Probe(u32),
     Catalogue(u32),
+    Over(u32),
+    Paint(u32),
+    /// A pipeline where clips hold.
+    Clipped(u32),
+}
+
+impl Bound {
+    /// The program of a pipeline that commands draw with.
+    fn of(pipeline: u32, clips: &Clips) -> Bound {
+        use gpu_abi::pipeline as p;
+        match pipeline {
+            _ if clips.count > 0 => Bound::Clipped(pipeline),
+            p::SOLID => Bound::Solid,
+            p::COPY => Bound::Copy,
+            p::SHARED.. => Bound::Over(pipeline - p::SHARED),
+            _ => Bound::Catalogue(pipeline),
+        }
+    }
+    /// Whether the device mixes what it hands out with the target. One that blends reads a copy of the target, and
+    /// does the clips' part with it too.
+    fn mixes(self) -> bool {
+        matches!(self, Bound::Clipped(p) if !gpu_abi::draw::blended(p))
+    }
+}
+
+/// The clips that hold, as the constants of a program: five of four floats for each.
+#[derive(Default)]
+struct Clips {
+    count: u32,
+    constants: Vec<u32>,
+}
+/// The constants of a program of the catalog before those of its clips.
+const CATALOGUE_CONSTANTS: usize = 8 * 4;
+impl Clips {
+    /// Take the clips of the `CLIP` at `at`. Returns whether there was memory for them.
+    fn take(&mut self, words: &(impl Words + ?Sized), at: usize) -> bool {
+        self.constants.clear();
+        self.count = words.word(at + 2);
+        let each = gpu_abi::breengel::paint::block::SHAPE;
+        if self.constants.try_reserve(each * self.count as usize).is_err() { return false; }
+        for n in 0..self.count as usize {
+            self.constants.extend(shape_constants(|i| words.word(at + 3 + each * n + i)));
+        }
+        true
+    }
+    fn none(&mut self) {
+        self.count = 0;
+        self.constants.clear();
+    }
+    /// What a program needs to go through them, where they begin at the constant `first`.
+    fn header(&self, first: u32) -> [u32; 8] {
+        use gpu_abi::float::int_bits;
+        [int_bits(self.count.into()), int_bits(255), HALF_BITS, ratio_bits(1, 255),
+         ratio_bits(1, 256), int_bits(1), int_bits(first.into()), int_bits(128)]
+    }
+}
+const HALF_BITS: u32 = 0x3F00_0000;
+/// The words of a shape in the order of a program's constants: each row of its matrix, then its scale that way.
+fn shape_constants(word: impl Fn(usize) -> u32) -> [u32; 20] {
+    [0, 1, 2, 18, 3, 4, 5, 19, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17].map(word)
+}
+
+/// SET_CONSTANT_BUFFER for a program of the catalog: shader type, index, then the data, and the clips that hold.
+fn catalogue_constants(enc: &mut Enc, own: &[u32], clips: &Clips) {
+    if clips.count == 0 {
+        return enc.cmd_with(ccmd::SET_CONSTANT_BUFFER, 0, &[pipe::SHADER_FRAGMENT, 0], own);
+    }
+    let mut head = [0; 2 + CATALOGUE_CONSTANTS + 12];
+    head[0] = pipe::SHADER_FRAGMENT;
+    head[2..2 + own.len()].copy_from_slice(own);
+    let tail = &mut head[2 + CATALOGUE_CONSTANTS..];
+    tail[..8].copy_from_slice(&clips.header(CATALOGUE_CONSTANTS as u32 / 4 + 3));
+    tail[11] = gpu_abi::float::int_bits(5);
+    enc.cmd_with(ccmd::SET_CONSTANT_BUFFER, 0, &head, &clips.constants);
+}
+
+/// The constants of the `PAINT` at `at`, as `tools/gpu-profile/paints.rs` lists them, into `out` after the two words of
+/// their command. Returns whether there was memory for them.
+fn paint_constants(words: &(impl Words + ?Sized), at: usize, clips: &Clips, out: &mut Vec<u32>) -> bool {
+    use gpu_abi::{breengel::paint::{self, block as b, flags as f, source as s}, float::int_bits};
+    const HEAD: usize = 2 + 17 * 4;
+    let [source, flags] = [2, 3].map(|k| words.word(at + k));
+    let block = at + paint::HEADER + 4 * words.word(at + 6) as usize;
+    let word = |i: usize| words.word(block + i);
+    let number = |v: u32| int_bits(v.into());
+    let channels = |c: u32| [c >> 16 & 255, c >> 8 & 255, c & 255, c >> 24].map(number);
+    let count = word(b::COUNT) as usize;
+    let more = if (s::LINEAR..=s::CONIC).contains(&source) { 8 * count } else if source == s::BLUR { 4 * count } else { 0 };
+    out.clear();
+    if out.try_reserve(HEAD + more + clips.constants.len()).is_err() { return false; }
+    out.extend([pipe::SHADER_FRAGMENT, 0]);
+    out.extend(shape_constants(word));
+    out.extend((b::HOLE..b::MATRIX).map(word));
+    out.extend(clips.header(17 + more as u32 / 4));
+    let m = |i: usize| word(b::MATRIX + i);
+    out.extend([m(0), m(1), m(2), int_bits(5), m(3), m(4), m(5), 0]);
+    out.extend(channels(word(b::COLOR)));
+    let from = [0, 1, 2, 3].map(|i| word(b::FROM + i));
+    out.extend(if source == s::SHADOW { from } else { from.map(number) });
+    let on = |flag: u32| if flags & flag != 0 { int_bits(1) } else { 0 };
+    out.extend([number(word(b::TAPS)), number(word(b::COUNT)), number(word(b::OPACITY)), on(f::HOLE)]);
+    out.extend([number(flags & f::BLEND), on(f::REPEAT), on(f::NEAREST), on(f::SOLID)]);
+    let much = if flags & f::ALPHA != 0 { int_bits(2) } else { on(f::RED) };
+    out.extend([much, on(f::INSIDE), on(f::DOWN), on(f::OPAQUE)]);
+    for i in 0..if more == 0 { 0 } else { count } {
+        if source == s::BLUR {
+            out.extend([number(word(b::WORDS + i)), 0, 0, 0]);
+        } else {
+            let stop = b::WORDS + b::STOP * i;
+            out.extend([word(stop), word(stop + 1), 0, 0]);
+            out.extend(channels(word(stop + 2)));
+        }
+    }
+    out.extend_from_slice(&clips.constants);
+    true
 }
 
 /// The handles of `want`'s programs in this context, 0 while they are not created.
@@ -481,8 +644,25 @@ fn handles(o: &Objects, want: Bound) -> (u32, u32) {
         Bound::Copy => (o.copy_vs, o.copy_fs),
         Bound::Probe(r) => o.probe[r as usize],
         Bound::Catalogue(p) => o.catalogue[(p - 2) as usize],
+        Bound::Over(p) => o.over[p as usize],
+        Bound::Paint(s) => o.paints[s as usize],
+        Bound::Clipped(p) => o.clipped[p as usize],
         _ => (o.vs, o.fs),
     }
+}
+
+/// Have the device blend as a program needs that `mixes`, where it did as `before` says. The context's own state does not
+/// blend, and holds from one submission to the next.
+fn bind_blend(enc: &mut Enc, o: &mut Objects, before: bool, mixes: bool) {
+    if before == mixes { return; }
+    if mixes && o.blend_clipped == 0 {
+        o.blend_clipped = o.take();
+        let mut blend = [0u32; 11];
+        blend[0] = o.blend_clipped;
+        blend[3..].fill(wire::blend_s2_by_second(pipe::MASK_RGBA));
+        enc.cmd(ccmd::CREATE_OBJECT, obj::BLEND, &blend);
+    }
+    enc.cmd(ccmd::BIND_OBJECT, obj::BLEND, &[if mixes { o.blend_clipped } else { o.blend }]);
 }
 
 /// Bind `want`'s programs unless they are bound already, creating them first when no
@@ -498,20 +678,36 @@ fn bind_programs(enc: &mut Enc, o: &mut Objects, bound: &mut Bound, want: Bound)
         let (vp, fp): (&Program, &Program) = match want {
             Bound::Copy => (&COPY_VS, &COPY_FS),
             Bound::Probe(r) => (&SOLID_VS, &profile::PROGRAMS[r as usize]),
-            Bound::Catalogue(p) => (&SOLID_VS, &pipelines::CATALOGUE[(p - 2) as usize].1),
+            Bound::Catalogue(p) | Bound::Clipped(p @ 2..gpu_abi::pipeline::SHARED) => (&SOLID_VS, &pipelines::CATALOGUE[(p - 2) as usize].1),
+            Bound::Over(p) => (&SOLID_VS, &paints::OVER[p as usize]),
+            Bound::Clipped(p @ gpu_abi::pipeline::SHARED..) => (&SOLID_VS, &paints::OVER[(p - gpu_abi::pipeline::SHARED) as usize]),
+            Bound::Clipped(gpu_abi::pipeline::COPY) => (&COPY_VS, &COPY_FS),
+            Bound::Paint(s) => (&SOLID_VS, &paints::PAINTS[s as usize]),
             _ => (&SOLID_VS, &SOLID_FS),
         };
         vs = o.take();
         shader(enc, vs, vp);
         fs = o.take();
-        shader(enc, fs, fp);
+        if let Bound::Clipped(p) = want {
+            let (declared, end) = &paints::ENDS[usize::from(gpu_abi::draw::blended(p))];
+            match clipped_text(fp, [declared, end]) {
+                Some(text) => shader_text(enc, fs, fp.kind, &text, fp.tokens + end.tokens),
+                None => enc.oom = true,
+            }
+        } else {
+            shader(enc, fs, fp);
+        }
         match want {
             Bound::Copy => (o.copy_vs, o.copy_fs) = (vs, fs),
             Bound::Probe(r) => o.probe[r as usize] = (vs, fs),
             Bound::Catalogue(p) => o.catalogue[(p - 2) as usize] = (vs, fs),
+            Bound::Over(p) => o.over[p as usize] = (vs, fs),
+            Bound::Paint(s) => o.paints[s as usize] = (vs, fs),
+            Bound::Clipped(p) => o.clipped[p as usize] = (vs, fs),
             _ => (o.vs, o.fs) = (vs, fs),
         }
     }
+    bind_blend(enc, o, bound.mixes(), want.mixes());
     // BIND_SHADER: handle, shader type.
     enc.cmd(ccmd::BIND_SHADER, 0, &[vs, pipe::SHADER_VERTEX]);
     enc.cmd(ccmd::BIND_SHADER, 0, &[fs, pipe::SHADER_FRAGMENT]);
@@ -657,11 +853,14 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
     let mut staged = 0;
     // Which blended draws share a copy: the rule that the stream's price was counted with.
     let mut group = Group::new();
+    let mut clips = Clips::default();
+    let mut constants = Vec::new();
     while at < words.len() {
         let code = words.word(at);
         let len = words.word(at + 1) as usize;
         match code {
             bgl::BEGIN => {
+                clips.none();
                 let handle = words.word(at + 2) as u64 | (words.word(at + 3) as u64) << 32;
                 if !corrupted && current.is_some() && corrupt == Some(current_handle) {
                     offset = corrupt_pixel(enc, o, &mut programs, &mut bound, vertex_buffer, offset);
@@ -694,7 +893,7 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
             bgl::CLEAR => {
                 let f = rgba_floats(words.word(at + 2));
                 // CLEAR: buffers, colour (four words), depth (a double), stencil.
-                if scissor.is_none() {
+                if scissor.is_none() && clips.count == 0 {
                     enc.cmd(
                         ccmd::CLEAR,
                         0,
@@ -707,12 +906,8 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                         t.info.height,
                         scissor,
                     ) {
-                        bind_programs(enc, o, &mut programs, Bound::Solid);
-                        enc.cmd(
-                            ccmd::SET_CONSTANT_BUFFER,
-                            0,
-                            &[pipe::SHADER_FRAGMENT, 0, f[0], f[1], f[2], f[3]],
-                        );
+                        bind_programs(enc, o, &mut programs, Bound::of(gpu_abi::pipeline::SOLID, &clips));
+                        catalogue_constants(enc, &f, &clips);
                         bind_vertices(enc, &mut bound, vertex_buffer);
                         offset = draw_vertices(enc, vertex_buffer, offset, &quad(r), 1);
                     }
@@ -728,13 +923,14 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                     at += len;
                     continue;
                 };
-                bind_programs(enc, o, &mut programs, Bound::Solid);
-                let f = rgba_floats(words.word(at + 3));
-                // SET_CONSTANT_BUFFER: shader type, index, then the data.
-                enc.cmd(ccmd::SET_CONSTANT_BUFFER, 0, &[pipe::SHADER_FRAGMENT, 0, f[0], f[1], f[2], f[3]]);
-                let count = if code == bgl::DRAW { words.word(at + 4) as usize } else { words.word(at + 7) as usize };
-                let buffer = words.word(at + 4) as u64 | (words.word(at + 5) as u64) << 32;
-                let source = words.word(at + 6) as u64;
+                bind_programs(enc, o, &mut programs, Bound::of(gpu_abi::pipeline::SOLID, &clips));
+                catalogue_constants(enc, &rgba_floats(words.word(at + 3)), &clips);
+                // A DRAW without rectangles ends before the places of a buffer's words.
+                let (count, buffer, source) = if code == bgl::DRAW {
+                    (words.word(at + 4) as usize, 0, 0)
+                } else {
+                    (words.word(at + 7) as usize, words.word(at + 4) as u64 | (words.word(at + 5) as u64) << 32, words.word(at + 6) as u64)
+                };
                 verts.clear();
                 let mut rects = 0usize;
                 for r in 0..count {
@@ -810,7 +1006,7 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                     at += len;
                     continue;
                 };
-                bind_programs(enc, o, &mut programs, Bound::Copy);
+                bind_programs(enc, o, &mut programs, Bound::of(gpu_abi::pipeline::COPY, &clips));
                 bind_view(enc, o, &tex);
                 let count = words.word(at + 5) as usize;
                 let mut done = 0usize;
@@ -857,7 +1053,7 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                     if !enc.fixed_quad { offset = write_vertices(enc, vertex_buffer, offset, &verts); }
                     let first = if enc.fixed_quad { 0 } else { (offset - 48 * batch.len() as u32) / 8 };
                     for (n, (ox, oy)) in batch.into_iter().enumerate() {
-                        enc.cmd(ccmd::SET_CONSTANT_BUFFER, 0, &[pipe::SHADER_FRAGMENT, 0, ox, oy, 0, 0]);
+                        catalogue_constants(enc, &[ox, oy, 0, 0], &clips);
                         if enc.fixed_quad {
                             offset = draw_vertices(enc, vertex_buffer, offset, &verts[n*12..(n+1)*12], 1);
                         } else {
@@ -874,19 +1070,11 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                 let buffer = words.word(at+6) as u64 | (words.word(at+7) as u64)<<32;
                 let bytes = words.word(at+8);
                 let count = words.word(at+9) as usize;
-                bind_programs(enc,o,&mut programs,if p == gpu_abi::pipeline::COPY { Bound::Copy } else { Bound::Catalogue(p) });
+                bind_programs(enc, o, &mut programs, Bound::of(p, &clips));
                 let tex = b.source(texture);
                 if let Some(tex) = tex { bind_view_at(enc,o,&tex,0); }
                 if let Some(drawn) = d::blended(p).then(|| drawn_box(words, at, b, &t.info, scissor)).flatten() {
-                    let via = scratch[usize::from(t.info.format == gpu_abi::format::R8G8B8A8)];
-                    if at >= staged {
-                        group.begin(drawn);
-                        staged = group_end(&mut group, words, at + len, b, current_handle, &t.info, scissor);
-                        for &[x0, y0, x1, y1] in group.copies() {
-                            copy_region(enc, via, x0, y0, t.id, x0, y0, x1 - x0, y1 - y0);
-                        }
-                    }
-                    bind_view_at(enc,o,&SourceRes{id:via,format:t.format,width:t.info.width,height:t.info.height},1);
+                    bind_copy(enc, o, &mut group, &mut staged, drawn, words, at, b, (current_handle, t), scissor, scratch);
                 }
                 if p == gpu_abi::pipeline::COVERAGE_SPANS && bytes != 0 {
                     bind_view_at(enc,o,&SourceRes{id:data,format:wire::format::R8G8B8A8_UNORM,width:data_width,height:data_words.div_ceil(data_width)},2);
@@ -898,15 +1086,14 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                 };
                 let table = tables[..table_count].iter().find(|&&(h, _, _)| h == buffer).map_or(0, |e| e.2);
                 let mut send = |enc: &mut Enc, alike: &mut Alike| {
-                    let mut constants = [0; 34];
-                    constants[0] = pipe::SHADER_FRAGMENT;
-                    constants[2..18].copy_from_slice(&alike.params);
-                    constants[22..26].copy_from_slice(&colour);
-                    constants[26] = tex.map_or(0, |x| x.width);
-                    constants[27] = tex.map_or(0, |x| x.height);
-                    constants[28] = table;
-                    constants[29] = data_width.trailing_zeros();
-                    enc.cmd(ccmd::SET_CONSTANT_BUFFER,0,&constants);
+                    let mut constants = [0; CATALOGUE_CONSTANTS];
+                    constants[..16].copy_from_slice(&alike.params);
+                    constants[20..24].copy_from_slice(&colour);
+                    constants[24] = tex.map_or(0, |x| x.width);
+                    constants[25] = tex.map_or(0, |x| x.height);
+                    constants[26] = table;
+                    constants[27] = data_width.trailing_zeros();
+                    catalogue_constants(enc, &constants, &clips);
                     bind_vertices(enc,&mut bound,vertex_buffer);
                     offset=draw_vertices(enc,vertex_buffer,offset,&alike.verts,alike.verts.len()/12);
                     alike.verts.clear();
@@ -938,6 +1125,32 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                 for one in &mut alike[..open] { send(enc, one); }
             }
             bgl::SCISSOR => scissor = Some([2, 3, 4, 5].map(|k| words.word(at + k) as i32)),
+            paint::CLIP => {
+                if !clips.take(words, at) { enc.oom = true; return Vec::new(); }
+            }
+            paint::PAINT => {
+                let Some(t) = current.as_ref() else { at += len; continue; };
+                let Some(drawn) = painted_box(words, at, &t.info, scissor) else { at += len; continue; };
+                let source = words.word(at + 2);
+                bind_programs(enc, o, &mut programs, Bound::Paint(source));
+                if let Some(tex) = b.source(words.word(at + 4) as u64 | (words.word(at + 5) as u64) << 32) {
+                    bind_view(enc, o, &tex);
+                }
+                bind_copy(enc, o, &mut group, &mut staged, drawn, words, at, b, (current_handle, t), scissor, scratch);
+                if !paint_constants(words, at, &clips, &mut constants) { enc.oom = true; return Vec::new(); }
+                enc.cmd(ccmd::SET_CONSTANT_BUFFER, 0, &constants);
+                bind_vertices(enc, &mut bound, vertex_buffer);
+                // Its boxes lie apart, so the device may draw them together.
+                verts.clear();
+                for r in painted(words, at, &t.info, scissor) {
+                    if verts.len() == RECTS_PER_WRITE * 12 {
+                        offset = draw_vertices(enc, vertex_buffer, offset, &verts, RECTS_PER_WRITE);
+                        verts.clear();
+                    }
+                    verts.extend_from_slice(&quad(r));
+                }
+                offset = draw_vertices(enc, vertex_buffer, offset, &verts, verts.len() / 12);
+            }
             bgl::PROBE => {
                 let Some(t) = current.as_ref() else {
                     at += len;
@@ -962,8 +1175,37 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
     if !corrupted && current.is_some() && corrupt == Some(current_handle) {
         corrupt_pixel(enc, o, &mut programs, &mut bound, vertex_buffer, offset);
     }
+    bind_blend(enc, o, programs.mixes(), false);
     enc.end_vertices(vertex_buffer, vertex_offset);
     written
+}
+
+/// Bind the copy of the target that the blended command at `at` reads, which draws into `drawn`. The first of a group
+/// has it made, for all of them.
+#[allow(clippy::too_many_arguments)]
+fn bind_copy(enc: &mut Enc, o: &mut Objects, group: &mut Group, staged: &mut usize, drawn: [u32; 4], words: &(impl Words + ?Sized), at: usize,
+             b: &impl Bindings, (handle, t): (u64, &TargetRes), scissor: Option<[i32; 4]>, scratch: [u32; 2]) {
+    let via = scratch[usize::from(t.info.format == gpu_abi::format::R8G8B8A8)];
+    if at >= *staged {
+        group.begin(drawn);
+        *staged = group_end(group, words, at + words.word(at + 1) as usize, b, handle, &t.info, scissor);
+        for &[x0, y0, x1, y1] in group.copies() {
+            copy_region(enc, via, x0, y0, t.id, x0, y0, x1 - x0, y1 - y0);
+        }
+    }
+    bind_view_at(enc, o, &SourceRes { id: via, format: t.format, width: t.info.width, height: t.info.height }, 1);
+}
+
+/// The boxes of the `PAINT` at `at`, clipped.
+fn painted<'a>(words: &'a (impl Words + ?Sized), at: usize, target: &'a TargetInfo, scissor: Option<[i32; 4]>) -> impl Iterator<Item = [u32; 4]> + 'a {
+    (0..words.word(at + 6) as usize)
+        .map(move |n| core::array::from_fn(|k| words.word(at + paint::HEADER + 4 * n + k) as i32))
+        .filter_map(move |r| stream::clipped(r, target.width, target.height, scissor))
+}
+
+/// The box round them, or none when all of it is clipped.
+fn painted_box(words: &(impl Words + ?Sized), at: usize, target: &TargetInfo, scissor: Option<[i32; 4]>) -> Option<[u32; 4]> {
+    painted(words, at, target, scissor).reduce(union)
 }
 
 /// A draw's instances with the same parameters, which the device draws at once: their quads,
@@ -1024,6 +1266,8 @@ fn group_end(group: &mut Group, words: &(impl Words + ?Sized), mut at: usize, b:
             gpu_abi::draw::COMMAND => drawn_box(words, at, b, target, scissor).is_none_or(|r| {
                 if gpu_abi::draw::blended(words.word(at + 2)) { group.blended(r).is_some() } else { group.plain(r) }
             }),
+            paint::CLIP => true,
+            paint::PAINT => painted_box(words, at, target, scissor).is_none_or(|r| group.blended(r).is_some()),
             _ => false,
         };
         if !goes_on {

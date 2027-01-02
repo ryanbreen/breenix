@@ -63,3 +63,10 @@ path = "../../tests/gt710_spans_encode_test.rs"
 [[test]]
 name = "virgl_passes_encode"
 path = "../../tests/virgl_passes_encode_test.rs"
+
+[[test]]
+name = "virgl_paint"
+path = "../../tests/virgl_paint_test.rs"
+
+[profile.test]
+opt-level = 1

@@ -1044,6 +1044,12 @@ impl Core {
         if self.have[capability::CAPABILITY_SET as usize] {
             c.profile |= abi::profile::REGION_COPY;
         }
+        // A program that hands out a second color, which clips are blended with. Without it the programs of today are as
+        // they were, and the kernel refuses the new commands.
+        if integer && rd(wire::caps::MAX_DUAL_SOURCE_RENDER_TARGETS) > 0 {
+            c.profile |= abi::profile::PAINTS;
+            c.pipelines |= (1 << abi::pipeline::COUNT) - 1;
+        }
         self.have[capability::INTEGER_OPS as usize] = integer;
         self.have[capability::TEXEL_FETCH as usize] = integer;
         self.have[capability::REGION_COPY as usize] = c.profile & abi::profile::REGION_COPY != 0;
@@ -4576,6 +4582,7 @@ impl encode::Bindings for Resolved<'_> {
 
 /// The resources a validated stream names: written targets, every resource, full clears.
 fn named(words: &WordBuf, view: &View) -> Result<(Vec<u32>, Vec<u32>, Vec<u32>, Option<u32>), i64> {
+    use abi::breengel::paint;
     let mut written = Vec::new();
     let mut all = Vec::new();
     let mut whole = Vec::new();
@@ -4586,6 +4593,8 @@ fn named(words: &WordBuf, view: &View) -> Result<(Vec<u32>, Vec<u32>, Vec<u32>, 
     let mut last_written = None;
     let mut target = None;
     let mut whole_clip = true;
+    // Whether a clip with a shape of its own holds.
+    let mut shaped = false;
     let mut size = [0u32; 2];
     let mut at = 0;
     while at < words.len() {
@@ -4602,11 +4611,13 @@ fn named(words: &WordBuf, view: &View) -> Result<(Vec<u32>, Vec<u32>, Vec<u32>, 
             stream::cmd::DRAW_BUFFER => view.get(handle(4)).map(|e| e.id),
             stream::cmd::DRAW_SAMPLED => view.get(handle(3)).map(|e| e.id),
             stream::cmd::COPY => view.get(handle(2)).map(|e| e.id),
+            paint::PAINT => view.get(handle(4)).map(|e| e.id),
             _ => None,
         };
         if code == stream::cmd::BEGIN {
             target = found;
             whole_clip = true;
+            shaped = false;
             if let Some(e) = view.get(handle(2)) {
                 size = [e.width, e.height];
             }
@@ -4618,7 +4629,9 @@ fn named(words: &WordBuf, view: &View) -> Result<(Vec<u32>, Vec<u32>, Vec<u32>, 
                 size[1],
                 Some(r),
             ) == Some([0, 0, size[0], size[1]]);
-        } else if code == stream::cmd::CLEAR && whole_clip {
+        } else if code == paint::CLIP {
+            shaped = words.word(at + 2) > 0;
+        } else if code == stream::cmd::CLEAR && whole_clip && !shaped {
             if let Some(id) = target {
                 add(&mut whole, id);
             }
@@ -4642,6 +4655,7 @@ fn named(words: &WordBuf, view: &View) -> Result<(Vec<u32>, Vec<u32>, Vec<u32>, 
             }
         }
         let writes = (code == abi::draw::COMMAND && words.word(at+9)>0)
+            || (code == paint::PAINT && words.word(at + 6) > 0)
             || code == stream::cmd::CLEAR
             || code == stream::cmd::PROBE
             || (code == stream::cmd::DRAW && words.word(at + 4) > 0)
@@ -4808,7 +4822,12 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
         words: &words,
         filtered: injection.as_ref().map(|(word, _, _)| *word),
     };
-    let plan = match stream::validate(&validation, &resolved) {
+    let checked = if with_core(|c| c.caps.profile & abi::profile::PAINTS != 0).unwrap_or(false) {
+        stream::validate_paints(&validation, &resolved)
+    } else {
+        stream::validate(&validation, &resolved)
+    };
+    let plan = match checked {
         Ok(plan) => plan,
         Err(r) => {
             if let Some((_, index, point)) = injection {
