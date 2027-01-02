@@ -523,6 +523,44 @@ impl Client {
         closed.decode(CloseResponse::decode)?;
         Ok(info.decode(QueryInfoResponse::decode)?.info)
     }
+    /// What `open` and then `query_file` say, in one trip to the server. A file
+    /// of which the second says nothing is closed again.
+    pub fn open_query(
+        &mut self,
+        path: &str,
+        access: u32,
+        disposition: CreateDisposition,
+        options: u32,
+    ) -> Result<(FileId, FileAllInformation), Error> {
+        let (file, info) = if self.session.credits() < 2 {
+            let file = self.open(path, access, disposition, options)?.file_id;
+            (file, self.query_file(file))
+        } else {
+            let name = relative_path(path)?;
+            let [opened, info] = self.exchange_related([
+                Request::Create(create_request(&name, access, disposition, options)),
+                Request::QueryInfo(QueryInfoRequest { file_id: FileId::NONE, output_length: 65536 }),
+            ])?;
+            if opened.header.status != 0 {
+                return Err(Error::Status(NtStatus(opened.header.status)));
+            }
+            let file = opened.decode(CreateResponse::decode)?.file_id;
+            let info = match info.header.status {
+                0 => info.decode(QueryInfoResponse::decode).map(|info| info.info).map_err(Error::from),
+                status => Err(Error::Status(NtStatus(status))),
+            };
+            (file, info)
+        };
+        match info {
+            Ok(info) => Ok((file, info)),
+            Err(error) => {
+                if matches!(error, Error::Status(_)) {
+                    let _ = self.close(file);
+                }
+                Err(error)
+            }
+        }
+    }
     pub fn query_fs_size(&mut self, id: FileId) -> Result<FileFsFullSizeInformation, Error> {
         Ok(self
             .success(Request::QueryFsSize(QueryFsSizeRequest { file_id: id }))?

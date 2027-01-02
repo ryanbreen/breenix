@@ -40,6 +40,25 @@ pub trait Backend {
     ) -> Result<FileAllInformation, u32> {
         with_open(self, path, access, disposition, options, |b, id| b.query_file(id))
     }
+    /// Open the file at `path`, and what the server says of it. An error leaves nothing open.
+    fn open_query(
+        &mut self,
+        path: &str,
+        access: u32,
+        disposition: CreateDisposition,
+        options: u32,
+    ) -> Result<(FileId, FileAllInformation), u32> {
+        let id = self.open(path, access, disposition, options)?;
+        match self.query_file(id) {
+            Ok(info) => Ok((id, info)),
+            Err(status) => {
+                if !files::invalid_session(status) {
+                    let _ = self.close(id);
+                }
+                Err(status)
+            }
+        }
+    }
     fn list_batch(&mut self, id: FileId, restart: bool) -> Result<Vec<DirectoryEntry>, u32>;
     fn list_handle(&mut self, id: FileId) -> Result<Vec<DirectoryEntry>, u32>;
     fn set_info(&mut self, id: FileId, info: SetInfo<'_>) -> Result<(), u32>;
@@ -259,7 +278,7 @@ impl<B: Backend> Namespace<B> {
             if late.is_some_and(|late| Instant::now() >= late) {
                 return Ok(None);
             }
-            match self.lookup(parent, &entry.name, now) {
+            match self.ask(path.clone(), parent, now) {
                 Ok(attr) => return Ok(Some(attr.node)),
                 Err(2) => return Ok(Some(self.node(path, parent, 0))),
                 Err(error) => return Err(error),
@@ -279,8 +298,24 @@ impl<B: Backend> Namespace<B> {
             with_open(&mut s.backend, path, access, disp, opts, &mut f)
         })
     }
+    /// The file at a name. What the server said less than a second ago answers
+    /// for a file that nobody here has open; an open one can have lost its name.
     pub fn lookup(&mut self, parent: u64, name: &str, now: u64) -> Result<Attr, i32> {
         let path = self.child(parent, name)?;
+        if let Some(a) = self.paths.get(&path).and_then(|&node| self.fresh(node, now)) {
+            if self.held(a.node, 0).is_none() {
+                return Ok(a);
+            }
+        }
+        self.ask(path, parent, now)
+    }
+    /// What is remembered of a node for less than a second.
+    fn fresh(&self, node: u64, now: u64) -> Option<Attr> {
+        let &(at, a) = self.cache.get(&node)?;
+        now.checked_sub(at).is_some_and(|age| age < 1_000_000_000).then_some(a)
+    }
+    /// The file that the server has at `path` now.
+    fn ask(&mut self, path: String, parent: u64, now: u64) -> Result<Attr, i32> {
         let info = self.operation(|s| {
             s.backend.query_path(&path, access::READ_ATTRIBUTES, CreateDisposition::Open, 0)
         })?;
@@ -290,10 +325,8 @@ impl<B: Backend> Namespace<B> {
         Ok(a)
     }
     pub fn getattr(&mut self, node: u64, now: u64) -> Result<Attr, i32> {
-        if let Some(&(at, a)) = self.cache.get(&node) {
-            if now.checked_sub(at).is_some_and(|age| age < 1_000_000_000) {
-                return Ok(a);
-            }
+        if let Some(a) = self.fresh(node, now) {
+            return Ok(a);
         }
         if let Some(handle) = self.held(node, access::READ_ATTRIBUTES) {
             return self.held_attr(node, handle, None, now);

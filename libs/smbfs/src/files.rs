@@ -226,15 +226,14 @@ impl<B: Backend> Namespace<B> {
     ) -> Result<(FileId, FileAllInformation), i32> {
         let mut again = false;
         self.operation(|s| {
-            let opened = s.backend.open(path, access, disposition, options);
+            let opened = s.backend.open_query(path, access, disposition, options);
             let again = std::mem::replace(&mut again, true);
-            let id = opened.map_err(|status| if again && status == NAME_TAKEN { UNSURE } else { status })?;
-            match s.backend.query_file(id).and_then(|info| same(file, info)) {
+            let (id, info) =
+                opened.map_err(|status| if again && status == NAME_TAKEN { UNSURE } else { status })?;
+            match same(file, info) {
                 Ok(info) => Ok((id, info)),
                 Err(status) => {
-                    if !invalid_session(status) {
-                        let _ = s.backend.close(id);
-                    }
+                    let _ = s.backend.close(id);
                     Err(status)
                 }
             }

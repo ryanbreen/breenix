@@ -116,6 +116,15 @@ impl Backend for Connection {
     ) -> Result<FileAllInformation, u32> {
         self.client.query_path(path, access, disposition, options).map_err(client_error)
     }
+    fn open_query(
+        &mut self,
+        path: &str,
+        access: u32,
+        disposition: CreateDisposition,
+        options: u32,
+    ) -> Result<(FileId, FileAllInformation), u32> {
+        self.client.open_query(path, access, disposition, options).map_err(client_error)
+    }
     fn list_batch(&mut self, id: FileId, restart: bool) -> Result<Vec<DirectoryEntry>, u32> {
         self.client.list_batch(id, restart).map_err(client_error)
     }
