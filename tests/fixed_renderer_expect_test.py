@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import unittest
 from PIL import Image
@@ -11,6 +12,13 @@ ROOT=Path(__file__).resolve().parents[1]
 api=runpy.run_path(str(ROOT/'scripts/screens/verify_expect.py'))
 
 class FixedRendererExpect(unittest.TestCase):
+    def test_sources_of_a_commit_are_those_of_its_checkout_also_behind_a_link(self):
+        head=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+        sources=api['fixed_renderer_sources'](head)
+        self.assertIn('libs/libfont/src/lib.rs',sources)
+        if not subprocess.check_output(['git','status','--porcelain'],cwd=ROOT):
+            self.assertEqual(sources,api['fixed_renderer_sources']())
+
     def test_complete_frame_match_and_refusals(self):
         case='panel/handoff'
         expect=next(c['expect'] for g in json.loads((ROOT/'docs/suites/breengel.json').read_text())['categories']

@@ -291,16 +291,33 @@ class PortableRootTest(unittest.TestCase):
                 'sha256.rs': 'libs/libbreenix/src/crypto/sha256.rs',
                 'breenfs_crc32c.rs': 'kernel/src/fs/breenfs/crc32c.rs',
                 'breenfs_siphash.rs': 'kernel/src/random/siphash.rs',
-                'ascii-20-regular.bin': 'libs/console-font/src/tables/ascii-20-regular.bin',
             }
             for name, relative in sources.items():
                 source = repo / relative
                 source.parent.mkdir(parents=True)
                 source.write_bytes(relative.encode())
                 (stub / name).symlink_to('../../../../' + relative)
-            local.git(repo, 'add', '.')
-            local.git(repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
-                      'commit', '-qm', 'stub source fixture')
+
+            def commit(folder):
+                local.git(folder, 'add', '.')
+                local.git(folder, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'fixture')
+                return local.git(folder, 'rev-parse', 'HEAD')
+            # The font is a file of BreenGL, at the commit that breengel.toml names and not at its newest.
+            breengel, font = root / 'breengel', 'src/tables/ascii-20-regular.bin'
+            source = breengel / 'crates/console-font' / font
+            source.parent.mkdir(parents=True)
+            source.write_bytes(font.encode())
+            subprocess.run(['git', 'init', '-q', '-b', 'main', str(breengel)], check=True)
+            pin = commit(breengel)
+            source.write_bytes(b'newer')
+            commit(breengel)
+            (repo / 'breengel.toml').write_text(f'repo = "{breengel}"\ncommit = "{pin}"\n')
+            (repo / 'breengel').symlink_to('build/breengel')
+            (repo / 'libs/console-font').symlink_to('../breengel/crates/console-font')
+            (repo / '.gitignore').write_text('build/\n')
+            (stub / 'manager').mkdir()
+            (stub / 'manager/ascii-20-regular.bin').symlink_to('../../../../../libs/console-font/' + font)
+            commit(repo)
             local.git(repo, 'remote', 'add', 'origin', str(repo))
             lane = root / 'lane'
             local.git(repo, 'worktree', 'add', '-q', '--detach', str(lane))
@@ -311,7 +328,7 @@ class PortableRootTest(unittest.TestCase):
                 pass
 
             def inspect_snapshot(helper):
-                for name, relative in sources.items():
+                for name, relative in {**sources, 'manager/ascii-20-regular.bin': font}.items():
                     stub_source = helper.parent / 'efi-stub/src' / name
                     self.assertTrue(stub_source.is_file(), f'the archived stub {name} link must resolve')
                     self.assertEqual(stub_source.read_bytes(), relative.encode())
@@ -322,6 +339,19 @@ class PortableRootTest(unittest.TestCase):
                 local.build(args, repo, repo, cache)
             with patch.object(local, 'load_build', side_effect=inspect_snapshot), self.assertRaises(SnapshotChecked):
                 local.build(args, repo, lane, cache)
+            # The kernel is built with the lane's BreenGL, whose changes Breenix's git does not see.
+            (lane / 'libs/console-font' / font).write_bytes(b'changed')
+            self.assertEqual(local.git(lane, 'status', '--porcelain'), '')
+            with self.assertRaisesRegex(ValueError, 'names its commit'):
+                local.build(args, repo, lane, cache)
+
+    def test_each_link_of_this_commits_stub_leads_to_a_file_of_the_snapshot(self):
+        local, root = load_script('metal-build-local'), Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temporary:
+            local.unpack_tools(root, 'HEAD', temporary)
+            links = [path for path in Path(temporary, 'scripts/metal/efi-stub').rglob('*') if path.is_symlink()]
+            self.assertTrue(links)
+            self.assertEqual([path.name for path in links if not path.is_file()], [])
 
     def test_local_resolver_uses_payload_definitions_for_all_and_named_lists(self):
         local = load_script('metal-build-local')

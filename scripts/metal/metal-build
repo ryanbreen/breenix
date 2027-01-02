@@ -106,6 +106,9 @@ def outer(args):
     git('clone', '--shared', '--quiet', args.repo, str(clone))
     git('-C', str(clone), 'checkout', '--quiet', '--detach', args.sha)
     git('-C', str(clone), 'remote', 'set-url', 'origin', git('-C', args.repo, 'remote', 'get-url', 'origin'))
+    if (clone / 'breengel').is_symlink():
+        # The kernel is built with it, and its links lead there. A build without programs does not put it there.
+        subprocess.run([str(clone / 'scripts/lanes.py'), 'breengel'], check=True)
     # The pinned Rust library, as the x86 gate's tree helper materialises it: a snapshot of the pin inside the
     # tree, linked relatively so the library's libc patch resolves to this checkout.
     link = clone / 'rust-fork'
