@@ -209,6 +209,7 @@ the fragment program needs for the contract's whole input range (section 1.5, it
 | `rounded_rect` | contract rounded rectangles | §5.6's corner predicate | 96 |
 | `gradient_v` | contract vertical gradients | §5.7's integer interpolation and division | 64 |
 | `triangle` | triangles with integer vertices | edge functions with an explicit top-left rule, evaluated in the shader | 96 |
+| `coverage_over`, `solid_over` | glyphs and boxes of a colour with alpha, where the device takes paints | §2's over with a premultiplied colour, and for the first its R8 coverage | 32 |
 | `probe_int` | one integer routine per pixel, selected by parameter | writes the routine's result bytes; used only by `profile` cases | 96 |
 
 Geometry is integers. The kernel builds vertex positions as IEEE-754 bit patterns from integers with integer
@@ -346,7 +347,7 @@ and 415 (`652a4494`) was reverted (`0f53872e`) and is not reapplied.
   per-fragment steps are a constant of the pipeline, except `coverage_spans`, whose steps for a row are the
   number of crossings on that row's 8 sub-scanlines (read from the buffer's per-sub-scanline offsets in
   `O(rows × 8)`). Limits per submission: 65,536 draws, 1,048,576 instances, 64 MiB of buffers, 2³¹ estimated
-  steps of work, of which each command, instance, and pass takes its part, and 2²⁷ in one pixel of one
+  steps of work, of which each command, instance, and pass takes its part, and 2²⁰ in one pixel of one
   instance (`docs/gui/gpu-abi.md`); per context, 4 submissions in flight. Every shader loop has a trip count
   fixed by the pipeline or clamped by a validated parameter, so the estimate bounds the device work.
 - **The watchdog.** A submission whose fence has not completed 2 s after it was sent is treated as hung: its
@@ -881,7 +882,7 @@ change to the ordinary watchdog, fence, readback or IRQ-masking bounds.
 little-endian, reserved bytes zero, produced atomically with the pixels it describes.
 
 `READBACK` allocates temporary whole-rectangle staging in guest-backing frames. The staging is charged
-to the process's 192 MiB guest-backing quota and `RLIMIT_AS`, and `COUNTERS` reports the staging under
+to the process's 256 MiB guest-backing quota and `RLIMIT_AS`, and `COUNTERS` reports the staging under
 `resource_bytes` while it is held. `READBACK` may fail with ENOMEM when staging cannot be charged to
 the process's guest-backing quota or `RLIMIT_AS`. The charge is released when the staging is freed.
 
@@ -1446,7 +1447,7 @@ implementation. This amendment states those interfaces, in its own PR before the
 <!-- claim-lint:ok: Normative G6 interface requirement stated by this amendment, docs/gui/gpu.md section 1.16, not a measured result. -->
 - **Per-submission copy quotas.** `SUBMIT`'s private copies (the copy of the stream, the snapshot of the
   buffer ranges it names and the translated device command chunks) and the device vertex storage it creates
-  are charged to the process's 192 MiB GPU memory quota and to `RLIMIT_AS` while they are held, like `UPLOAD`
+  are charged to the process's 256 MiB GPU memory quota and to `RLIMIT_AS` while they are held, like `UPLOAD`
   and `READBACK` staging. `COUNTERS` reports them in their own field, `copy_bytes` at offset 136, so
   `resource_bytes` keeps its meaning (guest backing and staging), and `gpu_resource_bytes` includes both. The
   quota limits the sum of `resource_bytes` and `copy_bytes`. The stream copy

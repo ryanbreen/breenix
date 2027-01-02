@@ -262,6 +262,7 @@ pub(super) fn prepare() -> Result<(), i64> {
         encode::Extras {
             vertex_buffer: c.vertices,
             scratch: [c.scratch, 0],
+            clears: [false; 3],
             data: 0,
             data_width: 0,
             flip_y: FLIP_Y,

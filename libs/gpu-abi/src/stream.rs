@@ -7,7 +7,8 @@
 
 use crate::breengel::stream as shared;
 #[cfg(feature = "alloc")]
-use crate::{limits, pipeline};
+use crate::limits;
+use crate::pipeline;
 pub use shared::{clip, clipped, copy_overlaps, encode, Plan, Refusal, Resolver, SourceInfo, TargetInfo, Words};
 
 /// Command codes.
@@ -25,13 +26,52 @@ pub mod error {
     pub const BAD_PROBE: u32 = 18;
 }
 
-/// What Breenix's check has of its own.
+/// The steps of work of one pixel of a pipeline (of a texel for `BOX_FILTER`, and of a crossing for `COVERAGE_SPANS`), so that
+/// no stream that the limits let through comes near the watchdog's time (`docs/gui/gpu-abi.md`).
+///
+/// With [`profile::PAINTS`](crate::profile::PAINTS) the device is VirGL, which was measured: it is what BreenGL's other
+/// systems count, or more where VirGL takes longer. The other devices were not measured, and have estimates that are high.
+pub fn steps(pipe: u32, paints: bool) -> Option<u64> {
+    use pipeline as p;
+    let shared = crate::draw::steps(pipe);
+    match pipe {
+        p::GRADIENT_V if paints => Some(32),
+        p::BITMAP_TEXT | p::LINE if paints => Some(8),
+        _ if paints => shared,
+        p::OVER | p::OVER_STRAIGHT => Some(128),
+        p::COVERAGE | p::BITMAP_TEXT => Some(256),
+        p::BOX_FILTER => Some(512),
+        p::CIRCLE_FILL | p::CIRCLE_OUTLINE => Some(2048),
+        p::ROUNDED_RECT | p::TRIANGLE => Some(4096),
+        p::COPY_SCALED | p::NEAREST_SCALED | p::LINE | p::COVERAGE_SPANS => Some(8192),
+        p::GRADIENT_V => Some(32_768),
+        _ => shared,
+    }
+}
+/// What a rectangle counts beside that for each texel or crossing of its deepest pixel: the GPU of VirGL's host waits for one
+/// of them before it comes to the next. The estimates of the other devices have room for it.
+pub fn depth(pipe: u32, paints: bool) -> u64 {
+    match pipe {
+        pipeline::BOX_FILTER if paints => 32,
+        pipeline::COVERAGE_SPANS if paints => 2048,
+        _ => 0,
+    }
+}
+
+/// What Breenix's check has of its own. `PAINTS` says whether the backend draws `PAINT` and `CLIP`.
 #[cfg(feature = "alloc")]
-struct Breenix;
+struct Breenix<const PAINTS: bool>;
 #[cfg(feature = "alloc")]
-impl shared::Rules for Breenix {
+impl<const PAINTS: bool> shared::Rules for Breenix<PAINTS> {
     const PIXEL: u64 = limits::PIXEL;
-    const PIPELINES: u32 = pipeline::PROBE_INT;
+    const PAINTS: bool = PAINTS;
+    fn steps(pipe: u32) -> Option<u64> {
+        steps(pipe, PAINTS)
+    }
+    fn depth(pipe: u32) -> u64 {
+        depth(pipe, PAINTS)
+    }
+    const PIPELINES: u32 = if PAINTS { pipeline::COUNT } else { pipeline::SHARED };
     const OWN_PIPELINE: Option<u32> = Some(pipeline::PROBE_INT);
     fn command(code: u32, length: usize, has_target: bool, word: &dyn Fn(usize) -> u32) -> Result<([i32; 4], u64), u32> {
         if code != cmd::PROBE {
@@ -50,10 +90,17 @@ impl shared::Rules for Breenix {
     }
 }
 
-/// Check `words` and return its plan, or the first refusal.
+/// Check `words` and return its plan, or the first refusal. This is the check of a backend without
+/// [`profile::PAINTS`](crate::profile::PAINTS).
 #[cfg(feature = "alloc")]
 pub fn validate(words: &(impl Words + ?Sized), resolver: &impl Resolver) -> Result<Plan, Refusal> {
-    shared::walk_by::<Breenix>(words, resolver, shared::Blending::Apart, &mut ())
+    shared::walk_by::<Breenix<false>>(words, resolver, shared::Blending::Apart, &mut ())
+}
+
+/// The same check for a backend with [`profile::PAINTS`](crate::profile::PAINTS).
+#[cfg(feature = "alloc")]
+pub fn validate_paints(words: &(impl Words + ?Sized), resolver: &impl Resolver) -> Result<Plan, Refusal> {
+    shared::walk_by::<Breenix<true>>(words, resolver, shared::Blending::Apart, &mut ())
 }
 
 /// A `COPY`'s rectangle, which the check found inside its source, `[sx, sx + w) x [sy, sy + h)` clipped to a `source`

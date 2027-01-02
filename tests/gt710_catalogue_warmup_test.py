@@ -28,8 +28,8 @@ impl Core {
 }
 fn main() {
  let mut c=Core { contexts:BTreeMap::from([(1,Ctx { state:CtxState::Live, warm:0, warm_required:0xffff, warm_failures:0, native_warm_scratch:Some(()) })]),warm_step:None };
- assert_eq!(catalogue_mask(),(1<<gpu_abi::pipeline::PROBE_INT)-1);
- for pipe in 0..gpu_abi::pipeline::PROBE_INT {
+ assert_eq!(catalogue_mask(),(1<<gpu_abi::pipeline::SHARED)-1);
+ for pipe in 0..gpu_abi::pipeline::SHARED {
   let snapshot=gpu_abi::draw::blended(pipe);
   c.warm_step=Some(WarmStep {ctx:1,pipeline:pipe,left:1+u32::from(snapshot),refused:false,lost:false});
   if snapshot {

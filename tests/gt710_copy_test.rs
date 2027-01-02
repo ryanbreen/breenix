@@ -25,6 +25,25 @@ fn rectangles_use_virtual_addresses_and_engine_ordered_epoch_releases() {
     assert_eq!(sem,vec![vec![0,0x800004,0xabcdef01],vec![0,0x800008,0x12345678],vec![0,0x800000,77]]);
 }
 #[test]
+fn an_image_is_emptied_before_the_copy_into_it() {
+    let image = |address| copy::Image { address, width: 60, height: 20, texel_bytes: 4, pitch: 256, block_height: 1, bytes: 256 * 24 };
+    let (from, to) = (image(0x20_0000), image(0x40_0000));
+    let plan = copy::region(from, to, [3, 4, 5, 6, 3, 4], None).unwrap();
+    // The launches, each with the place, the width, and the height that it writes.
+    let launches = |plan| {
+        let (mut out, mut at) = (Vec::new(), [0; 3]);
+        for (method, words) in methods(&copy::encode_plan(plan, 0x1_0000, 7, 19).unwrap()) {
+            if method == 0x400 { at = [words[3], words[6], words[7]]; }
+            if method == 0x300 { out.push((words[0], at)); }
+        }
+        out
+    };
+    let plain = launches(plan);
+    let emptied = launches(plan.into_empty(to).unwrap());
+    assert_eq!(emptied[0], (0x686, [0x40_0000, 60, 20]));
+    assert_eq!(emptied[1..], plain);
+}
+#[test]
 fn encoder_rejects_overflow_bad_pitches_and_unstaged_overlap() {
     let good=Rect{src:0x200000,dst:0x400000,width:4097,height:2,src_pitch:4111,dst_pitch:8192};
     for r in [Rect{width:0,..good},Rect{height:0,..good},Rect{width:9000,..good},

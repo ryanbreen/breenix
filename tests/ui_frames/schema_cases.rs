@@ -162,7 +162,7 @@ pub fn structural_vacuous() -> CaseResult {
                     w: 98,
                     h: 98,
                 },
-                colour: [255, 0, 0],
+                color: [255, 0, 0],
             },
             None,
         )

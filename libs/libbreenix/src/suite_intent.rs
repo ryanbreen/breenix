@@ -142,8 +142,9 @@ pub(super) fn streams(source: [u32; 2], mode: [u32; 2], target: u64, texture: u6
             &[[left+2, top+2, right-2, bottom-2]]);
     }
     let mut streams = vec![stream];
-    let steps = abi::draw::steps(abi::pipeline::NEAREST_SCALED).ok_or("intent-pipeline")?;
-    // A second pass's price is more than what the commands and the tiles count beside their own.
+    let steps = abi::stream::steps(abi::pipeline::NEAREST_SCALED, false).ok_or("intent-pipeline")?;
+    // That is the most that a device counts. A second pass's price is more than what the commands and the tiles count
+    // beside their own.
     let capacity = (abi::limits::WORK - 2 * abi::limits::PASS) / steps;
     let mut remaining = capacity;
     let mut batch = Vec::new();

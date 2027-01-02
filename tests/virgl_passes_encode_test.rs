@@ -94,7 +94,7 @@ fn meaning(words: &[u32]) -> Picture {
 fn device(words: &[u32]) -> (Picture, usize, usize) {
     let mut enc = encode::Enc::new();
     encode::translate(&mut enc, &mut encode::Objects::new(), words, &View, encode::Extras {
-        vertex_buffer: VERTICES, scratch: [SCRATCH; 2], data: 0, data_width: 1024, flip_y: false, corrupt: None, suppress: None, swap: None });
+        vertex_buffer: VERTICES, scratch: [SCRATCH; 2], clears: [false; 3], data: 0, data_width: 1024, flip_y: false, corrupt: None, suppress: None, swap: None });
     let (mut target, mut scratch, mut vertices, mut constants) = (blank(), blank(), vec![0u32; 1 << 18], Vec::new());
     let (mut draws, mut copies) = (0, 0);
     for chunk in enc.finish().unwrap() {
@@ -194,7 +194,7 @@ impl stream::Resolver for Wide {
 fn copied(words: &[u32]) -> Vec<Vec<u64>> {
     let mut enc = encode::Enc::new();
     encode::translate(&mut enc, &mut encode::Objects::new(), words, &Wide, encode::Extras {
-        vertex_buffer: VERTICES, scratch: [SCRATCH; 2], data: 0, data_width: 1024, flip_y: false, corrupt: None, suppress: None, swap: None });
+        vertex_buffer: VERTICES, scratch: [SCRATCH; 2], clears: [false; 3], data: 0, data_width: 1024, flip_y: false, corrupt: None, suppress: None, swap: None });
     let (mut sizes, mut drawn) = (Vec::<Vec<u64>>::new(), true);
     for chunk in enc.finish().unwrap() {
         let mut at = 0;
@@ -226,7 +226,7 @@ fn the_estimate_charges_what_the_copies_take() {
         let sizes = copied(&words);
         assert_eq!(sizes.len() as u64, plan.shared);
         let sizes = sizes.concat();
-        let charged = plan.estimate - plan.area * draw::steps(pipeline::OVER).unwrap();
+        let charged = plan.estimate - plan.area * stream::steps(pipeline::OVER, false).unwrap();
         assert_eq!(sizes.iter().sum::<u64>(), charged, "{pairs} pairs");
         sizes
     };
@@ -247,7 +247,7 @@ fn a_draw_that_a_pass_has_no_room_for_is_copied_with_the_next_ones() {
     over(&mut words, &[instance([1, 1, 513, 513], 0, false)]);
     let plan = stream::validate(&words[..], &Wide).unwrap();
     let sizes = copied(&words);
-    let charged = plan.estimate - 63 - (plan.area - 63) * draw::steps(pipeline::OVER).unwrap();
+    let charged = plan.estimate - 63 - (plan.area - 63) * stream::steps(pipeline::OVER, false).unwrap();
     assert_eq!(sizes, [vec![1], vec![512 * 512]]);
     assert_eq!((charged, plan.shared), (1 + 512 * 512, 2));
 }

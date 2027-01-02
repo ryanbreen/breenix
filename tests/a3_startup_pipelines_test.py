@@ -47,7 +47,7 @@ use std::collections::BTreeMap;
 mod abi { pub mod pipeline {
  pub const SOLID:u32=0; pub const COPY:u32=1; pub const NEAREST_SCALED:u32=3; pub const OVER:u32=5;
  pub const COVERAGE:u32=7; pub const COVERAGE_SPANS:u32=8; pub const BITMAP_TEXT:u32=9;
- pub const PROBE_INT:u32=16;
+ pub const SHARED:u32=16; pub const PROBE_INT:u32=30;
 } @FLAGS@ }
 use abi::pipeline;
 mod encode { pub const ALL_WARM:u32=0xffff; }

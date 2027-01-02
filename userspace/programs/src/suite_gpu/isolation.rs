@@ -30,7 +30,7 @@ const K_MS: u64 = 250;
 /// W, the watchdog period (section 1.4.1).
 const W_MS: u64 = 2_000;
 /// The per-process GPU memory quota (section 1.4).
-const QUOTA: u64 = 192 << 20;
+const QUOTA: u64 = 256 << 20;
 /// Test-control points 2 `irq-hold` and 3 `emit-diagnostic` (`docs/gui/gpu-abi.md`).
 const IRQ_HOLD: u32 = 2;
 const EMIT_DIAGNOSTIC: u32 = 3;
@@ -693,8 +693,9 @@ pub fn quota_contexts() -> CaseResult {
 pub fn work_estimate_refused() -> CaseResult {
     let _case = begin()?;
     let ctx = context()?;
-    // gradient_v weighs 32,768 steps a fragment (gpu-abi.md, G5): 256 x 255 of them, and solid pixels for what
-    // the commands, the instances, and the pass leave of 2^31.
+    // 256 x 255 pixels of gradient_v at the device's price (gpu-abi.md), and solid pixels for what the commands, the
+    // instances, and the pass leave of 2^31.
+    let price = stream::steps(pipeline::GRADIENT_V, caps()?.profile & abi::profile::PAINTS != 0).expect("a pipeline of the catalogue");
     let t = target(format::B8G8R8A8, 256, 256)?;
     let mut params = [0u32; 16];
     params[..3].copy_from_slice(&[0, 256, BLUE]);
@@ -702,7 +703,7 @@ pub fn work_estimate_refused() -> CaseResult {
     encode::begin(&mut at_cap, t);
     abi::draw::encode(&mut at_cap, pipeline::GRADIENT_V, RED, 0, 0, 0, &[abi::draw::Instance { rect: [0, 0, 256, 255], params }]);
     let whole = 256 * 256 + limits::INSTANCE;
-    let rest = limits::WORK - 256 * 255 * 32_768 - limits::PASS - 3 * limits::COMMAND - limits::INSTANCE;
+    let rest = limits::WORK - 256 * 255 * price - limits::PASS - 3 * limits::COMMAND - limits::INSTANCE;
     let (count, rest) = (rest / whole, rest % whole - 2 * limits::INSTANCE);
     let (rows, last) = ((rest / 256) as i32, (rest % 256) as i32);
     let mut rects = vec![[0, 0, 256, 256]; count as usize];
@@ -990,7 +991,7 @@ fn malformed(g: &mut Rng, f: &FuzzSet, has_target: bool, s: &mut Vec<u32>) -> (u
     loop {
         match g.below(14) {
             0 => {
-                let code = [0u32, 10, 11, 64, 0x7FFF_FFFF, u32::MAX][g.below(6) as usize];
+                let code = [0u32, 12, 13, 64, 0x7FFF_FFFF, u32::MAX][g.below(6) as usize];
                 s.extend_from_slice(&[code, 2]);
                 return (e::UNKNOWN_COMMAND, false);
             }
@@ -1012,7 +1013,7 @@ fn malformed(g: &mut Rng, f: &FuzzSet, has_target: bool, s: &mut Vec<u32>) -> (u
                 return (e::BAD_HANDLE, false);
             }
             5 if has_target => {
-                encode::draw(s, 17 + g.below(1_000) as u32, 0, &[[0, 0, 1, 1]]);
+                encode::draw(s, pipeline::PROBE_INT + 1 + g.below(1_000) as u32, 0, &[[0, 0, 1, 1]]);
                 return (e::BAD_PIPELINE, false);
             }
             6 if has_target => {
@@ -1350,11 +1351,8 @@ fn failing_calls(ctx: u64, t: u64, rounds: u32) -> R<u64> {
         check("SUBMIT past the work cap", {
             let mut s = Vec::new();
             encode::begin(&mut s, t);
-            let rects = vec![[0, 0, 8, 6]; 4_000];
-            let mut params = [0u32; 16];
-            params[..3].copy_from_slice(&[0, 6, 0]);
-            let inst: Vec<abi::draw::Instance> = rects.iter().map(|r| abi::draw::Instance { rect: *r, params }).collect();
-            abi::draw::encode(&mut s, pipeline::GRADIENT_V, 0, 0, 0, 0, &inst);
+            // Each is a pass of its own, whatever a device counts for a pixel.
+            for _ in 0..limits::WORK / limits::PASS { encode::clear(&mut s, 0); }
             gpu::submit(ctx, &s).0
         })?;
         check("SUBMIT on a guessed context", gpu::submit(0x55 + i as u64, &[stream::cmd::CLEAR, 3, 0]).0)?;

@@ -24,7 +24,7 @@ pub fn source_clip(pipe: u32, mut i: Instance, source: Option<SourceInfo>) -> Op
                 a[1] + (t.height as i128 - a[3]) * n,
             ])
         }
-        p::OVER | p::OVER_STRAIGHT | p::COVERAGE => {
+        p::OVER | p::OVER_STRAIGHT | p::COVERAGE | p::COVERAGE_OVER => {
             let t = source?;
             Some([
                 a[0] - a[2],

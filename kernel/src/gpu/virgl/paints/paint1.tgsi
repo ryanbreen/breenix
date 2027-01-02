@@ -1,0 +1,726 @@
+FRAG
+DCL IN[0], POSITION, LINEAR
+DCL OUT[0], COLOR
+DCL SAMP[0]
+DCL SAMP[1]
+DCL SVIEW[0], 2D, FLOAT
+DCL SVIEW[1], 2D, FLOAT
+DCL CONST[0..184]
+DCL TEMP[0..38]
+DCL ADDR[0]
+IMM[0] UINT32 {1056964608, 3212836864, 0, 1065353216}
+IMM[1] UINT32 {1132396544, 1124073472, 998244352, 1098383360}
+IMM[2] UINT32 {1099169792, 1099694080, 814313567, 1073741824}
+IMM[3] UINT32 {1077936128, 1082130432, 1084227584, 1086324736}
+IMM[4] UINT32 {1088421888, 1090519040, 1091567616, 1098907648}
+IMM[5] UINT32 {3242196992, 1048576000, 1092616192, 1093664768}
+IMM[6] UINT32 {1094189056, 1094713344, 1095761920, 1096810496}
+IMM[7] UINT32 {1050253722, 1058474557, 1038174126, 1097859072}
+MUL TEMP[0].xy, CONST[0].xyyy, IN[0].xyyy
+ADD TEMP[1].x, TEMP[0].xxxx, TEMP[0].yyyy
+ADD TEMP[1].x, TEMP[1].xxxx, CONST[0].zzzz
+MUL TEMP[0].xy, CONST[1].xyyy, IN[0].xyyy
+ADD TEMP[1].y, TEMP[0].xxxx, TEMP[0].yyyy
+ADD TEMP[1].y, TEMP[1].yyyy, CONST[1].zzzz
+ADD TEMP[2].xy, TEMP[1].xyyy, -CONST[2].xyyy
+ADD TEMP[2].zw, CONST[2].zzzw, -TEMP[1].xxxy
+MUL TEMP[2].xz, TEMP[2], CONST[0].wwww
+MUL TEMP[2].yw, TEMP[2], CONST[1].wwww
+ADD_SAT TEMP[2], TEMP[2], IMM[0].xxxx
+ADD TEMP[2].xy, TEMP[2].xyyy, TEMP[2].zwww
+ADD TEMP[2].xy, TEMP[2], IMM[0].yyyy
+MAX TEMP[2].xy, TEMP[2], IMM[0].zzzz
+MUL TEMP[3].x, TEMP[2].xxxx, TEMP[2].yyyy
+MOV TEMP[4].xy, CONST[3].xzzz
+MOV TEMP[4].zw, CONST[4].xxxz
+MOV TEMP[5].xy, CONST[3].ywww
+MOV TEMP[5].zw, CONST[4].yyyw
+ADD TEMP[2].xw, CONST[2].xxxx, TEMP[4]
+ADD TEMP[6].xw, TEMP[2], -TEMP[1].xxxx
+ADD TEMP[2].yz, CONST[2].zzzz, -TEMP[4]
+ADD TEMP[6].yz, TEMP[1].xxxx, -TEMP[2]
+ADD TEMP[2].xy, CONST[2].yyyy, TEMP[5]
+ADD TEMP[7].xy, TEMP[2], -TEMP[1].yyyy
+ADD TEMP[2].zw, CONST[2].wwww, -TEMP[5]
+ADD TEMP[7].zw, TEMP[1].yyyy, -TEMP[2]
+MIN TEMP[2], TEMP[6], TEMP[7]
+MIN TEMP[8], TEMP[4], TEMP[5]
+MIN TEMP[8], TEMP[8], TEMP[2]
+SLT TEMP[8], IMM[0].zzzz, TEMP[8]
+IF TEMP[8].xxxx
+DIV TEMP[2].x, TEMP[6].xxxx, TEMP[4].xxxx
+DIV TEMP[2].y, TEMP[7].xxxx, TEMP[5].xxxx
+MUL TEMP[2].z, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].w, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].z, TEMP[2].zzzz, TEMP[2].wwww
+SQRT TEMP[9].x, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[4].xxxx, CONST[0].wwww
+DIV TEMP[2].x, TEMP[2].xxxx, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[5].xxxx, CONST[1].wwww
+DIV TEMP[2].y, TEMP[2].yyyy, TEMP[2].zzzz
+MUL TEMP[2].x, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].y, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].x, TEMP[2].xxxx, TEMP[2].yyyy
+SQRT TEMP[9].y, TEMP[2].xxxx
+ADD TEMP[9].z, IMM[0].wwww, -TEMP[9].xxxx
+MUL TEMP[9].z, TEMP[9].zzzz, TEMP[9].xxxx
+DIV TEMP[9].z, TEMP[9].zzzz, TEMP[9].yyyy
+ADD_SAT TEMP[9].z, TEMP[9].zzzz, IMM[0].xxxx
+MIN TEMP[3].x, TEMP[3].xxxx, TEMP[9].zzzz
+ENDIF
+IF TEMP[8].yyyy
+DIV TEMP[2].x, TEMP[6].yyyy, TEMP[4].yyyy
+DIV TEMP[2].y, TEMP[7].yyyy, TEMP[5].yyyy
+MUL TEMP[2].z, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].w, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].z, TEMP[2].zzzz, TEMP[2].wwww
+SQRT TEMP[9].x, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[4].yyyy, CONST[0].wwww
+DIV TEMP[2].x, TEMP[2].xxxx, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[5].yyyy, CONST[1].wwww
+DIV TEMP[2].y, TEMP[2].yyyy, TEMP[2].zzzz
+MUL TEMP[2].x, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].y, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].x, TEMP[2].xxxx, TEMP[2].yyyy
+SQRT TEMP[9].y, TEMP[2].xxxx
+ADD TEMP[9].z, IMM[0].wwww, -TEMP[9].xxxx
+MUL TEMP[9].z, TEMP[9].zzzz, TEMP[9].xxxx
+DIV TEMP[9].z, TEMP[9].zzzz, TEMP[9].yyyy
+ADD_SAT TEMP[9].z, TEMP[9].zzzz, IMM[0].xxxx
+MIN TEMP[3].x, TEMP[3].xxxx, TEMP[9].zzzz
+ENDIF
+IF TEMP[8].zzzz
+DIV TEMP[2].x, TEMP[6].zzzz, TEMP[4].zzzz
+DIV TEMP[2].y, TEMP[7].zzzz, TEMP[5].zzzz
+MUL TEMP[2].z, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].w, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].z, TEMP[2].zzzz, TEMP[2].wwww
+SQRT TEMP[9].x, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[4].zzzz, CONST[0].wwww
+DIV TEMP[2].x, TEMP[2].xxxx, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[5].zzzz, CONST[1].wwww
+DIV TEMP[2].y, TEMP[2].yyyy, TEMP[2].zzzz
+MUL TEMP[2].x, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].y, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].x, TEMP[2].xxxx, TEMP[2].yyyy
+SQRT TEMP[9].y, TEMP[2].xxxx
+ADD TEMP[9].z, IMM[0].wwww, -TEMP[9].xxxx
+MUL TEMP[9].z, TEMP[9].zzzz, TEMP[9].xxxx
+DIV TEMP[9].z, TEMP[9].zzzz, TEMP[9].yyyy
+ADD_SAT TEMP[9].z, TEMP[9].zzzz, IMM[0].xxxx
+MIN TEMP[3].x, TEMP[3].xxxx, TEMP[9].zzzz
+ENDIF
+IF TEMP[8].wwww
+DIV TEMP[2].x, TEMP[6].wwww, TEMP[4].wwww
+DIV TEMP[2].y, TEMP[7].wwww, TEMP[5].wwww
+MUL TEMP[2].z, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].w, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].z, TEMP[2].zzzz, TEMP[2].wwww
+SQRT TEMP[9].x, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[4].wwww, CONST[0].wwww
+DIV TEMP[2].x, TEMP[2].xxxx, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[5].wwww, CONST[1].wwww
+DIV TEMP[2].y, TEMP[2].yyyy, TEMP[2].zzzz
+MUL TEMP[2].x, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].y, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].x, TEMP[2].xxxx, TEMP[2].yyyy
+SQRT TEMP[9].y, TEMP[2].xxxx
+ADD TEMP[9].z, IMM[0].wwww, -TEMP[9].xxxx
+MUL TEMP[9].z, TEMP[9].zzzz, TEMP[9].xxxx
+DIV TEMP[9].z, TEMP[9].zzzz, TEMP[9].yyyy
+ADD_SAT TEMP[9].z, TEMP[9].zzzz, IMM[0].xxxx
+MIN TEMP[3].x, TEMP[3].xxxx, TEMP[9].zzzz
+ENDIF
+IF CONST[14].wwww
+MOV TEMP[10].x, TEMP[3].xxxx
+ADD TEMP[2].xy, TEMP[1].xyyy, -CONST[5].xyyy
+ADD TEMP[2].zw, CONST[5].zzzw, -TEMP[1].xxxy
+MUL TEMP[2].xz, TEMP[2], CONST[0].wwww
+MUL TEMP[2].yw, TEMP[2], CONST[1].wwww
+ADD_SAT TEMP[2], TEMP[2], IMM[0].xxxx
+ADD TEMP[2].xy, TEMP[2].xyyy, TEMP[2].zwww
+ADD TEMP[2].xy, TEMP[2], IMM[0].yyyy
+MAX TEMP[2].xy, TEMP[2], IMM[0].zzzz
+MUL TEMP[3].x, TEMP[2].xxxx, TEMP[2].yyyy
+MOV TEMP[4].xy, CONST[6].xzzz
+MOV TEMP[4].zw, CONST[7].xxxz
+MOV TEMP[5].xy, CONST[6].ywww
+MOV TEMP[5].zw, CONST[7].yyyw
+ADD TEMP[2].xw, CONST[5].xxxx, TEMP[4]
+ADD TEMP[6].xw, TEMP[2], -TEMP[1].xxxx
+ADD TEMP[2].yz, CONST[5].zzzz, -TEMP[4]
+ADD TEMP[6].yz, TEMP[1].xxxx, -TEMP[2]
+ADD TEMP[2].xy, CONST[5].yyyy, TEMP[5]
+ADD TEMP[7].xy, TEMP[2], -TEMP[1].yyyy
+ADD TEMP[2].zw, CONST[5].wwww, -TEMP[5]
+ADD TEMP[7].zw, TEMP[1].yyyy, -TEMP[2]
+MIN TEMP[2], TEMP[6], TEMP[7]
+MIN TEMP[8], TEMP[4], TEMP[5]
+MIN TEMP[8], TEMP[8], TEMP[2]
+SLT TEMP[8], IMM[0].zzzz, TEMP[8]
+IF TEMP[8].xxxx
+DIV TEMP[2].x, TEMP[6].xxxx, TEMP[4].xxxx
+DIV TEMP[2].y, TEMP[7].xxxx, TEMP[5].xxxx
+MUL TEMP[2].z, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].w, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].z, TEMP[2].zzzz, TEMP[2].wwww
+SQRT TEMP[9].x, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[4].xxxx, CONST[0].wwww
+DIV TEMP[2].x, TEMP[2].xxxx, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[5].xxxx, CONST[1].wwww
+DIV TEMP[2].y, TEMP[2].yyyy, TEMP[2].zzzz
+MUL TEMP[2].x, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].y, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].x, TEMP[2].xxxx, TEMP[2].yyyy
+SQRT TEMP[9].y, TEMP[2].xxxx
+ADD TEMP[9].z, IMM[0].wwww, -TEMP[9].xxxx
+MUL TEMP[9].z, TEMP[9].zzzz, TEMP[9].xxxx
+DIV TEMP[9].z, TEMP[9].zzzz, TEMP[9].yyyy
+ADD_SAT TEMP[9].z, TEMP[9].zzzz, IMM[0].xxxx
+MIN TEMP[3].x, TEMP[3].xxxx, TEMP[9].zzzz
+ENDIF
+IF TEMP[8].yyyy
+DIV TEMP[2].x, TEMP[6].yyyy, TEMP[4].yyyy
+DIV TEMP[2].y, TEMP[7].yyyy, TEMP[5].yyyy
+MUL TEMP[2].z, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].w, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].z, TEMP[2].zzzz, TEMP[2].wwww
+SQRT TEMP[9].x, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[4].yyyy, CONST[0].wwww
+DIV TEMP[2].x, TEMP[2].xxxx, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[5].yyyy, CONST[1].wwww
+DIV TEMP[2].y, TEMP[2].yyyy, TEMP[2].zzzz
+MUL TEMP[2].x, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].y, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].x, TEMP[2].xxxx, TEMP[2].yyyy
+SQRT TEMP[9].y, TEMP[2].xxxx
+ADD TEMP[9].z, IMM[0].wwww, -TEMP[9].xxxx
+MUL TEMP[9].z, TEMP[9].zzzz, TEMP[9].xxxx
+DIV TEMP[9].z, TEMP[9].zzzz, TEMP[9].yyyy
+ADD_SAT TEMP[9].z, TEMP[9].zzzz, IMM[0].xxxx
+MIN TEMP[3].x, TEMP[3].xxxx, TEMP[9].zzzz
+ENDIF
+IF TEMP[8].zzzz
+DIV TEMP[2].x, TEMP[6].zzzz, TEMP[4].zzzz
+DIV TEMP[2].y, TEMP[7].zzzz, TEMP[5].zzzz
+MUL TEMP[2].z, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].w, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].z, TEMP[2].zzzz, TEMP[2].wwww
+SQRT TEMP[9].x, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[4].zzzz, CONST[0].wwww
+DIV TEMP[2].x, TEMP[2].xxxx, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[5].zzzz, CONST[1].wwww
+DIV TEMP[2].y, TEMP[2].yyyy, TEMP[2].zzzz
+MUL TEMP[2].x, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].y, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].x, TEMP[2].xxxx, TEMP[2].yyyy
+SQRT TEMP[9].y, TEMP[2].xxxx
+ADD TEMP[9].z, IMM[0].wwww, -TEMP[9].xxxx
+MUL TEMP[9].z, TEMP[9].zzzz, TEMP[9].xxxx
+DIV TEMP[9].z, TEMP[9].zzzz, TEMP[9].yyyy
+ADD_SAT TEMP[9].z, TEMP[9].zzzz, IMM[0].xxxx
+MIN TEMP[3].x, TEMP[3].xxxx, TEMP[9].zzzz
+ENDIF
+IF TEMP[8].wwww
+DIV TEMP[2].x, TEMP[6].wwww, TEMP[4].wwww
+DIV TEMP[2].y, TEMP[7].wwww, TEMP[5].wwww
+MUL TEMP[2].z, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].w, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].z, TEMP[2].zzzz, TEMP[2].wwww
+SQRT TEMP[9].x, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[4].wwww, CONST[0].wwww
+DIV TEMP[2].x, TEMP[2].xxxx, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[5].wwww, CONST[1].wwww
+DIV TEMP[2].y, TEMP[2].yyyy, TEMP[2].zzzz
+MUL TEMP[2].x, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].y, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].x, TEMP[2].xxxx, TEMP[2].yyyy
+SQRT TEMP[9].y, TEMP[2].xxxx
+ADD TEMP[9].z, IMM[0].wwww, -TEMP[9].xxxx
+MUL TEMP[9].z, TEMP[9].zzzz, TEMP[9].xxxx
+DIV TEMP[9].z, TEMP[9].zzzz, TEMP[9].yyyy
+ADD_SAT TEMP[9].z, TEMP[9].zzzz, IMM[0].xxxx
+MIN TEMP[3].x, TEMP[3].xxxx, TEMP[9].zzzz
+ENDIF
+ADD TEMP[3].x, IMM[0].wwww, -TEMP[3].xxxx
+MUL TEMP[3].x, TEMP[10].xxxx, TEMP[3].xxxx
+ENDIF
+MUL TEMP[11].x, TEMP[3].xxxx, IMM[1].xxxx
+ADD TEMP[11].x, TEMP[11].xxxx, IMM[0].xxxx
+FLR TEMP[11].x, TEMP[11].xxxx
+MUL TEMP[11].x, TEMP[11].xxxx, CONST[14].zzzz
+ADD TEMP[11].x, TEMP[11].xxxx, IMM[1].yyyy
+MUL TEMP[12], TEMP[11].xxxx, IMM[1].zzzz
+FLR TEMP[12], TEMP[12]
+ADD TEMP[11].x, TEMP[11].xxxx, TEMP[12]
+MUL TEMP[11].x, TEMP[11].xxxx, IMM[1].zzzz
+FLR TEMP[11].x, TEMP[11].xxxx
+MOV TEMP[13], IMM[0].zzzz
+IF TEMP[11].xxxx
+MUL TEMP[0].xy, CONST[10].xyyy, IN[0].xyyy
+ADD TEMP[1].x, TEMP[0].xxxx, TEMP[0].yyyy
+ADD TEMP[1].x, TEMP[1].xxxx, CONST[10].zzzz
+MUL TEMP[0].xy, CONST[11].xyyy, IN[0].xyyy
+ADD TEMP[1].y, TEMP[0].xxxx, TEMP[0].yyyy
+ADD TEMP[1].y, TEMP[1].yyyy, CONST[11].zzzz
+MOV TEMP[14].x, TEMP[1].xxxx
+IF CONST[15].yyyy
+FLR TEMP[2].x, TEMP[14].xxxx
+ADD TEMP[14].x, TEMP[14].xxxx, -TEMP[2].xxxx
+ENDIF
+MOV TEMP[15].x, IMM[0].zzzz
+MOV TEMP[15].y, CONST[14].yyyy
+BGNLOOP
+SGE TEMP[9].x, TEMP[15].xxxx, TEMP[15].yyyy
+IF TEMP[9].xxxx
+BRK
+ENDIF
+ADD TEMP[15].z, TEMP[15].xxxx, TEMP[15].yyyy
+MUL TEMP[15].z, TEMP[15].zzzz, IMM[0].xxxx
+FLR TEMP[15].z, TEMP[15].zzzz
+ADD TEMP[15].w, TEMP[15].zzzz, TEMP[15].zzzz
+ARL ADDR[0].x, TEMP[15].wwww
+MOV TEMP[2].x, CONST[ADDR[0].x+17].xxxx
+SGE TEMP[9].x, TEMP[14].xxxx, TEMP[2].xxxx
+IF TEMP[9].xxxx
+ADD TEMP[15].x, TEMP[15].zzzz, IMM[0].wwww
+ELSE
+MOV TEMP[15].y, TEMP[15].zzzz
+ENDIF
+ENDLOOP
+IF TEMP[15].xxxx
+ADD TEMP[15].w, TEMP[15].xxxx, TEMP[15].xxxx
+ARL ADDR[0].x, TEMP[15].wwww
+MOV TEMP[16], CONST[ADDR[0].x+16]
+SLT TEMP[9].x, TEMP[15].xxxx, CONST[14].yyyy
+IF TEMP[9].xxxx
+MOV TEMP[2].x, CONST[ADDR[0].x+15].xxxx
+MOV TEMP[2].y, CONST[ADDR[0].x+17].yyyy
+MOV TEMP[17], CONST[ADDR[0].x+18]
+ADD TEMP[2].x, TEMP[14].xxxx, -TEMP[2].xxxx
+MUL_SAT TEMP[2].x, TEMP[2].xxxx, TEMP[2].yyyy
+ADD TEMP[17], TEMP[17], -TEMP[16]
+MUL TEMP[17], TEMP[17], TEMP[2].xxxx
+ADD TEMP[16], TEMP[16], TEMP[17]
+ADD TEMP[16], TEMP[16], IMM[0].xxxx
+FLR TEMP[16], TEMP[16]
+ENDIF
+ELSE
+MOV TEMP[16], CONST[18]
+ENDIF
+MUL TEMP[13], TEMP[16], TEMP[11].xxxx
+ADD TEMP[13], TEMP[13], IMM[1].yyyy
+MUL TEMP[12], TEMP[13], IMM[1].zzzz
+FLR TEMP[12], TEMP[12]
+ADD TEMP[13], TEMP[13], TEMP[12]
+MUL TEMP[13], TEMP[13], IMM[1].zzzz
+FLR TEMP[13], TEMP[13]
+ENDIF
+ADD TEMP[18], CONST[9].yyyy, -CONST[9].yyyy
+MOV TEMP[18].xy, IN[0]
+F2I TEMP[18], TEMP[18]
+TXF TEMP[19], TEMP[18], SAMP[1], 2D
+MUL TEMP[19], TEMP[19], CONST[8].yyyy
+ADD TEMP[19], TEMP[19], CONST[8].zzzz
+FLR TEMP[19], TEMP[19]
+SLT TEMP[9].x, CONST[15].xxxx, IMM[0].xxxx
+IF TEMP[9].xxxx
+ADD TEMP[2].x, IMM[1].xxxx, -TEMP[13].wwww
+MUL TEMP[20], TEMP[19], TEMP[2].xxxx
+ADD TEMP[20], TEMP[20], IMM[1].yyyy
+MUL TEMP[12], TEMP[20], IMM[1].zzzz
+FLR TEMP[12], TEMP[12]
+ADD TEMP[20], TEMP[20], TEMP[12]
+MUL TEMP[20], TEMP[20], IMM[1].zzzz
+FLR TEMP[20], TEMP[20]
+ADD TEMP[20], TEMP[13], TEMP[20]
+MIN TEMP[20], TEMP[20], IMM[1].xxxx
+ELSE
+SLT TEMP[9].x, IMM[1].wwww, CONST[15].xxxx
+IF TEMP[9].xxxx
+SLT TEMP[9].x, CONST[15].xxxx, IMM[2].xxxx
+IF TEMP[9].xxxx
+ADD TEMP[20], TEMP[13], TEMP[19]
+MIN TEMP[20], TEMP[20], IMM[1].xxxx
+ELSE
+MOV TEMP[2].x, TEMP[13].wwww
+SLT TEMP[9].x, IMM[2].yyyy, CONST[15].xxxx
+IF TEMP[9].xxxx
+ADD TEMP[2].x, IMM[1].xxxx, -TEMP[13].wwww
+ENDIF
+MUL TEMP[20], TEMP[19], TEMP[2].xxxx
+ADD TEMP[20], TEMP[20], IMM[1].yyyy
+MUL TEMP[12], TEMP[20], IMM[1].zzzz
+FLR TEMP[12], TEMP[12]
+ADD TEMP[20], TEMP[20], TEMP[12]
+MUL TEMP[20], TEMP[20], IMM[1].zzzz
+FLR TEMP[20], TEMP[20]
+ENDIF
+ELSE
+DIV TEMP[21], TEMP[13], IMM[1].xxxx
+DIV TEMP[22], TEMP[19], IMM[1].xxxx
+MAX TEMP[2].x, TEMP[21].wwww, IMM[2].zzzz
+DIV TEMP[23], TEMP[21], TEMP[2].xxxx
+MIN TEMP[23], TEMP[23], IMM[0].wwww
+MAX TEMP[2].x, TEMP[22].wwww, IMM[2].zzzz
+DIV TEMP[24], TEMP[22], TEMP[2].xxxx
+MIN TEMP[24], TEMP[24], IMM[0].wwww
+SEQ TEMP[9].x, CONST[15].xxxx, IMM[0].wwww
+IF TEMP[9].xxxx
+MUL TEMP[25], TEMP[24], TEMP[23]
+ENDIF
+SEQ TEMP[9].x, CONST[15].xxxx, IMM[2].wwww
+IF TEMP[9].xxxx
+MUL TEMP[26], TEMP[24], TEMP[23]
+ADD TEMP[25], TEMP[24], TEMP[23]
+ADD TEMP[25], TEMP[25], -TEMP[26]
+ENDIF
+SEQ TEMP[9].x, CONST[15].xxxx, IMM[3].xxxx
+IF TEMP[9].xxxx
+MUL TEMP[26], TEMP[24], IMM[2].wwww
+MUL TEMP[27], TEMP[23], TEMP[26]
+ADD TEMP[26], TEMP[26], IMM[0].yyyy
+MUL TEMP[28], TEMP[23], TEMP[26]
+ADD TEMP[26], TEMP[23], TEMP[26]
+ADD TEMP[26], TEMP[26], -TEMP[28]
+ADD TEMP[28], IMM[0].xxxx, -TEMP[24]
+CMP TEMP[25], TEMP[28], TEMP[26], TEMP[27]
+ENDIF
+SEQ TEMP[9].x, CONST[15].xxxx, IMM[3].yyyy
+IF TEMP[9].xxxx
+MIN TEMP[25], TEMP[24], TEMP[23]
+ENDIF
+SEQ TEMP[9].x, CONST[15].xxxx, IMM[3].zzzz
+IF TEMP[9].xxxx
+MAX TEMP[25], TEMP[24], TEMP[23]
+ENDIF
+SEQ TEMP[9].x, CONST[15].xxxx, IMM[3].wwww
+IF TEMP[9].xxxx
+ADD TEMP[26], IMM[0].wwww, -TEMP[23]
+MAX TEMP[26], TEMP[26], IMM[2].zzzz
+DIV TEMP[25], TEMP[24], TEMP[26]
+MIN TEMP[25], TEMP[25], IMM[0].wwww
+ENDIF
+SEQ TEMP[9].x, CONST[15].xxxx, IMM[4].xxxx
+IF TEMP[9].xxxx
+ADD TEMP[26], IMM[0].wwww, -TEMP[24]
+MAX TEMP[27], TEMP[23], IMM[2].zzzz
+DIV TEMP[25], TEMP[26], TEMP[27]
+MIN TEMP[25], TEMP[25], IMM[0].wwww
+ADD TEMP[25], IMM[0].wwww, -TEMP[25]
+ENDIF
+SEQ TEMP[9].x, CONST[15].xxxx, IMM[4].yyyy
+IF TEMP[9].xxxx
+MUL TEMP[26], TEMP[23], IMM[2].wwww
+MUL TEMP[27], TEMP[24], TEMP[26]
+ADD TEMP[26], TEMP[26], IMM[0].yyyy
+MUL TEMP[28], TEMP[24], TEMP[26]
+ADD TEMP[26], TEMP[24], TEMP[26]
+ADD TEMP[26], TEMP[26], -TEMP[28]
+ADD TEMP[28], IMM[0].xxxx, -TEMP[23]
+CMP TEMP[25], TEMP[28], TEMP[26], TEMP[27]
+ENDIF
+SEQ TEMP[9].x, CONST[15].xxxx, IMM[4].zzzz
+IF TEMP[9].xxxx
+MUL TEMP[26], TEMP[23], IMM[2].wwww
+ADD TEMP[26], IMM[0].wwww, -TEMP[26]
+MUL TEMP[26], TEMP[26], TEMP[24]
+ADD TEMP[27], IMM[0].wwww, -TEMP[24]
+MUL TEMP[26], TEMP[26], TEMP[27]
+ADD TEMP[26], TEMP[24], -TEMP[26]
+MUL TEMP[27], TEMP[24], IMM[4].wwww
+ADD TEMP[27], TEMP[27], IMM[5].xxxx
+MUL TEMP[27], TEMP[27], TEMP[24]
+ADD TEMP[27], TEMP[27], IMM[3].yyyy
+MUL TEMP[27], TEMP[27], TEMP[24]
+SQRT TEMP[28].x, TEMP[24].xxxx
+SQRT TEMP[28].y, TEMP[24].yyyy
+SQRT TEMP[28].z, TEMP[24].zzzz
+ADD TEMP[29], IMM[5].yyyy, -TEMP[24]
+CMP TEMP[27], TEMP[29], TEMP[28], TEMP[27]
+ADD TEMP[27], TEMP[27], -TEMP[24]
+MUL TEMP[28], TEMP[23], IMM[2].wwww
+ADD TEMP[28], TEMP[28], IMM[0].yyyy
+MUL TEMP[27], TEMP[27], TEMP[28]
+ADD TEMP[27], TEMP[24], TEMP[27]
+ADD TEMP[28], IMM[0].xxxx, -TEMP[23]
+CMP TEMP[25], TEMP[28], TEMP[27], TEMP[26]
+ENDIF
+SEQ TEMP[9].x, CONST[15].xxxx, IMM[5].zzzz
+IF TEMP[9].xxxx
+ADD TEMP[25], TEMP[24], -TEMP[23]
+MOV TEMP[25], |TEMP[25]|
+ENDIF
+SEQ TEMP[9].x, CONST[15].xxxx, IMM[5].wwww
+IF TEMP[9].xxxx
+MUL TEMP[26], TEMP[24], TEMP[23]
+ADD TEMP[26], TEMP[26], TEMP[26]
+ADD TEMP[25], TEMP[24], TEMP[23]
+ADD TEMP[25], TEMP[25], -TEMP[26]
+ENDIF
+SLT TEMP[9].x, IMM[6].xxxx, CONST[15].xxxx
+IF TEMP[9].xxxx
+SEQ TEMP[9].x, CONST[15].xxxx, IMM[6].yyyy
+IF TEMP[9].xxxx
+MIN TEMP[30].x, TEMP[24].xxxx, TEMP[24].yyyy
+MIN TEMP[30].x, TEMP[30].xxxx, TEMP[24].zzzz
+MAX TEMP[30].y, TEMP[24].xxxx, TEMP[24].yyyy
+MAX TEMP[30].y, TEMP[30].yyyy, TEMP[24].zzzz
+ADD TEMP[14].x, TEMP[30].yyyy, -TEMP[30].xxxx
+MIN TEMP[30].x, TEMP[23].xxxx, TEMP[23].yyyy
+MIN TEMP[30].x, TEMP[30].xxxx, TEMP[23].zzzz
+MAX TEMP[30].y, TEMP[23].xxxx, TEMP[23].yyyy
+MAX TEMP[30].y, TEMP[30].yyyy, TEMP[23].zzzz
+ADD TEMP[30].y, TEMP[30].yyyy, -TEMP[30].xxxx
+ADD TEMP[25], TEMP[23], -TEMP[30].xxxx
+MUL TEMP[25], TEMP[25], TEMP[14].xxxx
+MAX TEMP[30].z, TEMP[30].yyyy, IMM[2].zzzz
+DIV TEMP[25], TEMP[25], TEMP[30].zzzz
+SLT TEMP[30].y, IMM[0].zzzz, TEMP[30].yyyy
+MUL TEMP[25], TEMP[25], TEMP[30].yyyy
+ENDIF
+SEQ TEMP[9].x, CONST[15].xxxx, IMM[6].zzzz
+IF TEMP[9].xxxx
+MIN TEMP[30].x, TEMP[23].xxxx, TEMP[23].yyyy
+MIN TEMP[30].x, TEMP[30].xxxx, TEMP[23].zzzz
+MAX TEMP[30].y, TEMP[23].xxxx, TEMP[23].yyyy
+MAX TEMP[30].y, TEMP[30].yyyy, TEMP[23].zzzz
+ADD TEMP[14].x, TEMP[30].yyyy, -TEMP[30].xxxx
+MIN TEMP[30].x, TEMP[24].xxxx, TEMP[24].yyyy
+MIN TEMP[30].x, TEMP[30].xxxx, TEMP[24].zzzz
+MAX TEMP[30].y, TEMP[24].xxxx, TEMP[24].yyyy
+MAX TEMP[30].y, TEMP[30].yyyy, TEMP[24].zzzz
+ADD TEMP[30].y, TEMP[30].yyyy, -TEMP[30].xxxx
+ADD TEMP[25], TEMP[24], -TEMP[30].xxxx
+MUL TEMP[25], TEMP[25], TEMP[14].xxxx
+MAX TEMP[30].z, TEMP[30].yyyy, IMM[2].zzzz
+DIV TEMP[25], TEMP[25], TEMP[30].zzzz
+SLT TEMP[30].y, IMM[0].zzzz, TEMP[30].yyyy
+MUL TEMP[25], TEMP[25], TEMP[30].yyyy
+ENDIF
+SEQ TEMP[9].x, CONST[15].xxxx, IMM[6].wwww
+IF TEMP[9].xxxx
+MOV TEMP[25], TEMP[23]
+ENDIF
+MUL TEMP[30].x, TEMP[24].xxxx, IMM[7].xxxx
+MUL TEMP[30].y, TEMP[24].yyyy, IMM[7].yyyy
+ADD TEMP[30].x, TEMP[30].xxxx, TEMP[30].yyyy
+MUL TEMP[30].y, TEMP[24].zzzz, IMM[7].zzzz
+ADD TEMP[14].x, TEMP[30].xxxx, TEMP[30].yyyy
+SEQ TEMP[9].x, CONST[15].xxxx, IMM[7].wwww
+IF TEMP[9].xxxx
+MOV TEMP[25], TEMP[24]
+MUL TEMP[30].x, TEMP[23].xxxx, IMM[7].xxxx
+MUL TEMP[30].y, TEMP[23].yyyy, IMM[7].yyyy
+ADD TEMP[30].x, TEMP[30].xxxx, TEMP[30].yyyy
+MUL TEMP[30].y, TEMP[23].zzzz, IMM[7].zzzz
+ADD TEMP[14].x, TEMP[30].xxxx, TEMP[30].yyyy
+ENDIF
+MUL TEMP[30].x, TEMP[25].xxxx, IMM[7].xxxx
+MUL TEMP[30].y, TEMP[25].yyyy, IMM[7].yyyy
+ADD TEMP[30].x, TEMP[30].xxxx, TEMP[30].yyyy
+MUL TEMP[30].y, TEMP[25].zzzz, IMM[7].zzzz
+ADD TEMP[14].y, TEMP[30].xxxx, TEMP[30].yyyy
+ADD TEMP[14].y, TEMP[14].xxxx, -TEMP[14].yyyy
+ADD TEMP[25], TEMP[25], TEMP[14].yyyy
+MUL TEMP[30].x, TEMP[25].xxxx, IMM[7].xxxx
+MUL TEMP[30].y, TEMP[25].yyyy, IMM[7].yyyy
+ADD TEMP[30].x, TEMP[30].xxxx, TEMP[30].yyyy
+MUL TEMP[30].y, TEMP[25].zzzz, IMM[7].zzzz
+ADD TEMP[14].y, TEMP[30].xxxx, TEMP[30].yyyy
+MIN TEMP[30].x, TEMP[25].xxxx, TEMP[25].yyyy
+MIN TEMP[30].x, TEMP[30].xxxx, TEMP[25].zzzz
+MAX TEMP[30].y, TEMP[25].xxxx, TEMP[25].yyyy
+MAX TEMP[30].y, TEMP[30].yyyy, TEMP[25].zzzz
+SLT TEMP[9].x, TEMP[30].xxxx, IMM[0].zzzz
+IF TEMP[9].xxxx
+ADD TEMP[26], TEMP[25], -TEMP[14].yyyy
+MUL TEMP[26], TEMP[26], TEMP[14].yyyy
+ADD TEMP[30].z, TEMP[14].yyyy, -TEMP[30].xxxx
+DIV TEMP[26], TEMP[26], TEMP[30].zzzz
+ADD TEMP[25], TEMP[14].yyyy, TEMP[26]
+ENDIF
+SLT TEMP[9].x, IMM[0].wwww, TEMP[30].yyyy
+IF TEMP[9].xxxx
+ADD TEMP[26], TEMP[25], -TEMP[14].yyyy
+ADD TEMP[30].z, IMM[0].wwww, -TEMP[14].yyyy
+MUL TEMP[26], TEMP[26], TEMP[30].zzzz
+ADD TEMP[30].z, TEMP[30].yyyy, -TEMP[14].yyyy
+DIV TEMP[26], TEMP[26], TEMP[30].zzzz
+ADD TEMP[25], TEMP[14].yyyy, TEMP[26]
+ENDIF
+ENDIF
+ADD TEMP[2].x, IMM[0].wwww, -TEMP[22].wwww
+MUL TEMP[20], TEMP[21], TEMP[2].xxxx
+ADD TEMP[2].x, IMM[0].wwww, -TEMP[21].wwww
+MUL TEMP[2], TEMP[22], TEMP[2].xxxx
+ADD TEMP[20], TEMP[20], TEMP[2]
+MUL TEMP[2].x, TEMP[21].wwww, TEMP[22].wwww
+MUL TEMP[25], TEMP[25], TEMP[2].xxxx
+ADD TEMP[20], TEMP[20], TEMP[25]
+ADD TEMP[2].y, TEMP[21].wwww, TEMP[22].wwww
+ADD TEMP[20].w, TEMP[2].yyyy, -TEMP[2].xxxx
+MOV_SAT TEMP[20], TEMP[20]
+MUL TEMP[20], TEMP[20], IMM[1].xxxx
+ADD TEMP[20], TEMP[20], IMM[0].xxxx
+FLR TEMP[20], TEMP[20]
+ENDIF
+ENDIF
+IF CONST[16].wwww
+MOV TEMP[20].w, IMM[1].xxxx
+ENDIF
+ADD TEMP[31].x, CONST[9].yyyy, -CONST[9].yyyy
+MOV TEMP[32].x, CONST[8].yyyy
+MOV TEMP[33].x, CONST[8].xxxx
+MOV TEMP[33].y, CONST[9].zzzz
+BGNLOOP
+SLT TEMP[33].z, TEMP[33].xxxx, CONST[8].zzzz
+IF TEMP[33].zzzz
+BRK
+ENDIF
+ARL ADDR[0].x, TEMP[33].yyyy
+MOV TEMP[34], CONST[ADDR[0].x]
+MOV TEMP[35], CONST[ADDR[0].x+1]
+MOV TEMP[36], CONST[ADDR[0].x+2]
+MOV TEMP[37], CONST[ADDR[0].x+3]
+MOV TEMP[38], CONST[ADDR[0].x+4]
+MUL TEMP[0].xy, TEMP[34].xyyy, IN[0].xyyy
+ADD TEMP[1].x, TEMP[0].xxxx, TEMP[0].yyyy
+ADD TEMP[1].x, TEMP[1].xxxx, TEMP[34].zzzz
+MUL TEMP[0].xy, TEMP[35].xyyy, IN[0].xyyy
+ADD TEMP[1].y, TEMP[0].xxxx, TEMP[0].yyyy
+ADD TEMP[1].y, TEMP[1].yyyy, TEMP[35].zzzz
+ADD TEMP[2].xy, TEMP[1].xyyy, -TEMP[36].xyyy
+ADD TEMP[2].zw, TEMP[36].zzzw, -TEMP[1].xxxy
+MUL TEMP[2].xz, TEMP[2], TEMP[34].wwww
+MUL TEMP[2].yw, TEMP[2], TEMP[35].wwww
+ADD_SAT TEMP[2], TEMP[2], CONST[8].zzzz
+ADD TEMP[2].xy, TEMP[2].xyyy, TEMP[2].zwww
+ADD TEMP[2].xy, TEMP[2], -CONST[9].yyyy
+MAX TEMP[2].xy, TEMP[2], TEMP[31].xxxx
+MUL TEMP[3].x, TEMP[2].xxxx, TEMP[2].yyyy
+MOV TEMP[4].xy, TEMP[37].xzzz
+MOV TEMP[4].zw, TEMP[38].xxxz
+MOV TEMP[5].xy, TEMP[37].ywww
+MOV TEMP[5].zw, TEMP[38].yyyw
+ADD TEMP[2].xw, TEMP[36].xxxx, TEMP[4]
+ADD TEMP[6].xw, TEMP[2], -TEMP[1].xxxx
+ADD TEMP[2].yz, TEMP[36].zzzz, -TEMP[4]
+ADD TEMP[6].yz, TEMP[1].xxxx, -TEMP[2]
+ADD TEMP[2].xy, TEMP[36].yyyy, TEMP[5]
+ADD TEMP[7].xy, TEMP[2], -TEMP[1].yyyy
+ADD TEMP[2].zw, TEMP[36].wwww, -TEMP[5]
+ADD TEMP[7].zw, TEMP[1].yyyy, -TEMP[2]
+MIN TEMP[2], TEMP[6], TEMP[7]
+MIN TEMP[8], TEMP[4], TEMP[5]
+MIN TEMP[8], TEMP[8], TEMP[2]
+SLT TEMP[8], TEMP[31].xxxx, TEMP[8]
+IF TEMP[8].xxxx
+DIV TEMP[2].x, TEMP[6].xxxx, TEMP[4].xxxx
+DIV TEMP[2].y, TEMP[7].xxxx, TEMP[5].xxxx
+MUL TEMP[2].z, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].w, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].z, TEMP[2].zzzz, TEMP[2].wwww
+SQRT TEMP[9].x, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[4].xxxx, TEMP[34].wwww
+DIV TEMP[2].x, TEMP[2].xxxx, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[5].xxxx, TEMP[35].wwww
+DIV TEMP[2].y, TEMP[2].yyyy, TEMP[2].zzzz
+MUL TEMP[2].x, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].y, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].x, TEMP[2].xxxx, TEMP[2].yyyy
+SQRT TEMP[9].y, TEMP[2].xxxx
+ADD TEMP[9].z, CONST[9].yyyy, -TEMP[9].xxxx
+MUL TEMP[9].z, TEMP[9].zzzz, TEMP[9].xxxx
+DIV TEMP[9].z, TEMP[9].zzzz, TEMP[9].yyyy
+ADD_SAT TEMP[9].z, TEMP[9].zzzz, CONST[8].zzzz
+MIN TEMP[3].x, TEMP[3].xxxx, TEMP[9].zzzz
+ENDIF
+IF TEMP[8].yyyy
+DIV TEMP[2].x, TEMP[6].yyyy, TEMP[4].yyyy
+DIV TEMP[2].y, TEMP[7].yyyy, TEMP[5].yyyy
+MUL TEMP[2].z, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].w, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].z, TEMP[2].zzzz, TEMP[2].wwww
+SQRT TEMP[9].x, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[4].yyyy, TEMP[34].wwww
+DIV TEMP[2].x, TEMP[2].xxxx, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[5].yyyy, TEMP[35].wwww
+DIV TEMP[2].y, TEMP[2].yyyy, TEMP[2].zzzz
+MUL TEMP[2].x, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].y, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].x, TEMP[2].xxxx, TEMP[2].yyyy
+SQRT TEMP[9].y, TEMP[2].xxxx
+ADD TEMP[9].z, CONST[9].yyyy, -TEMP[9].xxxx
+MUL TEMP[9].z, TEMP[9].zzzz, TEMP[9].xxxx
+DIV TEMP[9].z, TEMP[9].zzzz, TEMP[9].yyyy
+ADD_SAT TEMP[9].z, TEMP[9].zzzz, CONST[8].zzzz
+MIN TEMP[3].x, TEMP[3].xxxx, TEMP[9].zzzz
+ENDIF
+IF TEMP[8].zzzz
+DIV TEMP[2].x, TEMP[6].zzzz, TEMP[4].zzzz
+DIV TEMP[2].y, TEMP[7].zzzz, TEMP[5].zzzz
+MUL TEMP[2].z, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].w, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].z, TEMP[2].zzzz, TEMP[2].wwww
+SQRT TEMP[9].x, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[4].zzzz, TEMP[34].wwww
+DIV TEMP[2].x, TEMP[2].xxxx, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[5].zzzz, TEMP[35].wwww
+DIV TEMP[2].y, TEMP[2].yyyy, TEMP[2].zzzz
+MUL TEMP[2].x, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].y, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].x, TEMP[2].xxxx, TEMP[2].yyyy
+SQRT TEMP[9].y, TEMP[2].xxxx
+ADD TEMP[9].z, CONST[9].yyyy, -TEMP[9].xxxx
+MUL TEMP[9].z, TEMP[9].zzzz, TEMP[9].xxxx
+DIV TEMP[9].z, TEMP[9].zzzz, TEMP[9].yyyy
+ADD_SAT TEMP[9].z, TEMP[9].zzzz, CONST[8].zzzz
+MIN TEMP[3].x, TEMP[3].xxxx, TEMP[9].zzzz
+ENDIF
+IF TEMP[8].wwww
+DIV TEMP[2].x, TEMP[6].wwww, TEMP[4].wwww
+DIV TEMP[2].y, TEMP[7].wwww, TEMP[5].wwww
+MUL TEMP[2].z, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].w, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].z, TEMP[2].zzzz, TEMP[2].wwww
+SQRT TEMP[9].x, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[4].wwww, TEMP[34].wwww
+DIV TEMP[2].x, TEMP[2].xxxx, TEMP[2].zzzz
+MUL TEMP[2].z, TEMP[5].wwww, TEMP[35].wwww
+DIV TEMP[2].y, TEMP[2].yyyy, TEMP[2].zzzz
+MUL TEMP[2].x, TEMP[2].xxxx, TEMP[2].xxxx
+MUL TEMP[2].y, TEMP[2].yyyy, TEMP[2].yyyy
+ADD TEMP[2].x, TEMP[2].xxxx, TEMP[2].yyyy
+SQRT TEMP[9].y, TEMP[2].xxxx
+ADD TEMP[9].z, CONST[9].yyyy, -TEMP[9].xxxx
+MUL TEMP[9].z, TEMP[9].zzzz, TEMP[9].xxxx
+DIV TEMP[9].z, TEMP[9].zzzz, TEMP[9].yyyy
+ADD_SAT TEMP[9].z, TEMP[9].zzzz, CONST[8].zzzz
+MIN TEMP[3].x, TEMP[3].xxxx, TEMP[9].zzzz
+ENDIF
+MUL TEMP[3].x, TEMP[3].xxxx, CONST[8].yyyy
+ADD TEMP[3].x, TEMP[3].xxxx, CONST[8].zzzz
+FLR TEMP[3].x, TEMP[3].xxxx
+MUL TEMP[32].x, TEMP[32].xxxx, TEMP[3].xxxx
+ADD TEMP[32].x, TEMP[32].xxxx, CONST[9].wwww
+MUL TEMP[3].x, TEMP[32].xxxx, CONST[9].xxxx
+FLR TEMP[3].x, TEMP[3].xxxx
+ADD TEMP[32].x, TEMP[32].xxxx, TEMP[3].xxxx
+MUL TEMP[32].x, TEMP[32].xxxx, CONST[9].xxxx
+FLR TEMP[32].x, TEMP[32].xxxx
+ADD TEMP[33].x, TEMP[33].xxxx, -CONST[9].yyyy
+ADD TEMP[33].y, TEMP[33].yyyy, CONST[10].wwww
+ENDLOOP
+MUL TEMP[20], TEMP[20], TEMP[32].xxxx
+ADD TEMP[32].y, CONST[8].yyyy, -TEMP[32].xxxx
+MUL TEMP[19], TEMP[19], TEMP[32].yyyy
+ADD TEMP[20], TEMP[20], TEMP[19]
+ADD TEMP[20], TEMP[20], CONST[9].wwww
+MUL TEMP[19], TEMP[20], CONST[9].xxxx
+FLR TEMP[19], TEMP[19]
+ADD TEMP[20], TEMP[20], TEMP[19]
+MUL TEMP[20], TEMP[20], CONST[9].xxxx
+FLR TEMP[20], TEMP[20]
+MUL OUT[0], TEMP[20], CONST[8].wwww
+END

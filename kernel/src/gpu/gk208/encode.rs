@@ -556,6 +556,9 @@ pub struct Chunk {
     pub source: Option<u32>,
     /// Byte-preserving CE work, resolved and retained during prepare().
     pub copy: Option<(u32, u32, [u32; 6])>,
+    /// The copy's destination is emptied first: the first of a frame into what its blended draws read, which holds what
+    /// the frame before left.
+    pub clears: bool,
 }
 pub struct Frame {
     /// Routines with an actual PROBE draw, for completion-based readiness.
@@ -776,6 +779,9 @@ fn translate_inner(w: &(impl Words + ?Sized), b: &impl Bindings, x: Extras, resi
     let mut scissor = None;
     let mut at = 0;
     let mut command = 0;
+    // A frame has one copy for each format.
+    let mut copied = [false; 2];
+    let mut first_copy = |f: u32| !core::mem::replace(&mut copied[usize::from(f == format::R8G8B8A8)], true);
     while at < w.len() {
         let first_chunk = f.chunks.len();
         let code = w.word(at);
@@ -857,7 +863,7 @@ fn translate_inner(w: &(impl Words + ?Sized), b: &impl Bindings, x: Extras, resi
                 f.chunks.try_reserve(1).map_err(|_| NO_MEMORY)?;
                 f.chunks.push(Chunk { command, target: destination.id, source: Some(source.id),
                     words: Vec::new(), relocations: Vec::new(),
-                    copy: rectangle.map(|r| (source.id, destination.id, r)) });
+                    copy: rectangle.map(|r| (source.id, destination.id, r)), clears: false });
             }
             cmd::PROBE => {
                 let t = target.ok_or("native target absent")?;
@@ -929,7 +935,7 @@ fn translate_inner(w: &(impl Words + ?Sized), b: &impl Bindings, x: Extras, resi
                         f.chunks.try_reserve(1).map_err(|_| NO_MEMORY)?;
                 f.chunks.push(Chunk { command, target: scratch.id, source: Some(t.id),
                             words: Vec::new(), relocations: Vec::new(),
-                            copy: Some((t.id, scratch.id, [x0,y0,x1-x0,y1-y0,x0,y0])) });
+                            copy: Some((t.id, scratch.id, [x0,y0,x1-x0,y1-y0,x0,y0])), clears: first_copy(t.format) });
                         Some(scratch)
                     } else { None }
                 } else { None };
@@ -1035,7 +1041,7 @@ fn translate_inner(w: &(impl Words + ?Sized), b: &impl Bindings, x: Extras, resi
                         f.chunks.try_reserve(1).map_err(|_| NO_MEMORY)?;
                 f.chunks.push(Chunk { command, target: scratch.id, source: Some(t.id),
                             words: Vec::new(), relocations: Vec::new(),
-                            copy: Some((t.id, scratch.id, [x0, y0, x1-x0, y1-y0, x0, y0])) });
+                            copy: Some((t.id, scratch.id, [x0, y0, x1-x0, y1-y0, x0, y0])), clears: first_copy(t.format) });
                         Some(scratch)
                     } else { None }
                 } else { None };
@@ -1073,6 +1079,7 @@ fn translate_inner(w: &(impl Words + ?Sized), b: &impl Bindings, x: Extras, resi
             relocations: Vec::new(),
             source: None,
             copy: None,
+            clears: false,
         });
     }
     if resident && f.data.is_empty() { resize_data(&mut f.data, 1)?; }
@@ -1413,6 +1420,7 @@ fn quads(
         relocations,
         source: source.or(data).map(|s| s.id),
         copy: None,
+        clears: false,
     };
     // IDXFETCH quarantine: 1 MiB, 128 KiB aligned (Mesa screen:1274-1283).
     if f.removed_prefix == DATA_START { c.emit(0x17bc, &[0, 0, 3])?; }
@@ -1780,7 +1788,11 @@ pub(crate) fn prepare_traced(
                 holds.push(r.hold(source)?);
             }
             transfers.push(if let Some((source, destination, rectangle)) = c.copy {
-                let (plan, retained) = super::ce::readback::region_plan(r, a, io, source, destination, rectangle)?;
+                let (plan, retained) = if c.clears {
+                    super::ce::readback::region_plan_into_empty(r, a, io, source, destination, rectangle)?
+                } else {
+                    super::ce::readback::region_plan(r, a, io, source, destination, rectangle)?
+                };
                 holds.try_reserve(retained.len()).map_err(|_| NO_MEMORY)?;
                 holds.extend(retained);
                 Some(plan)

@@ -28,9 +28,14 @@ name = "breengel-abi"
 version = "0.1.0"
 
 [[package]]
+name = "breengel-stream"
+version = "0.1.0"
+
+[[package]]
 name = "breengel-system"
 version = "0.1.0"
 dependencies = [
+ "breengel-stream",
  "bu-time",
  "libbreenix",
 ]
@@ -429,6 +434,7 @@ dependencies = [
  "breengel-system",
  "libgfx",
  "libjson",
+ "libshape",
 ]
 
 [[package]]
@@ -495,6 +501,13 @@ version = "0.1.0"
 [[package]]
 name = "libpixcheck"
 version = "0.1.0"
+
+[[package]]
+name = "libshape"
+version = "0.1.0"
+dependencies = [
+ "libfont",
+]
 
 [[package]]
 name = "libsmb"

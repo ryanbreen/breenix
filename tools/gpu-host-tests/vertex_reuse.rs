@@ -195,6 +195,7 @@ fn main() {
             e::Extras {
                 vertex_buffer: ids[0],
                 scratch: [ids[3], 0],
+                clears: [false; 3],
                 data: ids[4],
                 data_width: 16384,
                 flip_y: false,
@@ -252,6 +253,7 @@ fn main() {
             e::Extras {
                 vertex_buffer: ids[0],
                 scratch: [ids[3], 0],
+                clears: [false; 3],
                 data: 0,
                 data_width: 16384,
                 flip_y: false,

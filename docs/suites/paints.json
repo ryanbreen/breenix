@@ -1,0 +1,99 @@
+{
+  "id": "paints",
+  "title": "Gradients, groups, blurs, and clips",
+  "area": "BreenGL graphics library",
+  "summary": "Gradients, pictures, clips, groups, blend modes, blurs, and shadows are drawn by the GPU as they are defined, streams of a stranger are refused or drawn as the check says, and a program that dies leaves nothing behind.",
+  "binary": "/sbin/suite-paints",
+  "needs3dGpu": true,
+  "timingSensitive": true,
+  "categories": [
+    {
+      "id": "pictures",
+      "title": "what libgfx paints, beside its definition",
+      "cases": [
+        {
+          "id": "coverage",
+          "title": "round, elliptic, and turned boxes cover what points inside them count"
+        },
+        {
+          "id": "linear",
+          "title": "linear gradients at every angle, with many stops, and repeating"
+        },
+        {
+          "id": "radial-conic",
+          "title": "radial and conic gradients, and repeating ones that begin anywhere"
+        },
+        {
+          "id": "pictures",
+          "title": "pictures from pixels of every layout, parts replaced, and drawn the same size, larger, and smaller"
+        },
+        {
+          "id": "clips",
+          "title": "round and turned clips hold for every call, old ones too"
+        },
+        {
+          "id": "groups",
+          "title": "a group is put down as one picture, with its opacity"
+        },
+        {
+          "id": "blends",
+          "title": "every blend mode by its formula"
+        },
+        {
+          "id": "blurs",
+          "title": "a blur is the Gaussian's sum, at every size"
+        },
+        {
+          "id": "shadows",
+          "title": "shadows of boxes, with and without round corners, outside and inside"
+        },
+        {
+          "id": "text-in-groups",
+          "title": "text in a group leaves its coverage as alpha"
+        },
+        {
+          "id": "glyphs",
+          "title": "glyphs at each quarter of a pixel, turned, large, and with alpha"
+        },
+        {
+          "id": "glyph-pages",
+          "title": "the glyphs that are kept stay within their pages, and come back right"
+        },
+        {
+          "id": "paths",
+          "title": "paths by both rules, with a color, a gradient, and a blend mode"
+        },
+        {
+          "id": "color-glyphs",
+          "title": "glyphs with colors of their own: layers, gradients of each kind, groups, and pictures"
+        },
+        {
+          "id": "whole-screen",
+          "title": "a page's paints over 5120 x 2880, in one part each"
+        }
+      ]
+    },
+    {
+      "id": "device",
+      "title": "what the kernel takes, draws, and gives back",
+      "cases": [
+        {
+          "id": "strangers",
+          "title": "Random streams, two of three with damage, are refused as the check says or draw what the reference draws"
+        },
+        {
+          "id": "killed",
+          "title": "A program that is killed amid groups and blurs leaves no layer, no context, and no harm behind"
+        },
+        {
+          "id": "nothing-old",
+          "title": "A new layer has nothing of the picture that another program drew before"
+        },
+        {
+          "id": "limit",
+          "title": "The costliest streams that the limits let through end long before the device counts as hung"
+        }
+      ]
+    }
+  ]
+}

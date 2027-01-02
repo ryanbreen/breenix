@@ -29,6 +29,7 @@ impl Surface {
     fn clip_box(&self)->Box64{self.clip}
     fn fail(&mut self,e:i64){panic!("device error {e}")}
     fn mark(&mut self,_:Box64){}
+    fn cover(&mut self,c:u32,t:u64,all:&[Instance]){self.submit(|d|d.draw(pipeline::COVERAGE,c,t,0,0,all));}
     fn submit(&mut self,f:impl FnOnce(&mut Context)){f(&mut Context(self));}
     fn draw(&mut self,p:u32,c:u32,t:u64,_:u64,parts:Vec<(Box64,[i32;5])>){if parts.is_empty(){return;}let all:Vec<Instance>=parts.iter().map(|(b,p)|instance(b.corners(),p)).collect();self.submit(|d|d.draw(p,c,t,0,0,&all));}
     fn rect(&mut self,b:Box64,value:u64){let b=b.intersect(&self.clip);for y in b.y0..b.y1{for x in b.x0..b.x1{self.pixels[y as usize*750+x as usize]=value;}}}
@@ -43,7 +44,9 @@ fn steps(_:u32)->u64{5}
 mod abi{pub mod limits{pub const WORK:u64=4_000_000;}}
 mod work{pub fn add(_:u64){}}
 mod shapes{use super::*;pub fn fill_rect(f:&mut Surface,x:i32,y:i32,w:i32,h:i32,c:Color){f.fills+=1;f.rect(Box64::new(x,y,w,h),u64::from(c.0));}}
-mod surface{pub type Rect=super::Box64;}
+mod surface{pub type Rect=super::Box64;pub use super::Box64;}
+#[allow(dead_code)]#[path = "PRICE_PATH"] mod price;
+use price::Price;
 mod libgfx{pub mod surface{pub type Rect=super::super::Box64;}}
 mod bitmap_font {
     use super::*;

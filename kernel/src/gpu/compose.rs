@@ -61,7 +61,8 @@ fn handle_at(words: &WordBuf, at: usize) -> u64 {
 /// may use SCISSOR, CLEAR, DRAW, COPY, DRAW_SAMPLED and the parameterized draw (whose
 /// pipelines may read their geometry from a buffer). Any other shape (a write of anything
 /// but C in the scene part, an alias anywhere but a source position, DRAW_BUFFER's buffer
-/// rectangles or a PROBE, or a transport other than the one whole copy) is EINVAL.
+/// rectangles, a PROBE, a PAINT, or a CLIP, or a transport other than the one whole copy) is
+/// EINVAL.
 fn scene_of(words: &WordBuf, view: &View, scene: u64, target: u64, width: u32, height: u32) -> Result<Scene, i64> {
     use stream::cmd;
     let mut out = Scene { writes: Vec::new(), sampled: Vec::new() };
@@ -154,7 +155,7 @@ fn scene_of(words: &WordBuf, view: &View, scene: u64, target: u64, width: u32, h
                         push(&mut out, clip)?;
                     }
                 }
-                // DRAW_BUFFER's rectangles from a buffer, and integer probes, are not scene drawing.
+                // DRAW_BUFFER's rectangles from a buffer, integer probes, paints, and clips are not scene drawing.
                 _ => return Err(EINVAL),
             }
         }

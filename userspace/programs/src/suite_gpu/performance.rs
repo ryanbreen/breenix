@@ -333,7 +333,7 @@ pub fn first_draw_latency() -> CaseResult {
     ensure(r == 0, || format!("crossing upload: {}", errno(r)))?;
     let all_px = [0, 0, S, S];
     let mut slowest = 0;
-    for p in 0..pipeline::PROBE_INT {
+    for p in 0..pipeline::SHARED {
         frame(ctx, &scene(t, BG, &[]))?;
         let mut s = Vec::new();
         encode::begin(&mut s, t);

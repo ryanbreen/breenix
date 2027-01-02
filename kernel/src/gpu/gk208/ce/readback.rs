@@ -551,6 +551,16 @@ pub(in crate::gk208) fn region_plan(
     Ok((copy::region(src,dst,rectangle,staging)?,holds))
 }
 
+/// As `region_plan`, and the destination is emptied first.
+pub(in crate::gk208) fn region_plan_into_empty(
+    r: &mut super::super::resource::Resources<crate::gpu::dma::Pages>,
+    a: &mut memory::allocator::Allocator, io: &mut impl super::super::vm::Io,
+    source: u32, destination: u32, rectangle: [u32;6],
+) -> Result<(super::super::copy::Plan, Vec<super::super::resource::Hold>), &'static str> {
+    let (plan, holds) = region_plan(r, a, io, source, destination, rectangle)?;
+    Ok((plan.into_empty(image(r, destination)?)?, holds))
+}
+
 pub(crate) fn identities(id: u32) -> Option<(u32,u32)> {
     super::with_resources(|r,_,_| {
         let context=u32::try_from(r.channel()).map_err(|_| "native channel identity overflow")?;

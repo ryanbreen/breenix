@@ -119,7 +119,7 @@ impl Profile {
         }
         // The installed catalogue uses the executable format/integer/fetch
         // primitives above. Whole-buffer suite checks judge each pipeline.
-        if p.admission(None).is_ok() { p.caps.pipelines = (1 << abi::pipeline::COUNT) - 1; }
+        if p.admission(None).is_ok() { p.caps.pipelines = abi::context_flags::ALL | 1 << abi::pipeline::PROBE_INT; }
         p
     }
     fn set(&mut self, id: u32, have: bool, source: u32) {

@@ -132,7 +132,7 @@ use dev::{Device, Done, Reap, Request, Tag};
 use virgl::{encode, wire};
 
 /// The guest backing one process's resources may hold.
-const MEMORY_QUOTA: u64 = 192 << 20;
+const MEMORY_QUOTA: u64 = 256 << 20;
 /// Resource handles per process.
 const RESOURCE_QUOTA: usize = 256;
 /// The largest buffer.
@@ -997,7 +997,7 @@ impl Core {
         for (slot, s) in c.scanouts.iter_mut().zip(dev.info.scanouts.iter()) {
             *slot = abi::ScanoutInfo { enabled: s.enabled as u32, width: s.width, height: s.height, reserved: 0 };
         }
-        c.pipelines = (1 << abi::pipeline::COUNT) - 1;
+        c.pipelines = abi::context_flags::ALL | 1 << abi::pipeline::PROBE_INT;
         self.have[capability::FEATURE_3D as usize] = c.features & abi::feature::VIRGL != 0;
         let empty = Vec::new();
         let bytes = dev.info.capset.as_ref().map_or(&empty, |s| &s.2);
@@ -1044,6 +1044,12 @@ impl Core {
         if self.have[capability::CAPABILITY_SET as usize] {
             c.profile |= abi::profile::REGION_COPY;
         }
+        // A program that hands out a second color, which clips are blended with. Without it the programs of today are as
+        // they were, and the kernel refuses the new commands.
+        if integer && rd(wire::caps::MAX_DUAL_SOURCE_RENDER_TARGETS) > 0 {
+            c.profile |= abi::profile::PAINTS;
+            c.pipelines |= (1 << abi::pipeline::COUNT) - 1;
+        }
         self.have[capability::INTEGER_OPS as usize] = integer;
         self.have[capability::TEXEL_FETCH as usize] = integer;
         self.have[capability::REGION_COPY as usize] = c.profile & abi::profile::REGION_COPY != 0;
@@ -1087,7 +1093,7 @@ impl Core {
         c.scanout_count = 1;
         let (width, height) = dev.scanout_size();
         c.scanouts[0] = abi::ScanoutInfo { enabled: u32::from(width != 0 && height != 0), width, height, reserved: 0 };
-        c.pipelines = (1 << abi::pipeline::COUNT) - 1;
+        c.pipelines = abi::context_flags::ALL | 1 << abi::pipeline::PROBE_INT;
         let flags = |v: u32| {
             let mut f = 0;
             if v & (SUPPORTED | SAMPLE) == SUPPORTED | SAMPLE {
@@ -3963,11 +3969,10 @@ fn destroy_context(tgid: u64, handle: u64) -> bool {
     .unwrap_or(false)
 }
 
-/// A new native image must have texels initialized to 0 before its handle
-/// becomes visible. A storage acknowledgement alone leaves recycled VRAM intact.
-/// This CE initialization does not count as a caller's render or publish a frame.
-#[cfg(target_arch = "x86_64")]
-fn initialize_native_image(id: u32, backing: Arc<Pages>, width: u32, height: u32, pitch: u32) -> Result<(), i64> {
+/// Every texel of a new image is 0 before its handle becomes visible, because the kernel writes it, on every device: that
+/// the device has made the image says nothing about what its storage held before. This does not count as a caller's render
+/// or publish a frame.
+fn initialize_image(id: u32, backing: Arc<Pages>, width: u32, height: u32, pitch: u32) -> Result<(), i64> {
     backing.maintain(0, backing.bytes(), false);
     let (serial, fence) = with_core(|c| (c.serial(), c.device_fence())).ok_or(ENODEV)?;
     let request = dev::initialize_image(Tag::Sync(serial), 0, fence, id, backing,
@@ -4057,9 +4062,8 @@ fn op_resource_create(arg: u64, len: u64) -> Result<u64, i64> {
     if outcome.is_ok() {
         outcome = exec_ok(|t| dev::attach_backing(t, id, pages.clone()), 0, &[]).map(drop);
     }
-    #[cfg(target_arch = "x86_64")]
-    if outcome.is_ok() && dev::backend() == abi::backend::GK208 && a.kind != kind::BUFFER {
-        outcome = initialize_native_image(id, pages.clone(), width, height, pitch);
+    if outcome.is_ok() && a.kind != kind::BUFFER {
+        outcome = initialize_image(id, pages.clone(), width, height, pitch);
     }
     if outcome.is_ok() {
         outcome = (|| {
@@ -4576,6 +4580,7 @@ impl encode::Bindings for Resolved<'_> {
 
 /// The resources a validated stream names: written targets, every resource, full clears.
 fn named(words: &WordBuf, view: &View) -> Result<(Vec<u32>, Vec<u32>, Vec<u32>, Option<u32>), i64> {
+    use abi::breengel::paint;
     let mut written = Vec::new();
     let mut all = Vec::new();
     let mut whole = Vec::new();
@@ -4586,6 +4591,8 @@ fn named(words: &WordBuf, view: &View) -> Result<(Vec<u32>, Vec<u32>, Vec<u32>, 
     let mut last_written = None;
     let mut target = None;
     let mut whole_clip = true;
+    // Whether a clip with a shape of its own holds.
+    let mut shaped = false;
     let mut size = [0u32; 2];
     let mut at = 0;
     while at < words.len() {
@@ -4602,11 +4609,13 @@ fn named(words: &WordBuf, view: &View) -> Result<(Vec<u32>, Vec<u32>, Vec<u32>, 
             stream::cmd::DRAW_BUFFER => view.get(handle(4)).map(|e| e.id),
             stream::cmd::DRAW_SAMPLED => view.get(handle(3)).map(|e| e.id),
             stream::cmd::COPY => view.get(handle(2)).map(|e| e.id),
+            paint::PAINT => view.get(handle(4)).map(|e| e.id),
             _ => None,
         };
         if code == stream::cmd::BEGIN {
             target = found;
             whole_clip = true;
+            shaped = false;
             if let Some(e) = view.get(handle(2)) {
                 size = [e.width, e.height];
             }
@@ -4618,7 +4627,9 @@ fn named(words: &WordBuf, view: &View) -> Result<(Vec<u32>, Vec<u32>, Vec<u32>, 
                 size[1],
                 Some(r),
             ) == Some([0, 0, size[0], size[1]]);
-        } else if code == stream::cmd::CLEAR && whole_clip {
+        } else if code == paint::CLIP {
+            shaped = words.word(at + 2) > 0;
+        } else if code == stream::cmd::CLEAR && whole_clip && !shaped {
             if let Some(id) = target {
                 add(&mut whole, id);
             }
@@ -4642,6 +4653,7 @@ fn named(words: &WordBuf, view: &View) -> Result<(Vec<u32>, Vec<u32>, Vec<u32>, 
             }
         }
         let writes = (code == abi::draw::COMMAND && words.word(at+9)>0)
+            || (code == paint::PAINT && words.word(at + 6) > 0)
             || code == stream::cmd::CLEAR
             || code == stream::cmd::PROBE
             || (code == stream::cmd::DRAW && words.word(at + 4) > 0)
@@ -4808,7 +4820,12 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
         words: &words,
         filtered: injection.as_ref().map(|(word, _, _)| *word),
     };
-    let plan = match stream::validate(&validation, &resolved) {
+    let checked = if with_core(|c| c.caps.profile & abi::profile::PAINTS != 0).unwrap_or(false) {
+        stream::validate_paints(&validation, &resolved)
+    } else {
+        stream::validate(&validation, &resolved)
+    };
+    let plan = match checked {
         Ok(plan) => plan,
         Err(r) => {
             if let Some((_, index, point)) = injection {
@@ -5121,12 +5138,16 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
         }
         at += words.word(at + 1) as usize;
     }
+    // The copies are emptied each time: they hold what the submission before left. The crossing table is written before it
+    // is read, so it is emptied when it is made.
+    let data_is_new = data_texture != 0 && with_core(|c| c.resources.get(&data_texture).is_some_and(|r| r.lost)).unwrap_or(true);
     let translate = |enc: &mut encode::Enc, objects: &mut encode::Objects| {
         if fixed_quads { enc.fixed_quads(); }
         encode::forget_surfaces(enc, objects, &stale);
         encode::translate_at(enc, objects, &words, &resolved, encode::Extras {
             vertex_buffer: vertex_buffer.unwrap_or(default_vb),
             scratch: copy_scratch,
+            clears: [copy_scratch[0] != 0, copy_scratch[1] != 0, data_is_new],
             data: data_texture,
             data_width,
             flip_y: FLIP_Y,
@@ -5683,42 +5704,30 @@ fn private_vertex_storage(tgid: u64, ctx: u32, capacity: u32, holds: u32, ranges
     }).ok_or(ENODEV)?
 }
 
-/// Reuse an idle context-private copy/data texture. At most four per class can be
-/// needed by the four in-flight submissions; the owner pays their page-rounded storage.
-/// A submission's hold prevents reuse until device access and fence publication end.
+/// The context's private copy or data texture of this class, one for all its submissions: the host runs a context's
+/// commands in order, and each submission writes what it reads there. So a submission in flight does not keep the next
+/// from it, except on Parallels (ruling B30). One that is too small gives way to one of the largest width and height
+/// that the class has held, so requests whose sizes vary (a run of glyphs) fit it rather than each replacing the last;
+/// its memory comes back when the submissions that hold it end. The owner pays the page-rounded storage.
 fn scratch_for(tgid: u64, ctx: u32, class: u32, w: u32, h: u32) -> Result<u32, i64> {
-    let reused = with_core(|c| {
-        let context = c.contexts.get(&ctx)?;
-        let rid = context.private_scratch.iter().find_map(|s| {
-            let r = c.resources.get(&s.id)?;
-            (s.class == class && !r.lost && r.holds == 1 && r.width >= w && r.height >= h).then_some(s.id)
-        })?;
-        c.resources.get_mut(&rid)?.holds += 1;
-        Some(rid)
-    }).flatten();
+    let (reused, w, h) = with_core(|c| {
+        let held = c.contexts.get(&ctx).and_then(|x| {
+            x.private_scratch.iter().enumerate().find_map(|(at, s)| (s.class == class).then_some((at, s.id)))
+        });
+        let Some((at, rid)) = held else { return (None, w, h) };
+        let (mut w, mut h) = (w, h);
+        if let Some(r) = c.resources.get_mut(&rid) {
+            if !r.lost && r.width >= w && r.height >= h && (r.holds == 1 || !platform_config::is_parallels()) {
+                r.holds += 1;
+                return (Some(rid), w, h);
+            }
+            (w, h) = (w.max(r.width), h.max(r.height));
+        }
+        if let Some(context) = c.contexts.get_mut(&ctx) { context.private_scratch.swap_remove(at); }
+        c.unhold(rid);
+        (None, w, h)
+    }).unwrap_or((None, w, h));
     if let Some(rid) = reused { return Ok(rid); }
-    // Retire idle entries that cannot fit before growing the class. Busy entries keep
-    // their submission holds and remain in the cache until they become idle. The new
-    // entry takes the largest width and height the class has held, so requests whose
-    // sizes vary (a run of glyphs) fit it rather than each replacing the last.
-    let (w, h) = with_core(|c| {
-        let Some(context) = c.contexts.get(&ctx) else { return (w, h) };
-        let class_ids = || context.private_scratch.iter().filter(|s| s.class == class).map(|s| s.id);
-        let (w, h) = class_ids().filter_map(|id| c.resources.get(&id))
-            .fold((w, h), |(w, h), r| (w.max(r.width), h.max(r.height)));
-        let mut idle = [0; limits::IN_FLIGHT];
-        let mut count = 0;
-        for rid in class_ids().filter(|id| c.resources.get(id).is_some_and(|r| r.holds == 1)) {
-            idle[count] = rid;
-            count += 1;
-        }
-        let idle = &idle[..count];
-        if let Some(context) = c.contexts.get_mut(&ctx) {
-            context.private_scratch.retain(|s| !idle.contains(&s.id));
-        }
-        for &rid in idle { c.unhold(rid); }
-        (w, h)
-    }).unwrap_or((w, h));
     let bytes = (w as u64 * 4).next_multiple_of(256).checked_mul(h as u64).ok_or(ENOMEM)?;
     let charge = Charge::new(tgid, bytes.div_ceil(PAGE as u64) * PAGE as u64, true)?;
     let mut backing = Pages::none(); backing.charge_copy(charge);
@@ -5727,7 +5736,6 @@ fn scratch_for(tgid: u64, ctx: u32, class: u32, w: u32, h: u32) -> Result<u32, i
     with_core(|c| {
         let context = c.contexts.get_mut(&ctx).ok_or(ESTALE)?;
         if context.state != CtxState::Live || context.dropped { return Err(ESTALE); }
-        if context.private_scratch.iter().filter(|s| s.class == class).count() >= limits::IN_FLIGHT { return Err(ENOMEM); }
         context.private_scratch.try_reserve(1).map_err(|_| ENOMEM)?;
         let rid = c.next_res; c.next_res += 1;
         let mut r = new_res(0, kind::TEXTURE, format::B8G8R8A8, w, h, 0, 0, backing, c.epoch);

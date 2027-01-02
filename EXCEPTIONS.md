@@ -64,7 +64,7 @@ license is MIT OR Apache-2.0:
 
 | Part | Where |
 | --- | --- |
-| BreenGL | `libs/breengel`, `libs/libbui`, `libs/libgfx`, `libs/libgfx-pixel`, `libs/libfont`, `libs/libimg`, `libs/libicon`, `libs/libclipboard`, `libs/bgl`, `libs/libpixcheck`, `libs/libjson`, `libs/console-font`, `libs/system` |
+| BreenGL | `libs/breengel`, `libs/libbui`, `libs/libgfx`, `libs/libgfx-pixel`, `libs/libfont`, `libs/libshape`, `libs/libimg`, `libs/libicon`, `libs/libclipboard`, `libs/bgl`, `libs/libpixcheck`, `libs/libjson`, `libs/console-font`, `libs/system` |
 
 The manifests of the parts with the exception say `GPL-2.0-only WITH Classpath-exception-2.0`. The one source file of
 `libs/bwm-look`, `userspace/programs/src/bwm/look.rs`, is the window manager's too, and is part

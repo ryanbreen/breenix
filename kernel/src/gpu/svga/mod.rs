@@ -1554,18 +1554,18 @@ pub(super) fn resource_unref(tag: Tag, id: u32, backing: Arc<Pages>, mut reserve
     reserved.request(tag, Release::Resource(id), Some(backing))
 }
 
-/// An upload of resource `id`'s backing to its surface, in context `ctx`, fenced:
+/// An upload of resource `id`'s backing to its surface, in context `ctx` or, for 0, in none, fenced:
 /// UPDATE_GB_SURFACE, then a one-texel SURFACE_COPY of the surface, which makes the device
 /// read the MOB before the buffer completes, so the backing may change once the fence is
 /// published (section 1.6.3).
 pub fn upload(tag: Tag, ctx: u32, fence: u64, id: u32, backing: Arc<Pages>) -> Option<Request> {
-    let cid = cid_of(ctx)?;
+    let cid = if ctx == 0 { None } else { Some(cid_of(ctx)?) };
     let (sid, format) = with_ids(|ids| ids.res.get(&id).map(|s| (s.sid, s.format))).flatten()?;
     let touch = touch_sid(format)?;
     let mut b = Builder::new();
     b.c.update_surface(sid);
     b.c.copy(sid, touch, [0, 0, 1, 1], [0, 0]);
-    let mut req = Request::new(tag, Some(fence), Some(cid), b);
+    let mut req = Request::new(tag, Some(fence), cid, b);
     req.keep.push(Keep::Pages(backing));
     req.upload = true;
     Some(req)

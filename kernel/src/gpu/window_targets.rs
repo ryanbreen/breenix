@@ -512,7 +512,7 @@ impl Target {
         } else {
             let mut enc = encode::Enc::new();
             encode::translate(&mut enc,&mut objects,words,&bindings,encode::Extras {
-                vertex_buffer: vb, scratch: [scratch,scratch_texture], data:0,data_width:0,flip_y:FLIP_Y,
+                vertex_buffer: vb, scratch: [scratch,scratch_texture], clears: [false; 3], data:0,data_width:0,flip_y:FLIP_Y,
                 corrupt:None,suppress:None,swap:None });
             Chunks::Virgl(enc.finish().ok_or(ENOMEM)?)
         };

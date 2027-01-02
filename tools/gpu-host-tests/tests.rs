@@ -41,7 +41,7 @@ impl encode::Bindings for View {
     fn buffer_word(&self, _: u64, _: u64) -> u32 { panic!("no crossing table in fixture") }
 }
 fn extras() -> encode::Extras {
-    encode::Extras { vertex_buffer: 27, scratch: [0; 2], data: 0, data_width: 1,
+    encode::Extras { vertex_buffer: 27, scratch: [0; 2], clears: [false; 3], data: 0, data_width: 1,
         flip_y: false, corrupt: None, suppress: None, swap: None }
 }
 

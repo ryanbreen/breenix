@@ -86,6 +86,24 @@ fn resolved(view:&View)->Resolved<'_>{Resolved{view,snap:&Snapshot,native_scratc
         }
     }
 }
+#[test] fn a_scene_takes_neither_a_paint_nor_a_clip(){
+    use abi::breengel::paint::{self, block, source};
+    let (view,_)=setup();
+    let one=1f32.to_bits();let side=32f32.to_bits();
+    let mut shape=[0;block::SHAPE];
+    (shape[0],shape[4],shape[8],shape[9],shape[18],shape[19])=(one,one,side,side,one,one);
+    let mut color=[0;block::WORDS];
+    color[..block::SHAPE].copy_from_slice(&shape);(color[block::OPACITY],color[block::COLOR])=(255,0xff20_4060);
+    let scene=|add:&dyn Fn(&mut Vec<u32>)|{
+        let mut w=Vec::new();stream::encode::begin(&mut w,OWN);stream::encode::clear(&mut w,0xff00_0000);add(&mut w);
+        stream::encode::begin(&mut w,OUTPUT);stream::encode::copy(&mut w,OWN,[0,0,64,64],OUTPUT,[0,0]);
+        let w=WordBuf(w);assert!(stream::validate_paints(&w,&resolved(&view)).is_ok(),"SUBMIT would take it");
+        scene_of(&w,&view,OWN,OUTPUT,64,64).err()
+    };
+    assert_eq!(scene(&|_|()),None);
+    assert_eq!(scene(&|w|paint::encode(w,source::COLOR,0,0,&color,&[[0,0,32,32]])),Some(EINVAL));
+    assert_eq!(scene(&|w|paint::encode_clips(w,&[shape])),Some(EINVAL));
+}
 #[test] fn aliases_never_resolve_as_writable_targets_or_geometry(){
     let (mut v,a)=setup();v.add_aliases(&a).unwrap();let r=resolved(&v);
     assert!(r.target(ALIAS).is_none());assert!(r.buffer_size(ALIAS).is_none());

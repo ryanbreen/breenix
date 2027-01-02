@@ -274,6 +274,7 @@ struct Tx<'o> {
     target: Option<(u32, u32, u32)>,
     /// Views made for this translation's own surfaces, ended with it.
     own_srv: Vec<u32>,
+    own_rtv: Vec<u32>,
     /// Transient sids this translation reserved.
     transient: Vec<u32>,
     /// Transients the body defines (copy scratch), destroyed in the last buffer.
@@ -405,6 +406,18 @@ impl Tx<'_> {
         Some(v)
     }
 
+    /// Empty one of this translation's own surfaces.
+    fn empty(&mut self, sid: u32, format: u32) -> Option<()> {
+        let Some(v) = self.o.take_rtv() else {
+            self.failed = true;
+            return None;
+        };
+        self.b.c.dx_define_rtv(v, sid, format);
+        self.b.c.dx_clear_rtv(v, [0; 4]);
+        self.own_rtv.push(v);
+        Some(())
+    }
+
     /// Bind `views` at slots 0 to 2 (`wire::INVALID` unbinds a slot): each draw command states
     /// its three slots, so a pipeline's draws see the same bound slots as its warm-up step.
     fn sample(&mut self, views: [u32; 3]) {
@@ -494,8 +507,12 @@ impl Tx<'_> {
     /// End the translation: its own views and surfaces destroyed at the end of its last
     /// buffer, which owns the surfaces the translation reserved.
     fn finish(mut self) -> Option<Output> {
-        if self.o.free_srv.try_reserve(self.own_srv.len()).is_err() {
+        if self.o.free_srv.try_reserve(self.own_srv.len()).is_err() || self.o.free_rtv.try_reserve(self.own_rtv.len()).is_err() {
             return self.abandon();
+        }
+        for v in core::mem::take(&mut self.own_rtv) {
+            self.b.c.dx_destroy_rtv(v);
+            self.o.free_rtv.push(v);
         }
         for v in core::mem::take(&mut self.own_srv) {
             self.b.c.dx_destroy_srv(v);
@@ -590,9 +607,11 @@ fn start<'o>(o: &'o mut Objects, backing: Option<Backing>, layout: Option<Sizes>
     let mut transient = Vec::new();
     let mut defined = Vec::new();
     let mut own_srv = Vec::new();
+    let mut own_rtv = Vec::new();
     transient.try_reserve_exact(5).ok()?;
     defined.try_reserve_exact(5).ok()?;
     own_srv.try_reserve_exact(3).ok()?;
+    own_rtv.try_reserve_exact(2).ok()?;
     let mut reserve = || -> Option<u32> {
         let (sid, _) = super::transient(None)?;
         transient.push(sid);
@@ -618,6 +637,7 @@ fn start<'o>(o: &'o mut Objects, backing: Option<Backing>, layout: Option<Sizes>
         bound: None,
         target: None,
         own_srv,
+        own_rtv,
         transient,
         defined,
         srv: None,
@@ -688,7 +708,7 @@ pub fn translate(
         },
         None => None,
     };
-    // The overlapping-copy and destination-copy scratch surfaces, made on first use.
+    // The overlapping-copy and destination-copy scratch surfaces, made and emptied on first use.
     let mut scratch_sid: [Option<(u32, u32)>; 2] = [None, None];
     let mut get_scratch = |tx: &mut Tx<'_>, format: u32| -> Option<(u32, u32)> {
         let i = usize::from(format == gpu_abi::format::R8G8B8A8);
@@ -707,6 +727,7 @@ pub fn translate(
         tx.defined.push(sid);
         let f = if i == 1 { wire::format::RGBA } else { wire::format::BGRA };
         super::define_transient(&mut tx.b, sid, wire::bind::RENDER | wire::bind::SAMPLE, f, w, h);
+        tx.empty(sid, f)?;
         let view = tx.own_view(sid, f)?;
         scratch_sid[i] = Some((sid, view));
         Some((sid, view))
@@ -777,9 +798,12 @@ pub fn translate(
                 tx.programs(gpu_abi::pipeline::SOLID);
                 tx.sample([wire::INVALID; 3]);
                 let record = tx.constants(&rgba_floats(words.word(at + 3)));
-                let count = if code == bgl::DRAW { words.word(at + 4) as usize } else { words.word(at + 7) as usize };
-                let buffer = words.word(at + 4) as u64 | (words.word(at + 5) as u64) << 32;
-                let source = words.word(at + 6) as u64;
+                // A DRAW without rectangles ends before the places of a buffer's words.
+                let (count, buffer, source) = if code == bgl::DRAW {
+                    (words.word(at + 4) as usize, 0, 0)
+                } else {
+                    (words.word(at + 7) as usize, words.word(at + 4) as u64 | (words.word(at + 5) as u64) << 32, words.word(at + 6) as u64)
+                };
                 rects.clear();
                 for r in 0..count {
                     let rect = if code == bgl::DRAW {
