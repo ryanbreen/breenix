@@ -19,9 +19,19 @@ pub enum Pane {
     Users,
     Network,
     DateTime,
+    Appearance,
 }
 
-pub const PANES: [Pane; 4] = [Pane::About, Pane::Users, Pane::Network, Pane::DateTime];
+pub const PANES: [Pane; 5] = [Pane::About, Pane::Users, Pane::Network, Pane::DateTime, Pane::Appearance];
+
+/// A switch of a pane, and what it was turned to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switch {
+    /// The 24-hour clock.
+    Hours(bool),
+    /// The light desktop.
+    Light(bool),
+}
 
 impl Pane {
     pub fn title(self) -> &'static str {
@@ -30,6 +40,7 @@ impl Pane {
             Pane::Users => "Users",
             Pane::Network => "Network",
             Pane::DateTime => "Date & Time",
+            Pane::Appearance => "Appearance",
         }
     }
     pub fn key(self) -> &'static str {
@@ -38,6 +49,7 @@ impl Pane {
             Pane::Users => "users",
             Pane::Network => "network",
             Pane::DateTime => "datetime",
+            Pane::Appearance => "appearance",
         }
     }
     pub fn from_key(key: &str) -> Option<Pane> {
@@ -77,6 +89,8 @@ pub const TIME_BUTTONS: [Button; 3] = [Button::SetTime, Button::SetZone, Button:
 /// `date -s` sets the system clock only; the real-time clock keeps its own
 /// time (plan K8), so the next boot starts from it.
 pub const MANUAL_TIME_LASTS: &str = "A time set here lasts until the next boot.";
+/// Whose setting the appearance is, for the pane that has it.
+pub const APPEARANCE_IS: &str = "For everyone who uses this computer. Open windows change with it.";
 
 impl Button {
     pub fn from_key(key: &str) -> Option<Button> {
@@ -416,8 +430,10 @@ pub struct App {
     pub reload: bool,
     /// Set when the sheet's change, or the switch's, should be handed to the helper.
     pub submit: bool,
-    /// What the 24-hour switch was turned to, until the helper has made that the setting.
-    pub hours: Option<bool>,
+    /// The switch that was turned, until the helper has made that the setting.
+    pub switch: Option<Switch>,
+    /// Whether the desktop is a light one.
+    pub light: bool,
     /// The window's place, which a sheet stands in the middle of.
     pub window: Rect,
     /// Lists the system's compiled time zones, for the sheet that sets one. The main loop
@@ -446,7 +462,8 @@ impl App {
             status: String::new(),
             reload: false,
             submit: false,
-            hours: None,
+            switch: None,
+            light: false,
             window: Rect::new(0, 0, 0, 0),
             zones: Vec::new,
         }
@@ -604,15 +621,21 @@ impl App {
     /// Press a button. It acts only when the pane shows it for the current selection, so a
     /// press meant for another account's card is ignored (DEV-635(2)(b)).
     pub fn press(&mut self, button: Button) {
-        if self.sheet.is_none() && self.hours.is_none() && self.shown(button) && self.available(button) {
+        if self.sheet.is_none() && self.switch.is_none() && self.shown(button) && self.available(button) {
             self.open(button);
         }
     }
 
-    /// The 24-hour switch was turned. It takes effect without a sheet, one turn at a time.
-    pub fn set_hours(&mut self, on: bool) {
-        if self.hours.is_none() {
-            self.hours = Some(on);
+    /// Why the switch for a light desktop cannot be turned: the helper's rule for it.
+    pub fn light_disabled(&self) -> Option<Refusal> {
+        let users = self.users()?;
+        rules::authorize(Op::Appearance.needs_admin(), self.uid, &users.passwd, &users.group).err()
+    }
+
+    /// A switch was turned. It takes effect without a sheet, one turn at a time.
+    pub fn turn(&mut self, switch: Switch) {
+        if self.switch.is_none() {
+            self.switch = Some(switch);
             self.submit = true;
         }
     }
@@ -821,11 +844,13 @@ impl App {
         }
     }
 
-    /// The helper request for the open sheet, with the caller's password first, or for the switch,
+    /// The helper request for the open sheet, with the caller's password first, or for a switch,
     /// which needs none.
     pub fn run(&self) -> Option<Run<'_>> {
-        if let Some(on) = self.hours {
-            return Some(Run { op: Op::Hours, fields: vec![b"", if on { b"24" } else { b"12" }] });
+        match self.switch {
+            Some(Switch::Hours(on)) => return Some(Run { op: Op::Hours, fields: vec![b"", if on { b"24" } else { b"12" }] }),
+            Some(Switch::Light(on)) => return Some(Run { op: Op::Appearance, fields: vec![b"", if on { b"light" } else { b"dark" }] }),
+            None => {}
         }
         let sheet = self.sheet.as_ref()?;
         let password = if sheet.kind == SheetKind::ChangePassword { sheet.entry("current") } else { sheet.entry("your-password") };
@@ -860,10 +885,14 @@ impl App {
 
     /// The helper finished: close the sheet on success, or show its answer.
     pub fn finished(&mut self, result: Result<(), String>) {
-        if let Some(on) = self.hours.take() {
-            self.status = match result {
-                Ok(()) => format!("24-hour clock is {}", if on { "on" } else { "off" }),
-                Err(error) => sentence(&error),
+        if let Some(switch) = self.switch.take() {
+            self.status = match (result, switch) {
+                (Ok(()), Switch::Hours(on)) => format!("24-hour clock is {}", if on { "on" } else { "off" }),
+                (Ok(()), Switch::Light(on)) => {
+                    self.light = on;
+                    format!("The desktop is {}", if on { "light" } else { "dark" })
+                }
+                (Err(error), _) => sentence(&error),
             };
             self.reload = true;
             return;

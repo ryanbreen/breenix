@@ -10,7 +10,7 @@
 //! other account operations and the network, date, and time operations need
 //! an administrator (`rules`), and a caller other than root gives their own
 //! password, checked here with su's rules (`auth`), though sudo asks wheel for
-//! no password. Only `hours`, how the desktop writes times, asks for none. The account work goes through the existing account commands;
+//! no password. Only `hours` and `appearance`, how the desktop writes times and looks, ask for none. The account work goes through the existing account commands;
 //! the network work writes its file (`netconf` gives the bytes) and runs
 //! ifdown, ifup, or hostname; the date and time work points /etc/localtime at
 //! a zone, writes the network time setting and runs svc, or runs date
@@ -150,7 +150,7 @@ fn change(request: &request::Request<'_>) -> Option<rules::Change> {
         Op::RemoveUser => Some(rules::Change::Remove),
         Op::SetAdmin => Some(rules::Change::Admin(request.admin)),
         // The network, date, and time operations act on no account.
-        Op::Interface | Op::Dns | Op::Hostname | Op::Zone | Op::NetworkTime | Op::Time | Op::Hours => None,
+        Op::Interface | Op::Dns | Op::Hostname | Op::Zone | Op::NetworkTime | Op::Time | Op::Hours | Op::Appearance => None,
     }
 }
 

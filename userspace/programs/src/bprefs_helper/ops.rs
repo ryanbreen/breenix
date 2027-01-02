@@ -335,19 +335,20 @@ fn set_time(local: &str) -> Result<(), String> {
     run_in(breengel::local_time::session_zone(), DATE, &[b"-s", local.as_bytes()])
 }
 
-/// Write the desktop's times with 24 hours, or with 12.
-fn hours(on: bool) -> Result<(), String> {
+/// Give the desktop's settings the text that `with` makes of theirs.
+fn desktop(with: impl FnOnce(&str) -> String) -> Result<(), String> {
     let settings = String::from_utf8(read_config(DESKTOP_SETTINGS)?).map_err(|_| format!("{DESKTOP_SETTINGS} is not UTF-8"))?;
-    publish(DESKTOP_SETTINGS, breengel::local_time::with_hours_24(&settings, on).as_bytes())
+    publish(DESKTOP_SETTINGS, with(&settings).as_bytes())
 }
 
-/// Carry out a date and time change.
+/// Carry out a change of the date and time, or of the desktop's settings.
 fn time(change: &TimeChange) -> Result<(), String> {
     match change {
         TimeChange::Zone(name) => zone(name),
         TimeChange::NetworkTime { on, servers } => network_time(*on, servers),
         TimeChange::Time(local) => set_time(local),
-        TimeChange::Hours24(on) => hours(*on),
+        TimeChange::Hours24(on) => desktop(|settings| breengel::local_time::with_hours_24(settings, *on)),
+        TimeChange::Light(on) => desktop(|settings| timechange::with_appearance(settings, *on)),
     }
 }
 
@@ -389,6 +390,6 @@ pub fn perform(request: &Request<'_>, caller_uid: u32, caller: &[u8]) -> Result<
         Op::SetAdmin => run(GPASSWD, &[b"-d", login, b"wheel"]),
         // `parse` gives each of these its change, handled above.
         Op::Interface | Op::Dns | Op::Hostname => Err(format!("{}: the request has no network change", request.op.name())),
-        Op::Zone | Op::NetworkTime | Op::Time | Op::Hours => Err(format!("{}: the request has no time change", request.op.name())),
+        Op::Zone | Op::NetworkTime | Op::Time | Op::Hours | Op::Appearance => Err(format!("{}: the request has no time change", request.op.name())),
     }
 }

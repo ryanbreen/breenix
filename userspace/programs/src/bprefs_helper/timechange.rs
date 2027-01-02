@@ -16,6 +16,9 @@ pub enum TimeChange {
     Time(String),
     /// Write the desktop's times with 24 hours, or with 12.
     Hours24(bool),
+    /// Make the desktop a light one, or a dark one. It is a line of the file that has the
+    /// hours, so it is written as they are.
+    Light(bool),
 }
 
 impl TimeChange {
@@ -27,8 +30,18 @@ impl TimeChange {
             TimeChange::NetworkTime { on: false, .. } => "off".into(),
             TimeChange::Time(text) => text.replace(' ', "T"),
             TimeChange::Hours24(on) => if *on { "24" } else { "12" }.into(),
+            TimeChange::Light(on) => if *on { "light" } else { "dark" }.into(),
         }
     }
+}
+
+/// bwm.conf's text for a light desktop or a dark one, with its other lines as they were.
+pub fn with_appearance(settings: &str, light: bool) -> String {
+    let mut text: String = settings.split_inclusive('\n').filter(|line| !line.starts_with("appearance=")).collect();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text + if light { "appearance=light\n" } else { "appearance=dark\n" }
 }
 
 /// The network time setting's file for `on`.

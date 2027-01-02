@@ -649,7 +649,24 @@ fn the_24_hour_switch_asks_the_helper_without_a_sheet() {
     key(&mut prefs, Key::Space);
     prefs.app.finished(Err("no space left on device".into()));
     prefs.refresh();
-    assert_eq!((prefs.app.hours, prefs.app.status.as_str()), (None, "No space left on device."));
+    assert_eq!((prefs.app.switch, prefs.app.status.as_str()), (None, "No space left on device."));
+}
+
+#[test]
+fn the_light_switch_is_an_administrators_and_asks_for_no_password() {
+    let mut prefs = shown(app_of(2001, Pane::Appearance, PASSWD, GROUP_ONE_ADMIN));
+    assert_eq!(chain(&mut prefs), ["panes"]);
+    let mut prefs = shown(app_of(1000, Pane::Appearance, PASSWD, GROUP_ONE_ADMIN));
+    go(&mut prefs, "light-appearance");
+    key(&mut prefs, Key::Space);
+    assert_eq!(granted(&mut prefs), (Op::Appearance, fields(&[b"", b"light"])));
+    assert_eq!((prefs.app.status.as_str(), prefs.app.light), ("The desktop is light", true));
+    // The next press is for a dark one again, and one that fails changes nothing.
+    prefs.refresh();
+    key(&mut prefs, Key::Space);
+    assert_eq!(prefs.app.run().map(|run| run.fields.concat()), Some(b"dark".to_vec()));
+    prefs.app.finished(Err("no space left on device".into()));
+    assert!(prefs.app.light);
 }
 
 #[test]

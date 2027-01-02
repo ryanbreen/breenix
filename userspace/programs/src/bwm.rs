@@ -183,7 +183,13 @@ fn main() {
             Some(chosen) => look::select(chosen),
             None => eprintln!("[bwm] settings: no look is called {name}; using current"),
         }
+    } else if loaded.light {
+        look::select(&look::Look::LIGHT);
     }
+    // A look that the settings name, and the login screen's, are not for the appearance to change.
+    let follows_appearance = !greeter && loaded.look.is_none();
+    let settings_stamp = || std::fs::metadata(&paths.bwm).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    let mut settings_read = settings_stamp();
     let _ = SETTINGS.set(loaded);
     let session_root = std::env::var_os("BREENIX_CONFIG_ROOT");
     let visible = cursor::load(session_root.as_deref().map(std::path::Path::new))
@@ -1037,6 +1043,20 @@ fn main() {
         mouse_moved_this_frame &= active_cursor_shape != cursor_shape::HIDDEN;
 
         // ── 4. Update chrome on real UI-clock seconds ──
+        if follows_appearance && clock.due() && settings_stamp() != settings_read {
+            settings_read = settings_stamp();
+            let light = settings::Settings::load(&paths.bwm).light;
+            if light != (look::active().name == look::Look::LIGHT.name) {
+                look::select(if light { &look::Look::LIGHT } else { &look::Look::CURRENT });
+                // Both have shadows of one size, so the atlas stays and only what is in it changes.
+                if let Err(error) = gpu.paint_atlas() { eprintln!("[bwm] appearance: {error}"); }
+                paint_background(&mut gpu.background);
+                compose_full_redraw(&mut gpu, &windows, &stack, &clock_text, &mut ui_font);
+                validation.invalidate_scene();
+                gpu.repaint_all();
+                full_redraw = true;
+            }
+        }
         if clock.due() && clock_pace.ready(pacing_ns(),
             full_redraw || content_dirty || windows_dirty || mouse_moved_this_frame || cursor_dirty, &pacing) {
             let sec = clock.update_clock().expect("due wall-clock update");

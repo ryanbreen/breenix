@@ -5,9 +5,9 @@ use settings::{with_display, Settings};
 
 #[test]
 fn settings_are_read_from_their_lines() {
-    let valid = Settings::parse("# mine\n\nfont.size=12\nclock.visible=false\ndisplay.mode=1920x1080\ndisplay.scale=2\nclock.24-hour=true\nlook=alt\n");
+    let valid = Settings::parse("# mine\n\nfont.size=12\nclock.visible=false\ndisplay.mode=1920x1080\ndisplay.scale=2\nclock.24-hour=true\nlook=alt\nappearance=light\n");
     assert_eq!(valid, Settings { font_size: 12.0, clock_visible: false, display_mode: Some((1920, 1080)), display_scale: Some(2),
-        look: Some("alt".into()), warnings: Vec::new() });
+        look: Some("alt".into()), light: true, warnings: Vec::new() });
     assert_eq!(Settings::parse("display.scale=1\n").display_scale, Some(1));
     assert_eq!(Settings::parse(""), Settings::default());
 }
@@ -18,7 +18,7 @@ fn a_bad_line_costs_only_itself_and_is_named() {
     let good = "clock.visible=false\ndisplay.scale=2\n";
     for bad in ["unknown=1", "font.szie=12", "font.size = 12", "font.size", "font.size=NaN", "font.size=0", "font.size=12pt", "clock.24-hour=on",
         "display.mode=1024x", "display.mode=0x768", "display.mode= 1024x768", "display.mode=1024x768 ", "display.mode=1024X768",
-        "display.mode=4294967296x768", "display.mode=+1x768", "clock.visible=true", "display.scale=1"] {
+        "display.mode=4294967296x768", "display.mode=+1x768", "clock.visible=true", "appearance=grey", "display.scale=1"] {
         // After the good lines, and as a last line without its end.
         for text in [format!("{good}{bad}\n"), format!("{good}{bad}")] {
             let parsed = Settings::parse(&text);
