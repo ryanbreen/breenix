@@ -324,21 +324,12 @@ fn stage(
     for root in roots {
         fs::create_dir_all(snapshot.join(root))?;
     }
-    let mut from = [Vec::new(), Vec::new(), Vec::new()];
-    for root in roots {
-        // gpu-abi has a link to BreenGL's stream, which leads to the same place on the box.
-        let drawing = root.strip_prefix("breengel/");
-        let place = if drawing.is_some() { 2 } else { usize::from(checkout.join(root).is_symlink()) };
-        from[place].push(drawing.unwrap_or(root));
-    }
-    let [own, wonderland, breengel] = from;
-    for (checkout, snapshot, roots) in [
-        (checkout.to_owned(), snapshot.to_owned(), own),
-        (checkout.join(WONDERLAND), snapshot.to_owned(), wonderland),
-        (checkout.join(BREENGEL), snapshot.join("breengel"), breengel),
-    ] {
+    let is_link = |root: &&str| checkout.join(root).is_symlink();
+    let (linked, own): (Vec<_>, Vec<_>) = roots.iter().map(String::as_str).partition(is_link);
+    let wonderland = checkout.join(WONDERLAND);
+    for (checkout, roots) in [(checkout, own), (&wonderland, linked)] {
         if !roots.is_empty() {
-            stage_from(&checkout, &snapshot, &roots, packages)?;
+            stage_from(checkout, snapshot, &roots, packages)?;
         }
     }
     // Cargo makes this one, and git ignores it.
@@ -389,6 +380,9 @@ fn stage_from(
         fs::create_dir_all(destination.parent().ok_or("source file has no parent")?)?;
         if metadata.is_file() {
             fs::copy(&source, &destination)?;
+        } else if metadata.is_symlink() && source.is_dir() {
+            // libs/gpu-abi has BreenGL's check of drawing commands this way. The box gets the files.
+            stage_from(&source, &destination, &["."], None)?;
         } else if metadata.is_symlink() {
             symlink(fs::read_link(source)?, destination)?;
         } else {

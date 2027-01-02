@@ -15,7 +15,6 @@ fn manifest_scopes_sync_and_protects_local_outputs() {
             "libs/input-abi",
             "libs/breengel-abi",
             "libs/gpu-abi",
-            "breengel/crates/stream/src",
         ]
     );
     let files = tempfile::tempdir().unwrap();
@@ -48,6 +47,22 @@ fn manifest_scopes_sync_and_protects_local_outputs() {
     remote.insert("old.rs".into(), local["src/lib.rs"].clone());
     assert!(source_plan(&local, &remote, &excludes, false).is_err());
     assert!(remote.contains_key("old.rs"));
+}
+
+#[test]
+fn a_link_into_another_repository_is_sent_as_its_files() {
+    let files = tempfile::tempdir().unwrap();
+    let [other, checkout, snapshot] = ["other", "checkout", "snapshot"].map(|name| files.path().join(name));
+    for (repo, path) in [(&other, "src/draw.rs"), (&checkout, "libs/gpu-abi/lib.rs")] {
+        fs::create_dir_all(repo.join(path).parent().unwrap()).unwrap();
+        fs::write(repo.join(path), path).unwrap();
+        git(repo, &["init", "--quiet"]).unwrap();
+    }
+    symlink("../../../other/src", checkout.join("libs/gpu-abi/breengel")).unwrap();
+    stage(&checkout, &snapshot, &["libs/gpu-abi".to_owned()].into(), None).unwrap();
+    let tree = source_tree(&snapshot, &Excludes::new(&[]).unwrap()).unwrap();
+    assert!(matches!(tree["libs/gpu-abi/breengel/draw.rs"], Entry::File { .. }));
+    assert!(tree.contains_key("libs/gpu-abi/lib.rs"));
 }
 
 #[test]
