@@ -149,7 +149,9 @@ and other unknown bits are EINVAL. The record layout is unchanged. Query `COUNTE
 context's handle to observe completion of its preparation set (state 0); state 3 means the
 context is live and still warming. Other pipelines remain available for on-demand drawing.
 The programs of `PAINT`, of pipelines 16 and 17, and of a pipeline under a `CLIP` are no part of the catalogue: a context
-makes each when a submission first needs it.
+makes each when a submission first needs it. On VirGL the first paint of each source took 14 to 26 ms in a context, the first
+draw of pipeline 16 or 17 took 3 to 6 ms, and the first paint under eight clips up to 79 ms (`paints-probe first`, three contexts on
+a busy Mac).
 The profile-only `probe_int` family has one program per routine
 (ruling 48); each is compiled and warmed on the first PROBE of that routine in that context.
 That first-use cost is excluded from performance bounds. The watchdog and kill bounds still apply (`docs/gui/gpu.md` section 1.4.1).
