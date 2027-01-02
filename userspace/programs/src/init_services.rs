@@ -1025,6 +1025,9 @@ impl Supervisor {
             std::process::exit(1);
         }
         self.notices.alert("[init] desktop unavailable; starting login terminals");
+        if let Some(why) = crate::older_programs() {
+            self.notices.alert(&why);
+        }
         crate::console_text_mode();
         crate::detach_console();
         self.scope = if self.publish { Scope::All } else { Scope::Logins };

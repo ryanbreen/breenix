@@ -4,10 +4,11 @@ version = "0.1.0"
 edition = "2021"
 license = "GPL-2.0-only"
 
-# The oldest Breenix whose programs this kernel can run: scripts/programs_first.py. They make threads by clone3(2),
-# and where that is refused they do not make an older kernel's clone(2) on this one.
+# The oldest Breenix whose programs this kernel can run: scripts/programs_first.py. Those before take the display by
+# calls that have another meaning now, so that there is no desktop. Raise PROGRAMS in libs/libbreenix/src/programs.rs
+# with it: by that number a machine notices by itself.
 [package.metadata]
-programs = "353b7c973ce34ad273a1ea0a30a81eed7126e5a9"
+programs = "c7666929df0a80c4503ec38a87ae3691772ad68c"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(target_os, values(\"breenix\"))", "cfg(never)", "cfg(kani)", "cfg(feature, values(\"ec0_fault_inject\", \"receipt_drop_test\"))"] }

@@ -21,6 +21,7 @@ static TEXT: AtomicUsize = AtomicUsize::new(0);
 static DETACH: AtomicUsize = AtomicUsize::new(0);
 const DESKTOP: &str = "bdm";
 fn console_text_mode() { TEXT.fetch_add(1, Ordering::Relaxed); }
+fn older_programs() -> Option<String> { None }
 fn detach_console() { DETACH.fetch_add(1, Ordering::Relaxed); }
 #[derive(PartialEq, Eq)]
 enum Scope { Desktop, All, Logins }

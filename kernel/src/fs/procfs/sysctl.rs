@@ -46,6 +46,8 @@ catalog! {
     Shmmni => "/kernel/shmmni",
     Ngroups => "/kernel/ngroups_max",
     CapLastCap => "/kernel/cap_last_cap",
+    // Breenix's own.
+    Programs => "/kernel/breenix_programs",
     OverflowUid => "/kernel/overflowuid",
     OverflowGid => "/kernel/overflowgid",
     NsLastPid => "/kernel/ns_last_pid",
@@ -168,6 +170,9 @@ catalog! {
     PanicOnOom => "/vm/panic_on_oom",
     Swappiness => "/vm/swappiness",
 }
+
+#[path = "../../../../libs/libbreenix/src/programs.rs"]
+pub mod programs;
 
 // Existing Breenix uname(2) fields. sethostname(2), getdomainname(2)
 // allow 64 bytes excluding the terminating NUL.
