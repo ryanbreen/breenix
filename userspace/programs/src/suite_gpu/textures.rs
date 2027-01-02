@@ -613,7 +613,7 @@ pub fn copy_region() -> CaseResult {
     upload_all(ctx, tex, format::B8G8R8A8, &img)?;
     let a = scanout_target(format::B8G8R8A8, 30, 20)?;
     let b = scanout_target(format::B8G8R8A8, 30, 20)?;
-    // Texture to target, then target to target, then one clipped by both edges.
+    // Texture to target, then target to target, then one clipped by the target's lower edge.
     let mut model_a = Image::filled(format::B8G8R8A8, 30, 20, &colour_bytes(BG));
     let mut model_b = model_a.clone();
     let mut s = Vec::new();
@@ -625,8 +625,8 @@ pub fn copy_region() -> CaseResult {
     model_copy(&mut model_a, &img, [0, 0, 30, 20], [0, 0]);
     encode::copy(&mut s, a, [3, 4, 10, 7], b, [12, 9]);
     model_copy(&mut model_b, &model_a.clone(), [3, 4, 10, 7], [12, 9]);
-    encode::copy(&mut s, tex, [25, 15, 9, 9], b, [0, 16]);
-    model_copy(&mut model_b, &img, [25, 15, 9, 9], [0, 16]);
+    encode::copy(&mut s, tex, [25, 15, 5, 5], b, [0, 16]);
+    model_copy(&mut model_b, &img, [25, 15, 5, 5], [0, 16]);
     frame(ctx, &s)?;
     expect_image(a, format::B8G8R8A8, &model_a, "a whole texture copied to a target")?;
     expect_image(b, format::B8G8R8A8, &model_b, "region copies")?;

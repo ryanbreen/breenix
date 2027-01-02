@@ -4,13 +4,12 @@
 
 use alloc::vec::Vec;
 
-use bgl::{pipeline, DeclaredFixture, Instance};
+use bgl::{pipeline, DeclaredFixture};
 use libbreenix::gpu::{self, abi};
 
 use crate::color::Color;
 use crate::device::{self, Table};
-use crate::surface::{word, Box64, Surface};
-use crate::work;
+use crate::surface::{params, steps, word, Box64, Surface};
 
 /// Character cell width at 1x scale.
 const GLYPH_W: usize = 5;
@@ -152,19 +151,13 @@ fn texture() -> Result<Table, i64> {
     })
 }
 
-/// The glyph cell of byte `ch` at `(x, y)` and scale `s` as one `bitmap_text` instance over
-/// `visible`.
-fn glyph(ch: u8, x: i64, y: i64, s: i64, visible: Box64) -> Instance {
-    let mut params = [0u32; 16];
-    let values = [x, y, 0, ch as i64 * GLYPH_H as i64, GLYPH_W as i64, GLYPH_H as i64, s, 0];
-    for (slot, v) in params.iter_mut().zip(values) {
-        *slot = v as i32 as u32;
-    }
-    Instance { rect: visible.corners(), params }
+/// The glyph cell of byte `ch` at `(x, y)` and scale `s` for `bitmap_text` over `visible`.
+fn glyph(ch: u8, x: i64, y: i64, s: i64, visible: Box64) -> (Box64, [u32; 16]) {
+    (visible, params(&[x, y, 0, ch as i64 * GLYPH_H as i64, GLYPH_W as i64, GLYPH_H as i64, s, 0]))
 }
 
-/// Emit `glyphs` (visible cells) in one draw.
-fn draw(fb: &mut Surface, glyphs: &[Instance], color: Color) {
+/// Emit `glyphs` (visible cells) in as few draws as their work allows.
+fn draw(fb: &mut Surface, glyphs: Vec<(Box64, [u32; 16])>, color: Color) {
     if glyphs.is_empty() {
         return;
     }
@@ -172,7 +165,7 @@ fn draw(fb: &mut Surface, glyphs: &[Instance], color: Color) {
         Ok(t) => t,
         Err(e) => return fb.fail(e),
     };
-    fb.submit(|c| c.draw(pipeline::BITMAP_TEXT, word(color), table.texture, 0, 0, glyphs));
+    fb.draw(pipeline::BITMAP_TEXT, word(color), table.texture, steps(pipeline::BITMAP_TEXT), glyphs);
 }
 
 /// Draw a single character at (x0, y0) with the given color and scale factor
@@ -190,8 +183,7 @@ pub fn draw_char(fb: &mut Surface, ch: u8, x0: usize, y0: usize, color: Color, s
     if visible.is_empty() {
         return;
     }
-    work::add(1);
-    draw(fb, &[glyph(ch, x0, y0, s, visible)], color);
+    draw(fb, alloc::vec![glyph(ch, x0, y0, s, visible)], color);
     fb.mark(cell);
 }
 
@@ -215,7 +207,6 @@ pub fn draw_text(fb: &mut Surface, text: &[u8], x: usize, y: usize, color: Color
     if first > last {
         return;
     }
-    work::add((last - first + 1) as u64);
     let mut glyphs = Vec::with_capacity((last - first + 1) as usize);
     let mut cells = Box64::EMPTY;
     for i in first..=last {
@@ -226,7 +217,7 @@ pub fn draw_text(fb: &mut Surface, text: &[u8], x: usize, y: usize, color: Color
             cells = if cells.is_empty() { cell } else { Box64 { x0: cells.x0, y0: cells.y0, x1: cell.x1, y1: cell.y1 } };
         }
     }
-    draw(fb, &glyphs, color);
+    draw(fb, glyphs, color);
     fb.mark(cells);
 }
 

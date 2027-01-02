@@ -13,7 +13,7 @@ use libbreenix::gpu::{self, abi};
 use libfont::{FontError, GlyphLayout, GlyphBitmap, SubpixelBitmap, CacheStats};
 use libfont::crossings::CrossingTable;
 use libfont::outline::LineSegment;
-use crate::{color::Color, device, surface::{Surface, Format, Box64, word}, work};
+use crate::{color::Color, device, surface::{params, steps, Surface, Format, Box64, word}, work};
 
 #[cfg(test)]
 #[path = "ttf_font_cache_tests.rs"]
@@ -153,6 +153,12 @@ struct Scratch { target: Arc<Surface>, context: u64, next_x: usize, next_y: usiz
 
 /// A glyph-sized rectangle of a target, at (x, y).
 struct Region { target: Arc<Surface>, x: usize, y: usize }
+impl Region {
+    /// What `coverage` is told to draw `visible` of the glyph here whose box is `whole`.
+    fn params(&self, whole: Box64, visible: Box64) -> [u32; 16] {
+        params(&[visible.x0, visible.y0, self.x as i64 + visible.x0 - whole.x0, self.y as i64 + visible.y0 - whole.y0, 1])
+    }
+}
 
 /// A target as `BEGIN` names it.
 #[derive(Clone, Copy)]
@@ -298,6 +304,8 @@ impl Run {
     /// into the geometry buffer. Returns the last submission's fence.
     fn send(self) -> Result<Option<bgl::Fence>, Error> {
         if self.steps.is_empty() { return Ok(None); }
+        // What a change of target counts in the work, and the commands.
+        const PASS: u64 = abi::limits::PASS + 4 * abi::limits::COMMAND;
         let budget = abi::limits::WORK / 2;
         let _held = scratch_lock()?;
         device::with(|d| {
@@ -310,9 +318,10 @@ impl Run {
                 while let Some(s) = self.steps.get(end) {
                     let new = match s.draw { Draw::Spans { table, .. } if placed[table].is_none() => Some(table), _ => None };
                     let more = new.map_or(0, |t| self.tables[t].bytes().len());
-                    if end > start && (work + s.cost > budget || bytes + more > TABLE_BYTES) { break; }
+                    let cost = s.cost + PASS;
+                    if end > start && (work + cost > budget || bytes + more > TABLE_BYTES) { break; }
                     if let Some(t) = new { placed[t] = Some(bytes); members.push(t); }
-                    (work, bytes, end) = (work + s.cost, bytes + more, end + 1);
+                    (work, bytes, end) = (work + cost, bytes + more, end + 1);
                 }
                 let sent = (|| {
                     let buffer = if bytes > 0 { geometry_buffer(d.context.handle(), bytes as u64)? } else { 0 };
@@ -724,7 +733,11 @@ pub mod rasterizer {
     }
     /// `rasterize`, sent to the GPU and read back later by `SentGlyph::read`.
     pub fn send(s: &[LineSegment], w: usize, h: usize, x: i32, y: i32) -> Result<SentGlyph, Error> {
-        if raster_bound(s.len(), h, w) > MAX_RASTER_STEPS { return Err(FontError::GlyphTooExpensive.into()); }
+        send_within(MAX_RASTER_STEPS, s, w, h, x, y)
+    }
+    /// `send` for what counts up to `most` steps.
+    pub(super) fn send_within(most: u128, s: &[LineSegment], w: usize, h: usize, x: i32, y: i32) -> Result<SentGlyph, Error> {
+        if raster_bound(s.len(), h, w) > most { return Err(FontError::GlyphTooExpensive.into()); }
         let mut glyph = if w == 0 || h == 0 { AtlasGlyph::empty(0) } else {
             let region = region(0, w, h)?;
             let mut run = Run::default();
@@ -1076,7 +1089,7 @@ fn draw_runs_mode(fb: &mut Surface, font: &mut CachedFont, runs: &[TextRun<'_>],
         return;
     }
     for layer in &layers {
-        // One draw per atlas page and colour, each within half the work cap.
+        // One draw per atlas page and colour, or more where that is too much work for one.
         let mut done = vec![false; layer.len()];
         for first in 0..layer.len() {
             if done[first] {
@@ -1087,8 +1100,7 @@ fn draw_runs_mode(fb: &mut Surface, font: &mut CachedFont, runs: &[TextRun<'_>],
                 continue;
             };
             let fg = layer[first].4;
-            let mut instances = Vec::new();
-            let mut work = 0u64;
+            let mut glyphs = Vec::new();
             for (i, (image, x, y, clip, colour)) in layer.iter().enumerate().skip(first) {
                 let Some(atlas) = &image.region else {
                     done[i] = true;
@@ -1103,22 +1115,10 @@ fn draw_runs_mode(fb: &mut Surface, font: &mut CachedFont, runs: &[TextRun<'_>],
                 if visible.is_empty() {
                     continue;
                 }
-                let [x0, y0, x1, y1] = visible.corners();
-                let cost = 257 * ((x1 - x0) as u64) * ((y1 - y0) as u64);
-                if !instances.is_empty() && work + cost > abi::limits::WORK / 2 {
-                    let batch = core::mem::take(&mut instances);
-                    fb.submit(|c| c.draw(pipeline::COVERAGE, word(fg), page, 0, 0, &batch));
-                    work = 0;
-                }
-                work::add(1);
-                let params = [x0, y0, atlas.x as i32 + (visible.x0 - whole.x0) as i32, atlas.y as i32 + (visible.y0 - whole.y0) as i32, 1];
-                instances.push(instance([x0, y0, x1, y1], &params));
-                work += cost;
+                glyphs.push((visible, atlas.params(whole, visible)));
                 fb.mark(whole);
             }
-            if !instances.is_empty() {
-                fb.submit(|c| c.draw(pipeline::COVERAGE, word(fg), page, 0, 0, &instances));
-            }
+            fb.draw(pipeline::COVERAGE, word(fg), page, steps(pipeline::COVERAGE), glyphs);
         }
     }
     font.phase("font-draw-return");
@@ -1180,16 +1180,6 @@ fn draw_atlas(fb: &mut Surface, image: &AtlasGlyph, x: i64, y: i64, fg: Color) {
     let whole = Box64::wide(x + image.x_offset as i64, y + image.y_offset as i64, image.width as i64, image.height as i64);
     let visible = whole.intersect(&fb.clip_box());
     if visible.is_empty() { return; }
-    work::add(1);
-    let params = [visible.x0 as i32, visible.y0 as i32,
-        atlas.x as i32 + (visible.x0 - whole.x0) as i32, atlas.y as i32 + (visible.y0 - whole.y0) as i32, 1];
-    // coverage costs 256 per pixel plus its blend copy: a glyph too large for half the work
-    // cap is drawn in row bands, the same pixels, since the parameters name origins.
-    let [x0, y0, x1, y1] = visible.corners();
-    let rows = ((abi::limits::WORK / 2 / (257 * (x1 - x0) as u64)) as i32).max(1);
-    for y in (y0..y1).step_by(rows as usize) {
-        let i = instance([x0, y, x1, (y + rows).min(y1)], &params);
-        fb.submit(|c| c.draw(pipeline::COVERAGE, word(fg), atlas.target.handle(), 0, 0, &[i]));
-    }
+    fb.draw(pipeline::COVERAGE, word(fg), atlas.target.handle(), steps(pipeline::COVERAGE), [(visible, atlas.params(whole, visible))]);
     fb.mark(whole);
 }

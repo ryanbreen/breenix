@@ -1,25 +1,26 @@
 //! Shapes (docs/gui/breengel.md section 5): each primitive clips its bounding box against the
 //! surface and the clip in i64, emits no instance when that is empty, and otherwise one instance
-//! of its profile pipeline over the visible box (four `solid` rectangles for `draw_rect`).
+//! of its profile pipeline over the visible box (four `solid` rectangles for `draw_rect`), or one for
+//! each band of a box that is too much work for one draw (`Surface::draw`).
 //! The device evaluates each pixel's membership by the closed forms of gpu.md section 1.5.1,
 //! so no path is walked on the CPU. CPU geometry setup is a constant number of steps per
-//! primitive (section 7).
+//! primitive and band (section 7).
 
 use bgl::{pipeline, DeclaredFixture, Instance};
 use libbreenix::gpu::{self, abi};
 
 use crate::color::Color;
 use crate::device::{self, Table};
-use crate::surface::{word, Box64, Rect, Surface};
+use crate::surface::{steps, word, Box64, Rect, Surface};
 use crate::work;
 
-/// One instance of a shape pipeline over `visible`, with parameters `params`.
-fn shape(fb: &mut Surface, pipe: u32, colour: u32, visible: Box64, params: &[i32]) {
-    let mut p = [0u32; 16];
-    for (slot, v) in p.iter_mut().zip(params) {
+/// A shape's pipeline over `visible`, with the parameters `values`.
+fn shape(fb: &mut Surface, pipe: u32, colour: u32, visible: Box64, values: &[i32]) {
+    let mut all = [0; 16];
+    for (slot, v) in all.iter_mut().zip(values) {
         *slot = *v as u32;
     }
-    fb.submit(|c| c.draw(pipe, colour, 0, 0, 0, &[Instance { rect: visible.corners(), params: p }]));
+    fb.draw(pipe, colour, 0, steps(pipe), [(visible, all)]);
 }
 
 /// The pixels of the half-open rectangle `(x, y, w, h)` (section 5.1): one `solid` instance.
@@ -75,7 +76,6 @@ pub fn draw_line(fb: &mut Surface, x0: i32, y0: i32, x1: i32, y1: i32, color: Co
     if visible.is_empty() {
         return;
     }
-    work::add(1);
     shape(fb, pipeline::LINE, word(color), visible, &[x0, y0, x1, y1]);
     fb.mark(bbox);
 }
@@ -96,7 +96,6 @@ pub fn fill_circle(fb: &mut Surface, cx: i32, cy: i32, r: i32, color: Color) {
     if visible.is_empty() {
         return;
     }
-    work::add(1);
     shape(fb, pipeline::CIRCLE_FILL, word(color), visible, &[cx, cy, r]);
     fb.mark(bbox);
 }
@@ -108,7 +107,6 @@ pub fn draw_circle(fb: &mut Surface, cx: i32, cy: i32, r: i32, color: Color) {
     if visible.is_empty() {
         return;
     }
-    work::add(1);
     shape(fb, pipeline::CIRCLE_OUTLINE, word(color), visible, &[cx, cy, r]);
     fb.mark(bbox);
 }
@@ -124,7 +122,6 @@ pub fn rounded_rect(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, radius: i3
     if visible.is_empty() {
         return;
     }
-    work::add(1);
     shape(fb, pipeline::ROUNDED_RECT, word(color), visible, &[x, y, w, h, radius]);
     fb.mark(rect);
 }
@@ -140,7 +137,6 @@ pub fn gradient_v(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, top: Color, 
     if visible.is_empty() {
         return;
     }
-    work::add(1);
     shape(fb, pipeline::GRADIENT_V, word(top), visible, &[y, h, word(bottom) as i32]);
     fb.mark(rect);
 }

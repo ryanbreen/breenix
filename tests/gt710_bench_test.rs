@@ -60,13 +60,13 @@ pub mod gpu {
             let gpc=(s.c4 && s.submits>=3) || s.c3 && (6..30).contains(&s.submits) || s.c3 && (30..102).contains(&s.submits) || s.c3 && s.submits>=105;
             if gpc {
                 assert_eq!(&words[..4],&[1,4,2,0]);
-                assert_eq!(words.len(),4+16*30);
+                assert_eq!(words.len(),4+15*30);
                 for d in words[4..].chunks_exact(30) {
                     assert_eq!(&d[..10],&[9,30,abi::pipeline::GRADIENT_V,0xff204080,0,0,0,0,0,1]);
                     assert_eq!(&d[10..17],&[0,0,64,64,0,64,0xffe0c080]);
                     assert!(d[17..].iter().all(|v|*v==0));
                 }
-                assert_eq!(plan.drawn,16);assert_eq!(plan.estimate,1<<31);
+                assert_eq!(plan.drawn,15);assert_eq!(plan.estimate,15<<27);
             } else {
                 assert_eq!(&words[..4],&[1,4,1,0]);
                 assert_eq!(words.len(),4+200*9);

@@ -90,7 +90,8 @@ impl Shape {
             if let Some(k) = kept.iter().find(|k| k.shape == self) { return Ok(k.image.clone()); }
         }
         let (w, h) = self.size();
-        let SentGlyph(image) = rasterizer::send(&segments(), w as usize, h as usize, 0, 0)?;
+        // Four times a glyph's limit: a symbol or an outline may be as large as a window of 7680 by 4320 pixels.
+        let SentGlyph(image) = rasterizer::send_within(4 * rasterizer::MAX_RASTER_STEPS, &segments(), w as usize, h as usize, 0, 0)?;
         let image = Arc::new(image);
         let _held = scratch_lock()?;
         // SAFETY: the PID-tagged lock is held to the end of the function.
@@ -159,12 +160,11 @@ pub fn rounded_rect(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, r: i32, co
     let r = r.min(w / 2).min(h / 2).max(0);
     let parts = [Box64::of(x, y + r, w, h - 2 * r), Box64::of(x + r, y, w - 2 * r, r), Box64::of(x + r, y + h - r, w - 2 * r, r)];
     let solid: Vec<[i32; 4]> = parts.iter().map(|b| b.intersect(&clip)).filter(|b| !b.is_empty()).map(|b| b.corners()).collect();
-    // Each corner is a quarter of one disc: its square, and that square's place in the disc.
-    let corners: Vec<([i32; 4], i32, i32)> = [(x, y, 0, 0), (x + w - r, y, r, 0), (x, y + h - r, 0, r), (x + w - r, y + h - r, r, r)]
+    // Each corner is a quarter of one disc: its square's part of the whole disc's box.
+    let corners: Vec<(Box64, Box64)> = [(x, y, 0, 0), (x + w - r, y, r, 0), (x, y + h - r, 0, r), (x + w - r, y + h - r, r, r)]
         .into_iter().filter_map(|(cx, cy, sx, sy)| {
             let b = Box64::of(cx, cy, r, r).intersect(&clip);
-            let rect = b.corners();
-            (!b.is_empty()).then(|| (rect, sx + rect[0] - cx, sy + rect[1] - cy))
+            (!b.is_empty()).then(|| (Box64::wide(cx as i64 - sx as i64, cy as i64 - sy as i64, 2 * r as i64, 2 * r as i64), b))
         }).collect();
     let disc = if corners.is_empty() { None } else {
         match Shape::Disc(2 * r).image() {
@@ -173,14 +173,14 @@ pub fn rounded_rect(fb: &mut Surface, x: i32, y: i32, w: i32, h: i32, r: i32, co
             Err(_) => None,
         }
     };
-    work::add((solid.len() + corners.len()) as u64);
-    fb.submit(|c| {
-        if !solid.is_empty() { c.solid(word(color), &solid); }
+    fb.batch(|fb| {
+        if !solid.is_empty() {
+            work::add(solid.len() as u64);
+            fb.submit(|c| c.solid(word(color), &solid));
+        }
         if let Some(atlas) = disc.as_ref().and_then(|image| image.region.as_ref()) {
-            let instances: Vec<Instance> = corners.iter().map(|&(rect, sx, sy)| {
-                instance(rect, &[rect[0], rect[1], atlas.x as i32 + sx, atlas.y as i32 + sy, 1])
-            }).collect();
-            c.draw(pipeline::COVERAGE, word(color), atlas.target.handle(), 0, 0, &instances);
+            let corners = corners.iter().map(|&(whole, visible)| (visible, atlas.params(whole, visible)));
+            fb.draw(pipeline::COVERAGE, word(color), atlas.target.handle(), steps(pipeline::COVERAGE), corners);
         }
     });
     fb.mark(whole);

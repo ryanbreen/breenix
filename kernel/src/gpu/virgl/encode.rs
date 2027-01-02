@@ -614,7 +614,7 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
     let mut scissor = None;
     let mut corrupted = false;
     // Pack each distinct crossing buffer once, before any draw can sample it.
-    let mut tables = [(0u64, 0u32, 0u32); stream::MAX_NAMED_BUFFERS];
+    let mut tables = [(0u64, 0u32, 0u32); gpu_abi::limits::BUFFERS];
     let mut table_count = 0;
     let mut scan = 0;
     while scan < words.len() {
