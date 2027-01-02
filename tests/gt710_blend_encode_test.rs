@@ -190,8 +190,10 @@ fn instances(pipe: u32, variant: u32) -> [draw::Instance; 2] {
         a[4..8].copy_from_slice(&[5,7,2,variant]);
         b[4..8].copy_from_slice(&[5,7,2,variant]);
     }
-    [draw::Instance { rect: [-5,-4,20,20], params: a },
-     draw::Instance { rect: [30,28,60,60], params: b }]
+    // A bitmap's pixels end with its cell. The others end with their 13 by 9 texture, or the stream is refused.
+    let [first, second] = if pipe == pipeline::BITMAP_TEXT { [[-5,-4,20,20],[30,28,60,60]] } else { [[4,6,17,15],[31,28,44,37]] };
+    [draw::Instance { rect: first, params: a },
+     draw::Instance { rect: second, params: b }]
 }
 fn command(pipe: u32, variant: u32) -> Vec<u32> {
     let mut w = Vec::new(); stream::encode::begin(&mut w, 1);
@@ -288,7 +290,7 @@ fn overlapping_blend_refuses_the_whole_stream_before_any_chunks_escape() {
     for pipe in [pipeline::OVER,pipeline::OVER_STRAIGHT,pipeline::COVERAGE,pipeline::BITMAP_TEXT] {
         let mut w = Vec::new(); stream::encode::begin(&mut w,1);
         stream::encode::clear(&mut w,0x12345678);
-        let i = instances(pipe,0)[0];
+        let i = instances(pipe,0)[1];
         draw::encode(&mut w,pipe,0xffffffff,2,0,0,&[i,i]);
         assert_eq!(stream::validate(w.as_slice(),&view).err(),Some(stream::Refusal {index:2,error:draw::OVERLAP}));
         assert!(encode::translate(w.as_slice(),&view).is_err());
