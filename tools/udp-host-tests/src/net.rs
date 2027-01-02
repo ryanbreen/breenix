@@ -47,13 +47,15 @@ pub static NO_DEFAULT_ROUTE: core::sync::atomic::AtomicBool =
 pub static TUNNEL: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
 /// What went out by it.
 pub static GIVEN: std::sync::Mutex<Vec<Vec<u8>>> = std::sync::Mutex::new(Vec::new());
+/// The first port's address.
+pub static HOST: std::sync::Mutex<[u8; 4]> = std::sync::Mutex::new([10, 0, 2, 15]);
 /// The kernel's interface table with one address, as QEMU configures it, and the
 /// tunnel device: 10.9.0.1/24.
 fn table() -> interface::Table {
     let mut table = interface::Table::new();
     let no_route = NO_DEFAULT_ROUTE.load(core::sync::atomic::Ordering::Relaxed);
     let gateway = if no_route { [0; 4] } else { [10, 0, 2, 2] };
-    table.set_static(interface::Link::FIRST, [10, 0, 2, 15], [255, 255, 255, 0], gateway).unwrap();
+    table.set_static(interface::Link::FIRST, *HOST.lock().unwrap(), [255, 255, 255, 0], gateway).unwrap();
     table.set_mtu(&interface::name("eth0"), MTU.load(core::sync::atomic::Ordering::Relaxed).into()).unwrap();
     if SECOND_PORT.load(core::sync::atomic::Ordering::Relaxed) {
         table.set_ports(2);

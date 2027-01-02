@@ -642,9 +642,10 @@ impl ProtoOps for UdpSock {
                 let (local, named) = with_locked_masked(self, |s| {
                     (s.local_ip(wildcard), s.address.is_some())
                 });
-                // As on Linux, the source that an earlier connect found stays. Where it leads
-                // nowhere, this one finds another.
-                let way = match connect_way(sk, &name, local) {
+                // As on Linux, the source that an earlier connect found stays. Unlike Linux,
+                // this one finds another where that leads nowhere or this host lost it.
+                let stays = named || is_this_hosts(local) || sk.common.with_opts(|o| o.transparent);
+                let way = match connect_way(sk, &name, if stays { local } else { wildcard }) {
                     Err(_) if !named => connect_way(sk, &name, wildcard)?,
                     way => way?,
                 };
@@ -852,6 +853,13 @@ impl ProtoOps for UdpSock {
                 s.errors.clear();
             });
         });
+    }
+}
+
+fn is_this_hosts(addr: Ip) -> bool {
+    match addr.as_v4() {
+        Some(v4) => crate::net::is_local_addr(v4),
+        None => addr.as_v6() == ipv6::LOOPBACK || inet6::is_own(&addr.as_v6()),
     }
 }
 

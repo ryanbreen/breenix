@@ -12,13 +12,17 @@
 //! Each call but `AF_UNSPEC` gives a socket without a port one, at the address that the
 //! program bound. `AF_UNSPEC` takes the port away unless the program named it. IPv4 and
 //! IPv6 do the same.
+//!
+//! When the host loses the source that a connect found, the next connect finds another,
+//! unless the socket is transparent. Linux keeps the one that is gone until `AF_UNSPEC`:
+//! over IPv4 connect and send then fail with ENETUNREACH, and over IPv6 they go on.
 use super::inet6_checks::{fresh, GLOBAL};
 use super::tests::serial;
-use super::udp6_checks::{at, udp6};
+use super::udp6_checks::{at, mapped, udp6};
 use super::*;
 use crate::net::inet6;
 use crate::net::interface::Link;
-use crate::net::ipv6::Addr;
+use crate::net::ipv6::{Addr, LOOPBACK};
 use crate::net::own6::{Lifetimes, Manual, Mode, FOREVER};
 use crate::socket::addr::SockAddr;
 use crate::socket::object::Socket;
@@ -33,7 +37,7 @@ const OTHER: Host = 4;
 
 struct Family {
     socket: fn() -> Arc<Socket>,
-    hosts: [fn(u16) -> SockAddr; 5],
+    hosts: &'static [fn(u16) -> SockAddr],
 }
 
 fn v6(last: u8) -> Addr {
@@ -42,10 +46,43 @@ fn v6(last: u8) -> Addr {
     addr
 }
 
+/// The hosts of `a_connect_finds_another_source_once_the_host_lost_the_first`: the
+/// wildcard, the address that goes, the one that comes, and `lo`'s.
+const CHANGING: [Family; 3] = [
+    Family {
+        socket: endpoint,
+        hosts: &[
+            |port| SockAddr::Inet { addr: [0; 4], port },
+            |port| SockAddr::Inet { addr: [10, 0, 2, 15], port },
+            |port| SockAddr::Inet { addr: [10, 0, 2, 77], port },
+            |port| SockAddr::Inet { addr: [127, 0, 0, 1], port },
+        ],
+    },
+    Family {
+        socket: udp6,
+        hosts: &[
+            |port| at([0; 16], port, 0),
+            |port| at(v6(0x11), port, 0),
+            |port| at(v6(0x12), port, 0),
+            |port| at(LOOPBACK, port, 0),
+        ],
+    },
+    // IPv4 by an IPv6 socket.
+    Family {
+        socket: udp6,
+        hosts: &[
+            |port| at([0; 16], port, 0),
+            |port| at(mapped([10, 0, 2, 15]), port, 0),
+            |port| at(mapped([10, 0, 2, 77]), port, 0),
+            |port| at(mapped([127, 0, 0, 1]), port, 0),
+        ],
+    },
+];
+
 const FAMILIES: [Family; 2] = [
     Family {
         socket: endpoint,
-        hosts: [
+        hosts: &[
             |port| SockAddr::Inet { addr: [0; 4], port },
             |port| SockAddr::Inet { addr: [127, 0, 0, 2], port },
             |port| SockAddr::Inet { addr: [127, 0, 0, 1], port },
@@ -55,7 +92,7 @@ const FAMILIES: [Family; 2] = [
     },
     Family {
         socket: udp6,
-        hosts: [
+        hosts: &[
             |port| at([0; 16], port, 0),
             |port| at(v6(0x12), port, 0),
             |port| at(v6(0x11), port, 0),
@@ -86,15 +123,62 @@ enum Call {
     Unspec,
 }
 
+/// Give the host `v6(last)`.
+fn add(last: u8) {
+    let lifetimes = Lifetimes { preferred: FOREVER, valid: FOREVER };
+    let own = Manual { addr: v6(last), prefix: 128, peer: None, connects: true, checked: false, lifetimes };
+    inet6::set_address(Link::Ethernet(0), &own, Mode { create: true, exclusive: true, replace: false }).unwrap();
+}
+
+#[test]
+fn a_connect_finds_another_source_once_the_host_lost_the_first() {
+    in_own_process(module_path!(), "a_connect_finds_another_source_once_the_host_lost_the_first", || {
+        const GOES: Host = 1;
+        let _serial = serial();
+        fresh();
+        for family in &CHANGING {
+            for bind in [None, Some(0), Some(45321)] {
+                for transparent in [false, true] {
+                    for to in [2, 3] {
+                        let said = format!("{:?}, bound to {bind:?}, {transparent}", family.hosts[to](0));
+                        *crate::net::HOST.lock().unwrap() = [10, 0, 2, 15];
+                        add(0x11);
+                        let sk = match bind {
+                            None => (family.socket)(),
+                            Some(port) => family.bound(ANY, port).unwrap().0,
+                        };
+                        sk.common.with_opts(|o| o.transparent = transparent);
+                        let connect = |host: Host, port| sk.ops().connect(&sk, &family.hosts[host](port), false);
+                        let name = || family.read(&sk.ops().local_name(&sk));
+                        assert_eq!(connect(GOES, 9), Ok(()), "{said}");
+                        let (host, port) = name();
+                        assert_eq!(host, GOES, "{said}");
+
+                        *crate::net::HOST.lock().unwrap() = [10, 0, 2, 77];
+                        inet6::remove_address(Link::Ethernet(0), &v6(0x11), 128).unwrap();
+                        add(0x12);
+                        let (peer, at) = family.bound(to, 0).unwrap();
+                        let source = if transparent { GOES } else { to };
+                        assert_eq!(connect(to, at), Ok(()), "{said}");
+                        assert_eq!(name(), (source, port), "{said}");
+                        assert_eq!(send(&sk, b"x", None), Ok(1), "{said}");
+                        let (got, msg) = recv(&peer, 9, 0);
+                        assert_eq!((got, family.read(&msg.from.unwrap())), (Ok(1), (source, port)), "{said}");
+                        inet6::remove_address(Link::Ethernet(0), &v6(0x12), 128).unwrap();
+                    }
+                }
+            }
+        }
+    });
+}
+
 #[test]
 fn a_bound_address_outlives_each_connect_and_disconnect() {
     in_own_process(module_path!(), "a_bound_address_outlives_each_connect_and_disconnect", || {
         let _serial = serial();
         fresh();
-        let lifetimes = Lifetimes { preferred: FOREVER, valid: FOREVER };
         for last in 0x11..=0x14 {
-            let own = Manual { addr: v6(last), prefix: 128, peer: None, connects: true, checked: false, lifetimes };
-            inet6::set_address(Link::Ethernet(0), &own, Mode { create: true, exclusive: true, replace: false }).unwrap();
+            add(last);
         }
         let [p, q] = PEERS;
         let calls = [Call::Connect(p), Call::Connect(q), Call::Send(p), Call::Send(q), Call::Unspec];
