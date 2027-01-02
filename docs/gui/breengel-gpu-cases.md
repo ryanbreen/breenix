@@ -389,6 +389,9 @@ source/runner integrity only; this contract-only PR has no boot or GPU acceptanc
 | `icons/sin-approx` | kept | unchanged | gpu.md 2.2 icons Keep row |
 | `icons/particles-bounded` | kept | unchanged | gpu.md 2.2 icons Keep row |
 | `icons/assets` | kept | unchanged | gpu.md 2.2 icons Keep row |
+| `sizes/shapes` | added | gpu-raster | gpu-abi.md: a draw of too much work is cut into bands; the reference renderer's pixels. |
+| `sizes/pictures` | added | gpu-raster | gpu-abi.md: a draw of too much work is cut into bands; the reference renderer's pixels. |
+| `sizes/text` | added | gpu-raster | gpu-abi.md: a draw of too much work is cut into bands; the reference renderer's pixels. |
 | `windows/create` | changed | gpu-window | gpu.md 2.2 windows GPU-only row |
 | `windows/create-zeroed` | kept | unchanged | gpu.md 2.2 windows Keep row |
 | `windows/register-listed` | kept | unchanged | gpu.md 2.2 windows Keep row |

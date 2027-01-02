@@ -131,6 +131,7 @@ static PICTURE_UPLOADS: AtomicU64 = AtomicU64::new(0);
 
 mod images;
 mod raster;
+mod sizes;
 mod gpu_checks;
 mod show;
 mod stage_fixtures;
@@ -202,6 +203,7 @@ static SUITE: Suite = native_evidence(suite("breengel", "BreenGL graphics librar
     category("widgets", "widgets", widgets::WIDGETS),
     category("text-entry", "text fields, focus & file picker", widgets::TEXT_ENTRY),
     category("icons", "animated icons", widgets::ICONS),
+    category("sizes", "drawing at the sizes of a window", sizes::SIZES),
     category("windows", "window lifecycle on every target", window_cases::WINDOWS),
     category("isolation", "window authority & EFAULT safety", window_cases::ISOLATION),
     category("composition", "commit, composition & present", &COMPOSITION),

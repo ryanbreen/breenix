@@ -20,7 +20,7 @@ SEAT = {'isolation/seat-unowned-refused', 'isolation/seat-owner-admitted',
         'isolation/seat-assign-revokes', 'isolation/seat-assign-unmaps',
         'isolation/seat-assign-root-only',
         'isolation/window-owner-uid'}
-LATER = SEAT | {'windows/lost-frame'}
+LATER = SEAT | {'windows/lost-frame', 'sizes/shapes', 'sizes/pictures', 'sizes/text'}
 WHOLE = {'font-parser', 'inflate', 'bmp', 'png-decode', 'png-encode', 'raster',
          'text', 'widgets', 'text-entry', 'icons'}
 EXCLUDED = {'windows/every-target', 'windows/distinct-content', 'windows/commit-waits-render',

@@ -8,9 +8,14 @@
 //! [`validate`] walks a whole stream before anything is sent (`docs/gui/gpu.md` section
 //! 1.4.1, validation atomicity): it resolves handles through the caller's
 //! [`Resolver`], clips rectangles to their targets, totals draws, instances, named
-//! buffer bytes and the work estimate against [`crate::limits`], and returns the first
-//! refusal with its command's index. Coverage tables are checked once per distinct
-//! buffer, byte offset and height. Blended rectangles use an endpoint sweep.
+//! buffer bytes, and work against [`crate::limits`], and returns the first refusal with
+//! its command's index. Each limit is looked at before the work it bounds is done, so a
+//! refused stream costs no more than a good one. Coverage tables are checked once per
+//! distinct buffer, byte offset, and height. Blended rectangles use an endpoint sweep.
+//!
+//! BreenGL's other systems check the same stream by the same rules, and take and refuse
+//! the same ones, but for [`cmd::PROBE`], which is Breenix's own, and [`limits::PIXEL`],
+//! which is less here.
 
 use crate::{limits, pipeline};
 
@@ -79,6 +84,8 @@ pub mod error {
     pub const FILTERED_SAMPLER: u32 = 19;
     /// Fallible validation scratch allocation failed (ENOMEM).
     pub const NO_MEMORY: u32 = 22;
+    /// A source rectangle that is not inside its texture.
+    pub const SOURCE_RECT: u32 = 23;
 }
 
 /// The words of a stream the kernel has copied out of user memory.
@@ -152,6 +159,8 @@ pub struct Plan {
     pub scratch: [[u32; 2]; 2],
     /// Fragment-steps (section 1.4.1).
     pub estimate: u64,
+    /// The steps of commands, instances, and passes (`limits::COMMAND` and the two after it).
+    pub overhead: u64,
     /// Bytes of the distinct buffers the stream names.
     pub buffer_bytes: u64,
     /// Largest snapshotted parameter buffer encoded as a device data texture.
@@ -172,9 +181,6 @@ impl Refusal {
     }
 }
 
-/// The number of distinct buffers one stream may name.
-pub const MAX_NAMED_BUFFERS: usize = 64;
-
 /// A rectangle clipped to a `width` x `height` target, or `None` when nothing remains.
 pub fn clip(rect: [i32; 4], width: u32, height: u32) -> Option<[u32; 4]> {
     let [x0, y0, x1, y1] = rect;
@@ -188,7 +194,7 @@ pub fn clip(rect: [i32; 4], width: u32, height: u32) -> Option<[u32; 4]> {
     Some([cx0 as u32, cy0 as u32, cx1 as u32, cy1 as u32])
 }
 
-/// A `COPY`'s rectangle after clipping: the source rectangle `[sx, sx + w) x [sy, sy + h)`
+/// A `COPY`'s rectangle after clipping: the source rectangle, which [`validate`] found inside its source, `[sx, sx + w) x [sy, sy + h)`
 /// clipped to a `source` sized resource, then, anchored at `(dx, dy)`, to a `destination`
 /// sized one. Returns `(sx, sy, w, h, dx, dy)`, or no rectangle when the clipped one is empty.
 pub fn copy_clip(r: [u32; 6], source: [u32; 2], destination: [u32; 2]) -> Option<[u32; 6]> {
@@ -272,439 +278,423 @@ impl CoverageTables {
 
 /// Walk `words` and return its plan, or the first refusal.
 pub fn validate(words: &(impl Words + ?Sized), resolver: &impl Resolver) -> Result<Plan, Refusal> {
-    let total = words.len();
     let mut plan = Plan::default();
+    match walk(words, resolver, &mut plan) {
+        Ok(()) => Ok(plan),
+        Err(error) => Err(Refusal { index: plan.commands, error }),
+    }
+}
+
+impl Plan {
+    /// Every step that the stream is counted with.
+    pub fn work(&self) -> u64 {
+        self.estimate.saturating_add(self.overhead)
+    }
+    fn within(&self) -> Result<(), u32> {
+        if self.work() > limits::WORK { Err(error::WORK_LIMIT) } else { Ok(()) }
+    }
+    /// Count steps that are not a pixel's.
+    fn price(&mut self, steps: u64) -> Result<(), u32> {
+        self.overhead = self.overhead.saturating_add(steps);
+        self.within()
+    }
+    fn pixels(&mut self, steps: u64) -> Result<(), u32> {
+        self.estimate = self.estimate.saturating_add(steps);
+        self.within()
+    }
+    /// Count one draw with its instances, before any of them is read.
+    fn draw(&mut self, instances: usize) -> Result<(), u32> {
+        self.draws += 1;
+        if self.draws > limits::DRAWS {
+            return Err(error::DRAW_LIMIT);
+        }
+        self.instances += instances as u64;
+        if self.instances > limits::INSTANCES {
+            return Err(error::INSTANCE_LIMIT);
+        }
+        self.price(limits::INSTANCE * instances as u64)
+    }
+    /// Count the boxes that `rect` names, clipped to `bounds`, with `weight` steps a pixel. Frames have thousands
+    /// of them, so what is the same for all is worked out once.
+    #[inline(always)]
+    fn boxes(&mut self, count: usize, weight: u64, bounds: Option<[u32; 4]>, at_it: &mut bool, rect: impl Fn(usize) -> Result<[i32; 4], u32>) -> Result<(), u32> {
+        let bounds = bounds.unwrap_or_default().map(|v| v as i32);
+        let room = |plan: &Plan| (limits::WORK - plan.work()) / weight;
+        let (mut most, mut pixels, mut drawn) = (room(self), 0, 0);
+        for n in 0..count {
+            let r = rect(n)?;
+            if r[2] < r[0] || r[3] < r[1] {
+                return Err(error::BAD_RECT);
+            }
+            let (x0, y0) = (r[0].max(bounds[0]), r[1].max(bounds[1]));
+            let (x1, y1) = (r[2].min(bounds[2]), r[3].min(bounds[3]));
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            if !*at_it {
+                self.begin(at_it)?;
+                most = room(self);
+            }
+            pixels += (x1 - x0) as u64 * (y1 - y0) as u64;
+            if pixels > most {
+                return Err(error::WORK_LIMIT);
+            }
+            drawn += 1;
+        }
+        self.estimate += pixels * weight;
+        self.area += pixels;
+        self.drawn += drawn;
+        Ok(())
+    }
+    /// Count that the device begins on a target, if it is not at it.
+    fn begin(&mut self, at_it: &mut bool) -> Result<(), u32> {
+        if core::mem::replace(at_it, true) { Ok(()) } else { self.price(limits::PASS) }
+    }
+}
+
+/// The distinct buffers of a stream.
+struct Named {
+    handles: [u64; limits::BUFFERS],
+    count: usize,
+}
+impl Named {
+    fn add(&mut self, plan: &mut Plan, buffer: u64, size: u64) -> Result<(), u32> {
+        if self.handles[..self.count].contains(&buffer) {
+            return Ok(());
+        }
+        if self.count == limits::BUFFERS {
+            return Err(error::BUFFER_LIMIT);
+        }
+        self.handles[self.count] = buffer;
+        self.count += 1;
+        plan.buffer_bytes = plan.buffer_bytes.saturating_add(size);
+        if plan.buffer_bytes > limits::BUFFER_BYTES { Err(error::BUFFER_LIMIT) } else { Ok(()) }
+    }
+}
+
+fn area([x0, y0, x1, y1]: [u32; 4]) -> u64 {
+    (x1 - x0) as u64 * (y1 - y0) as u64
+}
+
+/// The walk itself. On a refusal, `plan.commands` is the index of the command.
+fn walk(words: &(impl Words + ?Sized), resolver: &impl Resolver, plan: &mut Plan) -> Result<(), u32> {
+    let total = words.len();
+    if total == 0 || total as u64 * 4 > limits::STREAM_BYTES {
+        return Err(error::STREAM_LENGTH);
+    }
     #[cfg(any(feature = "alloc", test))]
     let mut coverage_tables = CoverageTables::default();
     let mut target: Option<TargetInfo> = None;
     let mut target_handle = 0u64;
     let mut scissor = None;
+    // Whether the device is at the target: it went there, and no copy or other target came since.
+    let mut at_it = false;
     // Whether a blended draw came since BEGIN, whose copy a later one may share, and what the
     // draws were charged for the pixels between their boxes.
     #[cfg(any(feature = "alloc", test))]
     let mut blended = false;
     #[cfg(any(feature = "alloc", test))]
     let mut between = 0u64;
-    let mut named: [u64; MAX_NAMED_BUFFERS] = [0; MAX_NAMED_BUFFERS];
-    let mut named_count = 0usize;
+    let mut named = Named { handles: [0; limits::BUFFERS], count: 0 };
     #[cfg(any(feature = "alloc", test))]
-    let mut data_buffers = [(0u64, 0u32); MAX_NAMED_BUFFERS];
+    let mut data_buffers = [(0u64, 0u32); limits::BUFFERS];
     #[cfg(any(feature = "alloc", test))]
     let mut data_count = 0usize;
     // The bytes of the distinct coverage tables named in each data buffer: together at most
     // its data_bytes (`docs/gui/gpu-abi.md`, G5), so tables cannot reread the snapshot.
     #[cfg(any(feature = "alloc", test))]
-    let mut table_bytes = [0u64; MAX_NAMED_BUFFERS];
+    let mut table_bytes = [0u64; limits::BUFFERS];
     let mut at = 0usize;
-    let mut index: u32 = 0;
-    if total == 0 {
-        return Err(Refusal { index: 0, error: error::STREAM_LENGTH });
-    }
     while at < total {
-        let refuse = |error| Err(Refusal { index, error });
         if total - at < 2 {
-            return refuse(error::TRUNCATED);
+            return Err(error::TRUNCATED);
         }
         let code = words.word(at);
         let len = words.word(at + 1) as usize;
         if len < 2 || len > total - at {
-            return refuse(error::TRUNCATED);
+            return Err(error::TRUNCATED);
         }
+        plan.price(limits::COMMAND)?;
         match code {
             #[cfg(any(feature = "alloc", test))]
             crate::draw::COMMAND => {
                 use crate::draw as d;
-                if len < d::HEADER { return refuse(error::BAD_LENGTH); }
-                let Some(t) = target else { return refuse(error::NO_TARGET); };
+                if len < d::HEADER { return Err(error::BAD_LENGTH); }
+                let t = target.ok_or(error::NO_TARGET)?;
                 let pipe = words.word(at + 2);
-                if pipe & 0x8000_0000 != 0 { return refuse(error::FILTERED_SAMPLER); }
-                let Some(weight) = d::steps(pipe) else { return refuse(error::BAD_PIPELINE); };
+                if pipe & 0x8000_0000 != 0 { return Err(error::FILTERED_SAMPLER); }
+                let weight = d::steps(pipe).ok_or(error::BAD_PIPELINE)?;
                 let texture = handle_at(words, at + 4);
                 let buffer = handle_at(words, at + 6);
                 let bytes = words.word(at + 8);
                 let count = words.word(at + 9) as usize;
-                if len != d::HEADER + d::INSTANCE * count { return refuse(error::BAD_LENGTH); }
-                if plan.instances + count as u64 > limits::INSTANCES { return refuse(error::INSTANCE_LIMIT); }
+                if len as u64 != d::HEADER as u64 + d::INSTANCE as u64 * count as u64 { return Err(error::BAD_LENGTH); }
+                plan.draw(count)?;
                 let source = if d::sampled(pipe) {
-                    let Some(s) = resolver.source(texture) else { return refuse(error::BAD_HANDLE); };
-                    if texture == target_handle { return refuse(error::SAMPLES_TARGET); }
-                    if s.invalid { return refuse(error::INVALID_TARGET); }
+                    let s = resolver.source(texture).ok_or(error::BAD_HANDLE)?;
+                    if texture == target_handle { return Err(error::SAMPLES_TARGET); }
+                    if s.invalid { return Err(error::INVALID_TARGET); }
                     Some(s)
                 } else {
-                    if texture != 0 { return refuse(d::PARAMETERS); }
+                    if texture != 0 { return Err(d::PARAMETERS); }
                     None
                 };
                 // The data buffer's slot, for a coverage_spans draw.
                 let data_slot = if pipe == pipeline::COVERAGE_SPANS {
-                    let Some(size) = resolver.buffer_size(buffer) else { return refuse(error::BAD_HANDLE); };
-                    if bytes == 0 || bytes % 4 != 0 || bytes as u64 > size { return refuse(error::BAD_RANGE); }
-                    if !named[..named_count].contains(&buffer) {
-                        if named_count == MAX_NAMED_BUFFERS { return refuse(error::BUFFER_LIMIT); }
-                        named[named_count] = buffer;
-                        named_count += 1;
-                        plan.buffer_bytes += size;
-                        if plan.buffer_bytes > limits::BUFFER_BYTES { return refuse(error::BUFFER_LIMIT); }
-                    }
+                    let size = resolver.buffer_size(buffer).ok_or(error::BAD_HANDLE)?;
+                    if bytes == 0 || bytes % 4 != 0 || bytes as u64 > size { return Err(error::BAD_RANGE); }
+                    named.add(plan, buffer, size)?;
                     let i = if let Some(i) = data_buffers[..data_count].iter().position(|&(h,_)| h == buffer) { i }
                         else { let i = data_count; data_count += 1; data_buffers[i].0 = buffer; i };
                     let previous = data_buffers[i].1;
                     data_buffers[i].1 = previous.max(bytes);
                     plan.data_bytes += data_buffers[i].1 - previous;
                     i
-                } else if buffer != 0 || bytes != 0 { return refuse(d::PARAMETERS); } else { 0 };
-                let mut area = 0u64;
-                let mut work = 0u64;
+                } else if buffer != 0 || bytes != 0 { return Err(d::PARAMETERS); } else { 0 };
                 let mut union: Option<[u32; 4]> = None;
                 let mut blend_rects = alloc::vec::Vec::new();
                 for n in 0..count {
                     let base = at + d::HEADER + d::INSTANCE * n;
                     let rect = core::array::from_fn(|k| words.word(base + k) as i32);
                     let a: [u32; 16] = core::array::from_fn(|k| words.word(base + 4 + k));
-                    if rect[2] < rect[0] || rect[3] < rect[1] { return refuse(error::BAD_RECT); }
-                    if !d::valid(pipe, &a, source) { return refuse(d::PARAMETERS); }
+                    if rect[2] < rect[0] || rect[3] < rect[1] { return Err(error::BAD_RECT); }
+                    if !d::valid(pipe, &a, source) { return Err(d::PARAMETERS); }
+                    if source.is_some_and(|s| !d::inside(pipe, rect, &a, s)) { return Err(error::SOURCE_RECT); }
                     if pipe == pipeline::COVERAGE_SPANS {
-                        let rows = 8 * a[3] as u64;
-                        let start = a[4] as u64;
-                        if start + 4*(rows+1) > bytes as u64 { return refuse(error::BAD_RANGE); }
-                        let end = resolver.buffer_word(buffer, start + 4*rows) as u64;
-                        if start + 4*(rows+1) + 8*end > bytes as u64 { return refuse(error::BAD_RANGE); }
-                    }
-                    let mut crossings = 0u64;
-                    if pipe == pipeline::COVERAGE_SPANS && coverage_tables.insert([buffer, a[4] as u64, a[3] as u64]).map_err(|_| Refusal { index, error: error::NO_MEMORY })? {
                         let start = a[4] as u64;
                         let rows = 8 * a[3] as u64;
-                        if start + 4 * (rows + 1) > bytes as u64 { return refuse(error::BAD_RANGE); }
+                        if start + 4*(rows+1) > bytes as u64 { return Err(error::BAD_RANGE); }
                         let read = |i| resolver.buffer_word(buffer, start + 4*i);
                         let end = read(rows) as u64;
-                        if read(0) != 0 || start + 4*(rows+1) + 8*end > bytes as u64 { return refuse(error::BAD_RANGE); }
-                        table_bytes[data_slot] += 4*(rows+1) + 8*end;
-                        if table_bytes[data_slot] > data_buffers[data_slot].1 as u64 { return refuse(error::BAD_RANGE); }
-                        for row in 0..rows {
-                            let (lo, hi) = (read(row), read(row+1));
-                            if lo > hi || hi as u64 > end { return refuse(d::PARAMETERS); }
-                            let mut previous = None;
-                            for j in lo..hi {
-                                let offset = start + 4*(rows+1) + 8*j as u64;
-                                let x = resolver.buffer_word(buffer, offset);
-                                let winding = resolver.buffer_word(buffer, offset+4);
-                                if x & 0x7f800000 == 0x7f800000 || !matches!(winding, 1 | u32::MAX) { return refuse(d::PARAMETERS); }
-                                let ordered = if x & 0x7fffffff == 0 { 0x80000000 } else if x >> 31 != 0 { !x } else { x ^ 0x80000000 };
-                                if previous.is_some_and(|p| p > ordered) { return refuse(d::PARAMETERS); }
-                                previous = Some(ordered);
-                            }
-                        }
-                    }
-                    if let Some(r) = d::source_clip(pipe, d::Instance { rect, params:a }, source).and_then(|i|d::clip(pipe,i,t.width,t.height,scissor)) {
-                        let pixels = (r[2]-r[0]) as u64 * (r[3]-r[1]) as u64;
-                        if d::blended(pipe) {
-                            union = Some(match union { None => r, Some(u) => [u[0].min(r[0]),u[1].min(r[1]),u[2].max(r[2]),u[3].max(r[3])] });
-                        }
-                        let cost = if pipe == pipeline::COVERAGE_SPANS {
-                            for y in r[1]..r[3] {
-                                let row = y as i64 - a[1] as i32 as i64;
-                                if row >= 0 && row < a[3] as i64 {
-                                    let off = a[4] as u64 + row as u64 * 32;
-                                    let lo = resolver.buffer_word(buffer,off);
-                                    let hi = resolver.buffer_word(buffer,off+32);
-                                    crossings += (hi-lo) as u64 * (r[2]-r[0]) as u64;
+                        if start + 4*(rows+1) + 8*end > bytes as u64 { return Err(error::BAD_RANGE); }
+                        if coverage_tables.insert([buffer, a[4] as u64, a[3] as u64]).map_err(|_| error::NO_MEMORY)? {
+                            if read(0) != 0 { return Err(error::BAD_RANGE); }
+                            table_bytes[data_slot] += 4*(rows+1) + 8*end;
+                            if table_bytes[data_slot] > data_buffers[data_slot].1 as u64 { return Err(error::BAD_RANGE); }
+                            for row in 0..rows {
+                                let (lo, hi) = (read(row), read(row+1));
+                                if lo > hi || hi as u64 > end { return Err(d::PARAMETERS); }
+                                let mut previous = None;
+                                for j in lo..hi {
+                                    let offset = start + 4*(rows+1) + 8*j as u64;
+                                    let x = resolver.buffer_word(buffer, offset);
+                                    let winding = resolver.buffer_word(buffer, offset+4);
+                                    if x & 0x7f800000 == 0x7f800000 || !matches!(winding, 1 | u32::MAX) { return Err(d::PARAMETERS); }
+                                    let ordered = if x & 0x7fffffff == 0 { 0x80000000 } else if x >> 31 != 0 { !x } else { x ^ 0x80000000 };
+                                    if previous.is_some_and(|p| p > ordered) { return Err(d::PARAMETERS); }
+                                    previous = Some(ordered);
                                 }
                             }
-                            pixels.saturating_add(crossings).saturating_mul(weight)
-                        } else if pipe == pipeline::BOX_FILTER {
-                            let bin = (a[6] as u64).div_ceil(a[2] as u64) * (a[7] as u64).div_ceil(a[3] as u64);
-                            pixels.saturating_mul(16384u64.saturating_add(bin.saturating_mul(weight)))
-                        } else { pixels.saturating_mul(weight) };
-                        area += pixels;
-                        work = work.saturating_add(cost);
-                        if plan.estimate.saturating_add(work) > limits::WORK { return refuse(error::WORK_LIMIT); }
-                        if d::blended(pipe) {
-                            blend_rects.try_reserve(1).map_err(|_| Refusal { index, error: error::NO_MEMORY })?;
-                            blend_rects.push(r);
                         }
-                        plan.drawn += 1;
+                    }
+                    let Some(r) = d::clip(pipe, d::Instance { rect, params: a }, t.width, t.height, scissor) else { continue };
+                    let steps = if pipe == pipeline::COVERAGE_SPANS {
+                        let mut steps = 0u64;
+                        for y in r[1]..r[3] {
+                            // The clip is inside the glyph's box.
+                            let row = a[4] as u64 + (y as i64 - a[1] as i32 as i64) as u64 * 32;
+                            let crossings = (resolver.buffer_word(buffer, row + 32) - resolver.buffer_word(buffer, row)) as u64;
+                            let one = (1 + crossings) * weight;
+                            if one > limits::PIXEL { return Err(error::WORK_LIMIT); }
+                            steps = steps.saturating_add(one * (r[2]-r[0]) as u64);
+                        }
+                        steps
+                    } else if pipe == pipeline::BOX_FILTER {
+                        let bin = (a[6] as u64).div_ceil(a[2] as u64) * (a[7] as u64).div_ceil(a[3] as u64);
+                        let one = 16384 + bin * weight;
+                        if one > limits::PIXEL { return Err(error::WORK_LIMIT); }
+                        area(r).saturating_mul(one)
+                    } else { area(r) * weight };
+                    plan.begin(&mut at_it)?;
+                    plan.pixels(steps)?;
+                    plan.area += area(r);
+                    plan.drawn += 1;
+                    if d::blended(pipe) {
+                        union = Some(match union { None => r, Some(u) => [u[0].min(r[0]),u[1].min(r[1]),u[2].max(r[2]),u[3].max(r[3])] });
+                        blend_rects.try_reserve(1).map_err(|_| error::NO_MEMORY)?;
+                        blend_rects.push(r);
                     }
                 }
-                if !d::disjoint(&blend_rects).map_err(|_| Refusal { index, error: error::NO_MEMORY })? { return refuse(d::OVERLAP); }
-                count_draw(&mut plan,index,count as u64,area,0)?;
+                if !d::disjoint(&blend_rects).map_err(|_| error::NO_MEMORY)? { return Err(d::OVERLAP); }
                 if let Some(u) = union {
                     let slot = usize::from(t.format == crate::format::R8G8B8A8);
                     // Preserve pixel coordinates in the destination view.
                     plan.scratch[slot][0] = plan.scratch[slot][0].max(u[2]);
                     plan.scratch[slot][1] = plan.scratch[slot][1].max(u[3]);
-                    work = work.saturating_add((u[2]-u[0]) as u64 * (u[3]-u[1]) as u64);
+                    let mut copied = area(u);
                     if core::mem::replace(&mut blended, true) {
                         let more = (t.width as u64 * t.height as u64).min(limits::COPY_BETWEEN).min(limits::COPIES_BETWEEN - between);
                         between += more;
-                        work = work.saturating_add(more);
+                        copied += more;
                     }
+                    plan.pixels(copied)?;
                 }
-                plan.estimate = plan.estimate.saturating_add(work);
-                if plan.estimate > limits::WORK { return refuse(error::WORK_LIMIT); }
             }
             cmd::BEGIN => {
                 if len != 4 {
-                    return refuse(error::BAD_LENGTH);
+                    return Err(error::BAD_LENGTH);
                 }
-                target_handle = handle_at(words, at + 2);
-                match resolver.target(target_handle) {
-                    Some(t) => {
-                        target = Some(t);
-                        scissor = None;
-                        #[cfg(any(feature = "alloc", test))]
-                        { blended = false; }
-                    }
-                    None => return refuse(error::BAD_HANDLE),
-                }
+                let handle = handle_at(words, at + 2);
+                target = Some(resolver.target(handle).ok_or(error::BAD_HANDLE)?);
+                at_it &= handle == target_handle;
+                target_handle = handle;
+                scissor = None;
+                #[cfg(any(feature = "alloc", test))]
+                { blended = false; }
             }
             cmd::CLEAR => {
                 if len != 3 {
-                    return refuse(error::BAD_LENGTH);
+                    return Err(error::BAD_LENGTH);
                 }
-                let Some(t) = target else {
-                    return refuse(error::NO_TARGET);
-                };
-                let clipped = clipped(
-                    [0, 0, t.width as i32, t.height as i32],
-                    t.width,
-                    t.height,
-                    scissor,
-                );
-                let area =
-                    clipped.map_or(0, |[x0, y0, x1, y1]| (x1 - x0) as u64 * (y1 - y0) as u64);
-                if scissor.is_some() && area > 0 {
-                    plan.drawn += 1;
+                let t = target.ok_or(error::NO_TARGET)?;
+                plan.draw(1)?;
+                if let Some(rect) = clipped([0, 0, t.width as i32, t.height as i32], t.width, t.height, scissor) {
+                    if scissor.is_some() {
+                        plan.drawn += 1;
+                    } else {
+                        // The device begins again, with a target of that color.
+                        at_it = false;
+                    }
+                    plan.begin(&mut at_it)?;
+                    plan.pixels(area(rect))?;
+                    plan.area += area(rect);
                 }
-                count_draw(&mut plan, index, 1, area, 1)?;
             }
-            cmd::DRAW | cmd::DRAW_BUFFER => {
-                if len < 5 {
-                    return refuse(error::TRUNCATED);
+            cmd::DRAW | cmd::DRAW_BUFFER | cmd::DRAW_SAMPLED => {
+                let header = match code { cmd::DRAW => 5, cmd::DRAW_BUFFER => 8, _ => 6 };
+                if len < header {
+                    return Err(if code == cmd::DRAW_BUFFER && len >= 5 { error::BAD_LENGTH } else { error::TRUNCATED });
                 }
-                let Some(t) = target else {
-                    return refuse(error::NO_TARGET);
-                };
+                let t = target.ok_or(error::NO_TARGET)?;
                 let raw = words.word(at + 2);
                 let pipe = raw & 0x7FFF_FFFF;
-                let Some(steps) = pipeline::steps(pipe) else {
-                    return refuse(error::BAD_PIPELINE);
-                };
+                let weight = pipeline::steps(pipe).ok_or(error::BAD_PIPELINE)?;
                 if raw & 0x8000_0000 != 0 {
-                    return refuse(error::FILTERED_SAMPLER);
+                    return Err(error::FILTERED_SAMPLER);
                 }
-                if pipe == pipeline::PROBE_INT {
-                    return refuse(error::WRONG_COMMAND);
+                if pipe == pipeline::PROBE_INT || pipeline::samples(pipe) != (code == cmd::DRAW_SAMPLED) {
+                    return Err(error::WRONG_COMMAND);
                 }
-                if pipeline::samples(pipe) {
-                    return refuse(error::WRONG_COMMAND);
+                // Words of an instance that are in the stream.
+                let (each, count) = match code { cmd::DRAW => (4, words.word(at + 4)), cmd::DRAW_BUFFER => (0, words.word(at + 7)), _ => (6, words.word(at + 5)) };
+                let count = count as usize;
+                if len as u64 != header as u64 + each as u64 * count as u64 {
+                    return Err(error::BAD_LENGTH);
                 }
-                let mut area = 0u64;
-                let count;
-                if code == cmd::DRAW {
-                    count = words.word(at + 4) as usize;
-                    if len != 5 + 4 * count {
-                        return refuse(error::BAD_LENGTH);
+                let (mut source, mut buffer, mut offset) = (None, 0, 0);
+                if code == cmd::DRAW_BUFFER {
+                    buffer = handle_at(words, at + 4);
+                    offset = words.word(at + 6) as u64;
+                    let size = resolver.buffer_size(buffer).ok_or(error::BAD_HANDLE)?;
+                    if offset % 16 != 0 || offset + 16 * count as u64 > size {
+                        return Err(error::BAD_RANGE);
                     }
-                    for r in 0..count {
-                        let base = at + 5 + 4 * r;
-                        let rect = [
-                            words.word(base) as i32,
-                            words.word(base + 1) as i32,
-                            words.word(base + 2) as i32,
-                            words.word(base + 3) as i32,
-                        ];
-                        if rect[2] < rect[0] || rect[3] < rect[1] {
-                            return refuse(error::BAD_RECT);
-                        }
-                        if let Some([x0, y0, x1, y1]) = clipped(rect, t.width, t.height, scissor) {
-                            area += (x1 - x0) as u64 * (y1 - y0) as u64;
-                            plan.drawn += 1;
-                        }
+                    named.add(plan, buffer, size)?;
+                } else if code == cmd::DRAW_SAMPLED {
+                    let texture = handle_at(words, at + 3);
+                    let s = resolver.source(texture).ok_or(error::BAD_HANDLE)?;
+                    if texture == target_handle {
+                        return Err(error::SAMPLES_TARGET);
                     }
-                } else {
-                    if len != 8 {
-                        return refuse(error::BAD_LENGTH);
+                    if s.invalid {
+                        return Err(error::INVALID_TARGET);
                     }
-                    let buffer = handle_at(words, at + 4);
-                    let offset = words.word(at + 6) as u64;
-                    count = words.word(at + 7) as usize;
-                    let Some(size) = resolver.buffer_size(buffer) else {
-                        return refuse(error::BAD_HANDLE);
-                    };
-                    let end = offset + 16 * count as u64;
-                    if offset % 16 != 0 || end > size {
-                        return refuse(error::BAD_RANGE);
-                    }
-                    if !named[..named_count].contains(&buffer) {
-                        if named_count == MAX_NAMED_BUFFERS {
-                            return refuse(error::BUFFER_LIMIT);
-                        }
-                        named[named_count] = buffer;
-                        named_count += 1;
-                        plan.buffer_bytes += size;
-                        if plan.buffer_bytes > limits::BUFFER_BYTES {
-                            return refuse(error::BUFFER_LIMIT);
-                        }
-                    }
-                    // The instance limit bounds the reads below; check it before them.
-                    if plan.instances + count as u64 > limits::INSTANCES {
-                        return refuse(error::INSTANCE_LIMIT);
-                    }
-                    for r in 0..count as u64 {
-                        let rect = resolver.buffer_rect(buffer, offset + 16 * r);
-                        if rect[2] < rect[0] || rect[3] < rect[1] {
-                            return refuse(error::BAD_RECT);
-                        }
-                        if let Some([x0, y0, x1, y1]) = clipped(rect, t.width, t.height, scissor) {
-                            area += (x1 - x0) as u64 * (y1 - y0) as u64;
-                            plan.drawn += 1;
-                        }
-                    }
+                    source = Some(s);
                 }
-                count_draw(&mut plan, index, count as u64, area, steps)?;
+                plan.draw(count)?;
+                let bounds = clipped([0, 0, t.width as i32, t.height as i32], t.width, t.height, scissor);
+                let named = |n: usize, k: usize| words.word(at + header + each * n + k) as i32;
+                match source {
+                    None if code == cmd::DRAW => plan.boxes(count, weight, bounds, &mut at_it, |n| Ok(core::array::from_fn(|k| named(n, k))))?,
+                    None => plan.boxes(count, weight, bounds, &mut at_it, |n| Ok(resolver.buffer_rect(buffer, offset + 16 * n as u64)))?,
+                    Some(s) => plan.boxes(count, weight, bounds, &mut at_it, |n| {
+                        let rect: [i32; 4] = core::array::from_fn(|k| named(n, k));
+                        let inside = |k: usize, side: u32| {
+                            let first = named(n, 4 + k);
+                            first >= 0 && first as i64 + rect[k + 2] as i64 - rect[k] as i64 <= side as i64
+                        };
+                        // A box without a pixel reads none, and `boxes` refuses one that is turned around.
+                        if rect[2] > rect[0] && rect[3] > rect[1] && !(inside(0, s.width) && inside(1, s.height)) {
+                            return Err(error::SOURCE_RECT);
+                        }
+                        Ok(rect)
+                    })?,
+                }
             }
             cmd::COPY => {
                 if len != 12 {
-                    return refuse(error::BAD_LENGTH);
+                    return Err(error::BAD_LENGTH);
                 }
                 let source = handle_at(words, at + 2);
                 let destination = handle_at(words, at + 8);
-                let Some(s) = resolver.source(source) else {
-                    return refuse(error::BAD_HANDLE);
-                };
-                let Some(d) = resolver.target(destination) else {
-                    return refuse(error::BAD_HANDLE);
-                };
+                let s = resolver.source(source).ok_or(error::BAD_HANDLE)?;
+                let d = resolver.target(destination).ok_or(error::BAD_HANDLE)?;
                 if s.format != d.format {
-                    return refuse(error::FORMAT_MISMATCH);
+                    return Err(error::FORMAT_MISMATCH);
                 }
                 if s.invalid {
-                    return refuse(error::INVALID_TARGET);
+                    return Err(error::INVALID_TARGET);
                 }
                 let r = [4, 5, 6, 7, 10, 11].map(|k| words.word(at + k));
-                let (area, copies) = match copy_clip(r, [s.width, s.height], [d.width, d.height]) {
-                    Some(c) => {
-                        let staged = source == destination && copy_overlaps(c);
-                        if staged {
-                            let slot = &mut plan.scratch[usize::from(d.format == crate::format::R8G8B8A8)];
-                            slot[0] = slot[0].max(c[2]);
-                            slot[1] = slot[1].max(c[3]);
-                        }
-                        plan.copied += 1;
-                        (c[2] as u64 * c[3] as u64, if staged { 2 } else { 1 })
+                let inside = |first: u32, count: u32, side: u32| first as u64 + count as u64 <= side as u64;
+                if r[2] > 0 && r[3] > 0 && !(inside(r[0], r[2], s.width) && inside(r[1], r[3], s.height)) {
+                    return Err(error::SOURCE_RECT);
+                }
+                plan.draw(1)?;
+                if let Some(c) = copy_clip(r, [s.width, s.height], [d.width, d.height]) {
+                    let staged = source == destination && copy_overlaps(c);
+                    if staged {
+                        let slot = &mut plan.scratch[usize::from(d.format == crate::format::R8G8B8A8)];
+                        slot[0] = slot[0].max(c[2]);
+                        slot[1] = slot[1].max(c[3]);
                     }
-                    None => (0, 1),
-                };
-                count_draw(&mut plan, index, 1, area, copies)?;
-            }
-            cmd::DRAW_SAMPLED => {
-                if len < 6 {
-                    return refuse(error::TRUNCATED);
+                    // A copy stands by itself, and a draw after it begins on its target again.
+                    at_it = false;
+                    plan.price(limits::PASS)?;
+                    let pixels = c[2] as u64 * c[3] as u64;
+                    plan.pixels(if staged { 2 * pixels } else { pixels })?;
+                    plan.area += pixels;
+                    plan.copied += 1;
                 }
-                let Some(t) = target else {
-                    return refuse(error::NO_TARGET);
-                };
-                let raw = words.word(at + 2);
-                let pipe = raw & 0x7FFF_FFFF;
-                let Some(steps) = pipeline::steps(pipe) else {
-                    return refuse(error::BAD_PIPELINE);
-                };
-                if raw & 0x8000_0000 != 0 {
-                    return refuse(error::FILTERED_SAMPLER);
-                }
-                if pipe == pipeline::PROBE_INT {
-                    return refuse(error::WRONG_COMMAND);
-                }
-                if !pipeline::samples(pipe) {
-                    return refuse(error::WRONG_COMMAND);
-                }
-                let count = words.word(at + 5) as usize;
-                if len != 6 + 6 * count {
-                    return refuse(error::BAD_LENGTH);
-                }
-                let texture = handle_at(words, at + 3);
-                let Some(src) = resolver.source(texture) else {
-                    return refuse(error::BAD_HANDLE);
-                };
-                if texture == target_handle {
-                    return refuse(error::SAMPLES_TARGET);
-                }
-                if src.invalid {
-                    return refuse(error::INVALID_TARGET);
-                }
-                let mut area = 0u64;
-                for r in 0..count {
-                    let base = at + 6 + 6 * r;
-                    let i = [0, 1, 2, 3, 4, 5].map(|k| words.word(base + k) as i32);
-                    if i[2] < i[0] || i[3] < i[1] {
-                        return refuse(error::BAD_RECT);
-                    }
-                    if let Some([x0, y0, x1, y1]) =
-                        sampled_clip(i, t.width, t.height, src.width, src.height)
-                            .and_then(|r| clipped(r.map(|v| v as i32), t.width, t.height, scissor))
-                    {
-                        area += (x1 - x0) as u64 * (y1 - y0) as u64;
-                        plan.drawn += 1;
-                    }
-                }
-                count_draw(&mut plan, index, count as u64, area, steps)?;
             }
             cmd::SCISSOR => {
                 if len != 6 {
-                    return refuse(error::BAD_LENGTH);
+                    return Err(error::BAD_LENGTH);
                 }
                 if target.is_none() {
-                    return refuse(error::NO_TARGET);
+                    return Err(error::NO_TARGET);
                 }
                 let r = [2, 3, 4, 5].map(|k| words.word(at + k) as i32);
                 if r[2] < r[0] || r[3] < r[1] {
-                    return refuse(error::BAD_RECT);
+                    return Err(error::BAD_RECT);
                 }
                 scissor = Some(r);
             }
             cmd::PROBE => {
                 if len != 24 {
-                    return refuse(error::BAD_LENGTH);
+                    return Err(error::BAD_LENGTH);
                 }
-                let Some(t) = target else {
-                    return refuse(error::NO_TARGET);
-                };
+                let t = target.ok_or(error::NO_TARGET)?;
                 let a = core::array::from_fn(|i| words.word(at + 8 + i));
                 if !crate::probe::valid(words.word(at + 2), words.word(at + 3), &a) {
-                    return refuse(error::BAD_PROBE);
+                    return Err(error::BAD_PROBE);
                 }
                 let r = [4, 5, 6, 7].map(|k| words.word(at + k) as i32);
                 if r[2] < r[0] || r[3] < r[1] {
-                    return refuse(error::BAD_RECT);
+                    return Err(error::BAD_RECT);
                 }
-                let area = clipped(r, t.width, t.height, scissor).map_or(0, |[x0, y0, x1, y1]| {
+                plan.draw(1)?;
+                if let Some(r) = clipped(r, t.width, t.height, scissor) {
+                    plan.begin(&mut at_it)?;
+                    plan.pixels(area(r) * crate::probe::STEPS)?;
+                    plan.area += area(r);
                     plan.drawn += 1;
-                    (x1 - x0) as u64 * (y1 - y0) as u64
-                });
-                count_draw(&mut plan, index, 1, area, crate::probe::STEPS)?;
+                }
             }
-            _ => return refuse(error::UNKNOWN_COMMAND),
+            _ => return Err(error::UNKNOWN_COMMAND),
         }
         at += len;
-        index += 1;
-    }
-    plan.commands = index;
-    Ok(plan)
-}
-
-/// Count one draw of `instances` writing `area` pixels at `steps` per fragment.
-fn count_draw(plan: &mut Plan, index: u32, instances: u64, area: u64, steps: u64) -> Result<(), Refusal> {
-    plan.draws += 1;
-    if plan.draws > limits::DRAWS {
-        return Err(Refusal { index, error: error::DRAW_LIMIT });
-    }
-    plan.instances += instances;
-    if plan.instances > limits::INSTANCES {
-        return Err(Refusal { index, error: error::INSTANCE_LIMIT });
-    }
-    plan.area += area;
-    plan.estimate += area * steps;
-    if plan.estimate > limits::WORK {
-        return Err(Refusal { index, error: error::WORK_LIMIT });
+        plan.commands += 1;
     }
     Ok(())
 }
@@ -870,14 +860,14 @@ mod tests {
 
         let mut s = Vec::new();
         encode::begin(&mut s, 7);
-        for _ in 0..8 {
+        for _ in 0..7 {
             encode::clear(&mut s, 0);
         }
-        // Eight 16384x16384 clears are 2^31 fragment-steps; a ninth passes the cap.
-        assert_eq!(validate(&s[..], &r).unwrap().estimate, limits::WORK);
+        // Eight 16384x16384 clears are 2^31 fragment-steps, and then there are the commands.
+        assert_eq!(validate(&s[..], &r).unwrap().estimate, limits::WORK / 8 * 7);
         encode::clear(&mut s, 0);
         let refusal = validate(&s[..], &r).unwrap_err();
-        assert_eq!(refusal, Refusal { index: 9, error: error::WORK_LIMIT });
+        assert_eq!(refusal, Refusal { index: 8, error: error::WORK_LIMIT });
         assert!(refusal.is_work_limit());
 
         let mut s = Vec::new();
@@ -924,14 +914,14 @@ mod tests {
     fn copies_are_clipped_counted_and_staged_when_they_overlap() {
         let r = with_textures();
         let mut s = Vec::new();
-        // Before any BEGIN: clipped by the 10x6 source to 7x5, then at x 60 by the target to 4x5.
-        encode::copy(&mut s, 0x51, [3, 1, 8, 9], r.target, [60, 0]);
+        // Before any BEGIN: at x 60 clipped by the target to 4x5.
+        encode::copy(&mut s, 0x51, [3, 1, 7, 5], r.target, [60, 0]);
         // Within the target, overlapping: staged.
         encode::copy(&mut s, r.target, [0, 0, 10, 10], r.target, [5, 5]);
         // Within the target, disjoint: direct.
         encode::copy(&mut s, r.target, [0, 0, 4, 4], r.target, [10, 0]);
         // Clipped away: counted, with no pixel copied.
-        encode::copy(&mut s, 0x51, [10, 0, 4, 4], r.target, [0, 0]);
+        encode::copy(&mut s, 0x51, [6, 0, 4, 4], r.target, [64, 0]);
         let plan = validate(&s[..], &r).unwrap();
         assert_eq!(plan.draws, 4);
         assert_eq!(plan.instances, 4);
@@ -968,12 +958,12 @@ mod tests {
     }
 
     #[test]
-    fn sampled_draws_clip_to_the_texture() {
+    fn sampled_draws_clip_to_the_target() {
         let r = with_textures();
         let mut s = Vec::new();
         encode::begin(&mut s, r.target);
-        // 10x6 texture placed at (-2, 3): pixel (x, y) reads texel (x + 2, y - 3).
-        encode::draw_sampled(&mut s, pipeline::COPY, 0x51, &[[-100, -100, 100, 100, -98, -103], [0, 0, 0, 5, 0, 0]]);
+        // 10x6 texture placed at (-2, 3): pixel (x, y) reads texel (x + 2, y - 3). The second has no pixel.
+        encode::draw_sampled(&mut s, pipeline::COPY, 0x51, &[[-2, 3, 8, 9, 0, 0], [0, 0, 0, 5, 90, 90]]);
         let plan = validate(&s[..], &r).unwrap();
         assert_eq!(plan.area, 8 * 6);
         assert_eq!(plan.drawn, 1);
@@ -1101,11 +1091,16 @@ mod profile_tests {
     }
     #[test]
     fn probe_work_limit_is_exact_and_invalid_operands_are_refused() {
+        // Two rows of 16384 pixels are 2^31 steps. Two commands, an instance, and a pass take nine of the pixels.
         let mut s = Vec::new();
         encode::begin(&mut s, 1);
-        probe(&mut s, [0, 0, 16384, 2]);
-        assert_eq!(validate(&s[..], &Resources).unwrap().estimate, 1 << 31);
-        probe(&mut s, [0, 2, 1, 3]);
+        probe(&mut s, [0, 0, 16384, 1]);
+        let plan = validate(&s[..], &Resources).unwrap();
+        assert_eq!((plan.estimate, plan.overhead), (1 << 30, limits::PASS + 2 * limits::COMMAND + limits::INSTANCE));
+        probe(&mut s, [0, 1, 16375, 2]);
+        assert!(validate(&s[..], &Resources).is_ok());
+        s.truncate(28);
+        probe(&mut s, [0, 1, 16376, 2]);
         assert_eq!(
             validate(&s[..], &Resources),
             Err(Refusal {

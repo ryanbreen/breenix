@@ -693,22 +693,31 @@ pub fn quota_contexts() -> CaseResult {
 pub fn work_estimate_refused() -> CaseResult {
     let _case = begin()?;
     let ctx = context()?;
-    // gradient_v weighs 32,768 steps a fragment (gpu-abi.md, G5): 256 x 256 of them is 2^31.
+    // gradient_v weighs 32,768 steps a fragment (gpu-abi.md, G5): 256 x 255 of them, and solid pixels for what
+    // the commands, the instances, and the pass leave of 2^31.
     let t = target(format::B8G8R8A8, 256, 256)?;
     let mut params = [0u32; 16];
     params[..3].copy_from_slice(&[0, 256, BLUE]);
     let mut at_cap = Vec::new();
     encode::begin(&mut at_cap, t);
-    abi::draw::encode(&mut at_cap, pipeline::GRADIENT_V, RED, 0, 0, 0, &[abi::draw::Instance { rect: [0, 0, 256, 256], params }]);
+    abi::draw::encode(&mut at_cap, pipeline::GRADIENT_V, RED, 0, 0, 0, &[abi::draw::Instance { rect: [0, 0, 256, 255], params }]);
+    let whole = 256 * 256 + limits::INSTANCE;
+    let rest = limits::WORK - 256 * 255 * 32_768 - limits::PASS - 3 * limits::COMMAND - limits::INSTANCE;
+    let (count, rest) = (rest / whole, rest % whole - 2 * limits::INSTANCE);
+    let (rows, last) = ((rest / 256) as i32, (rest % 256) as i32);
+    let mut rects = vec![[0, 0, 256, 256]; count as usize];
+    rects.extend([[0, 0, 256, rows], [0, rows, last, rows + 1]]);
+    encode::draw(&mut at_cap, pipeline::SOLID, GREEN, &rects);
+    let overhead = limits::PASS + 3 * limits::COMMAND + (3 + count) * limits::INSTANCE;
     let (r, a) = gpu::submit(ctx, &at_cap);
-    ensure(r == 0 && a.estimate == limits::WORK, || format!("a stream of exactly 2^31 steps returned {} with estimate {}", errno(r), a.estimate))?;
+    ensure(r == 0 && a.estimate + overhead == limits::WORK, || format!("a stream of exactly 2^31 steps returned {} with estimate {}", errno(r), a.estimate))?;
     wait_ok(ctx, a.fence, 2_000)?;
     let before = counters(ctx)?;
     let mut over = at_cap.clone();
     encode::draw(&mut over, pipeline::SOLID, GREEN, &[[0, 0, 1, 1]]);
     let (r, a) = gpu::submit(ctx, &over);
-    ensure(r == -EDQUOT && a.error == stream::error::WORK_LIMIT && a.error_index == 2,
-        || format!("one step over the cap returned {} (command {} error {})", errno(r), a.error_index, a.error))?;
+    ensure(r == -EDQUOT && a.error == stream::error::WORK_LIMIT && a.error_index == 3,
+        || format!("one command over the cap returned {} (command {} error {})", errno(r), a.error_index, a.error))?;
     let after = counters(ctx)?;
     ensure(after.submissions == before.submissions && after.work_estimate == before.work_estimate,
         || "the refused stream was counted".to_string())?;
@@ -964,7 +973,7 @@ fn valid_command(g: &mut Rng, f: &FuzzSet, has_target: bool, s: &mut Vec<u32>) -
             s.extend_from_slice(&[stream::cmd::SCISSOR, 6, x as u32, y as u32, (x + g.coord(30)) as u32, (y + g.coord(30)) as u32]);
         }
         4 => encode::draw_buffer(s, pipeline::SOLID, g.next() as u32, f.buffer, 16 * g.below(8) as u32, 1 + g.below(8) as u32),
-        5 => encode::draw_sampled(s, pipeline::COPY, f.texture, &[[g.coord(20), g.coord(20), 20 + g.coord(10), 20 + g.coord(10), 0, 0]]),
+        5 => encode::draw_sampled(s, pipeline::COPY, f.texture, &[[14 + g.coord(6), 14 + g.coord(6), 20 + g.coord(10), 20 + g.coord(10), 0, 0]]),
         _ => {
             let mut params = [0u32; 16];
             params[..3].copy_from_slice(&[g.coord(32) as u32, g.coord(32) as u32, g.below(12) as u32]);
@@ -1107,15 +1116,18 @@ pub fn fuzz_streams() -> CaseResult {
     pass()
 }
 
-/// One unit of `bounded-validation`'s mix, about 1 KiB: a draw, a buffer draw at a falling
-/// offset, a copy, a sampled draw, a shape, a coverage table of its own, and scissor fill.
+/// One unit of `bounded-validation`'s mix, about 2 KiB: a draw, a buffer draw at a falling
+/// offset, a sampled draw, a shape, a coverage table of its own, eight scissors, and shapes outside
+/// the target. Every 32nd has a copy: with one in each, the passes would be more than a stream may ask for.
 fn validation_unit(s: &mut Vec<u32>, f: &FuzzSet, buffer_slots: u32, i: u32, table: Option<(u64, u32, u32)>) {
     let start = s.len();
     encode::begin(s, f.target);
     encode::draw(s, pipeline::SOLID, RED, &[[0, 0, 2, 2], [1, 1, 3, 3]]);
     // 32-byte steps, falling: each buffer draw is its own snapshot range, named out of order.
     encode::draw_buffer(s, pipeline::SOLID, BLUE, f.buffer, 32 * (buffer_slots - 1 - i % buffer_slots), 1);
-    encode::copy(s, f.texture, [0, 0, 2, 2], f.target, [4, 4]);
+    if i % 32 == 0 {
+        encode::copy(s, f.texture, [0, 0, 2, 2], f.target, [4, 4]);
+    }
     encode::draw_sampled(s, pipeline::COPY, f.texture, &[[6, 6, 8, 8, 0, 0]]);
     let mut params = [0u32; 16];
     params[..3].copy_from_slice(&[4, 4, 2]);
@@ -1125,9 +1137,17 @@ fn validation_unit(s: &mut Vec<u32>, f: &FuzzSet, buffer_slots: u32, i: u32, tab
         params[..5].copy_from_slice(&[0, 0, 1, 1, offset]);
         abi::draw::encode(s, pipeline::COVERAGE_SPANS, GREEN, 0, buffer, data_bytes, &[abi::draw::Instance { rect: [0, 0, 1, 1], params }]);
     }
-    while (s.len() - start) < 500 {
+    for _ in 0..8 {
         s.extend_from_slice(&[stream::cmd::SCISSOR, 6, 0, 0, 8, 8]);
     }
+    shapes_outside(s, (500 - (s.len() - start)).div_ceil(20));
+}
+
+/// A draw of `count` shapes beside the 8 by 8 target: each is checked, and costs an instance alone.
+fn shapes_outside(s: &mut Vec<u32>, count: usize) {
+    let mut params = [0u32; 16];
+    params[..3].copy_from_slice(&[4, 4, 2]);
+    abi::draw::encode(s, pipeline::CIRCLE_FILL, GREEN, 0, 0, 0, &vec![abi::draw::Instance { rect: [8, 8, 9, 9], params }; count]);
 }
 
 /// A stream of about `bytes`, its units (2 KiB each) then one unknown command: refused at
@@ -1197,7 +1217,15 @@ pub fn bounded_validation() -> CaseResult {
     ensure(large_per <= 2.0 * small_per,
         || format!("16 MiB took {large_us} us ({large_per:.4} us a word), 1 MiB {small_us} us ({small_per:.4} us a word): more than twice the time per word"))?;
     // The 80 MiB maximum, refused at its last command within 1 s.
-    let mut max = filler(f.target, 8, 8, (80 << 20) - 8);
+    // It has as many instances as a stream may: as commands alone it would be too much work.
+    let mut shapes = Vec::new();
+    shapes_outside(&mut shapes, 16_384);
+    let bytes = (80 << 20) - 8;
+    let draws = (bytes - 4096) / (4 * shapes.len());
+    let mut max = filler(f.target, 8, 8, bytes - draws * 4 * shapes.len());
+    for _ in 0..draws {
+        max.extend_from_slice(&shapes);
+    }
     max.extend_from_slice(&[0x55AA, 2]);
     let start = now_ns();
     let (r, a) = gpu::submit(ctx, &max);

@@ -171,11 +171,18 @@ fn packets(words: &[u32]) -> Vec<(u32,Vec<u32>)> {
 fn words(data:&[u8], offset:usize, count:usize) -> Vec<u32> {
     data[offset..offset+4*count].chunks_exact(4).map(|b|u32::from_le_bytes(b.try_into().unwrap())).collect()
 }
+// Every pixel that has a texel of the 13 by 9 texture, or more where the parameters name the source rectangle.
 fn command(pipe:u32, params:&[u32]) -> Vec<u32> {
+    let p=|i:usize|params[i] as i32;
+    let rect=match pipe {
+        pipeline::COPY=>[-p(0),-p(1),13-p(0),9-p(1)],
+        pipeline::COPY_SCALED=>[p(0)-p(2)*p(4),p(1)-p(3)*p(4),p(0)+(13-p(2))*p(4),p(1)+(9-p(3))*p(4)],
+        _=>[-5,-4,60,50],
+    };
     let mut w=Vec::new(); stream::encode::begin(&mut w,1);
     w.extend([stream::cmd::SCISSOR,6,1,1,60,60]);
     let mut a=[0;16]; a[..params.len()].copy_from_slice(params);
-    draw::encode(&mut w,pipe,0xa1234567,2,0,0,&[draw::Instance{rect:[-5,-4,60,50],params:a}]); w
+    draw::encode(&mut w,pipe,0xa1234567,2,0,0,&[draw::Instance{rect,params:a}]); w
 }
 #[test]
 fn sampled_formats_and_pipelines_bind_exact_descriptors_programs_and_clipped_inputs() {
@@ -225,9 +232,9 @@ fn sampled_formats_and_pipelines_bind_exact_descriptors_programs_and_clipped_inp
     }
 }
 #[test]
-fn legacy_copy_uses_original_origin_and_empty_source_clips_emit_no_draw() {
+fn legacy_copy_uses_original_origin_and_a_draw_outside_the_scissor_emits_none() {
     let mut w=Vec::new(); stream::encode::begin(&mut w,1);
-    stream::encode::draw_sampled(&mut w,pipeline::COPY,2,&[[-5,-4,60,50,-7,-5]]);
+    stream::encode::draw_sampled(&mut w,pipeline::COPY,2,&[[2,1,15,10,0,0]]);
     let f=encode::translate(w.as_slice(),&View(format::R8)).unwrap();
     let p=packets(&f.chunks[0].words); let cb=&p.iter().find(|(m,_)|*m==0x2380).unwrap().1;
     assert_eq!(words(&f.data,cb[2] as usize,3),[(-2i32) as u32,(-1i32) as u32,0]);

@@ -19,17 +19,17 @@ impl Box64{fn wide(x:i64,y:i64,w:i64,h:i64)->Self{Self{x0:x,y0:y,x1:x+w,y1:y+h}}
 mod crate_surface{pub type Rect=super::Box64;}
 mod surface{pub use super::crate_surface::Rect;}
 pub struct Surface{clip:Box64,stack:Vec<Box64>,draws:Vec<(u32,u64,Vec<Instance>)>,marks:usize}
-impl Surface{fn push_clip(&mut self,b:Box64){self.stack.push(self.clip);self.clip=self.clip.intersect(&b);}fn pop_clip(&mut self){self.clip=self.stack.pop().unwrap();}fn clip_box(&self)->Box64{self.clip}fn fail(&mut self,e:i64){panic!("device error {e}")}fn mark(&mut self,_:Box64){self.marks+=1;}fn submit(&mut self,f:impl FnOnce(&mut Context)){f(&mut Context(&mut self.draws));}}
+impl Surface{fn push_clip(&mut self,b:Box64){self.stack.push(self.clip);self.clip=self.clip.intersect(&b);}fn pop_clip(&mut self){self.clip=self.stack.pop().unwrap();}fn clip_box(&self)->Box64{self.clip}fn fail(&mut self,e:i64){panic!("device error {e}")}fn mark(&mut self,_:Box64){self.marks+=1;}fn submit(&mut self,f:impl FnOnce(&mut Context)){f(&mut Context(&mut self.draws));}fn draw(&mut self,p:u32,c:u32,t:u64,_:u64,parts:Vec<(Box64,[i32;5])>){if parts.is_empty(){return;}let all:Vec<Instance>=parts.iter().map(|(b,p)|instance(b.corners(),p)).collect();self.submit(|d|d.draw(p,c,t,0,0,&all));}}
 #[derive(Clone)]struct Instance{rect:[i32;4],params:[i32;5]}
 fn instance(rect:[i32;4],p:&[i32;5])->Instance{Instance{rect,params:*p}}
 struct Context<'a>(&'a mut Vec<(u32,u64,Vec<Instance>)>);
 impl Context<'_>{fn draw(&mut self,p:u32,c:u32,t:u64,_:u64,_:u64,i:&[Instance]){assert_eq!(p,7);self.0.push((c,t,i.to_vec()));}}
 fn word(c:Color)->u32{c}
 mod pipeline{pub const COVERAGE:u32=7;}
-mod abi{pub mod limits{pub const WORK:u64=4_000_000;}}
-mod work{pub fn add(_:u64){}}
+fn steps(_:u32)->u64{5}
 struct Target(u64);impl Target{fn handle(&self)->u64{self.0}}
 struct Region{x:usize,y:usize,target:Target}
+impl Region{fn params(&self,whole:Box64,seen:Box64)->[i32;5]{[seen.x0 as i32,seen.y0 as i32,(self.x as i64+seen.x0-whole.x0)as i32,(self.y as i64+seen.y0-whole.y0)as i32,1]}}
 struct AtlasGlyph{x_offset:i32,y_offset:i32,width:usize,height:usize,region:Option<Region>}
 #[derive(Clone,Copy)]struct Stats{entries:usize,misses:u64}
 pub struct CachedFont{calls:usize,evict:bool}

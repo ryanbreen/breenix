@@ -342,8 +342,19 @@ pub mod limits {
     pub const INSTANCES: u64 = 1_048_576;
     /// Bytes of buffers one submission may name.
     pub const BUFFER_BYTES: u64 = 64 << 20;
-    /// Estimated fragment-steps per submission.
+    /// The distinct buffers that one stream may name.
+    pub const BUFFERS: usize = 64;
+    /// Steps of work per submission, all together.
     pub const WORK: u64 = 1 << 31;
+    /// Steps of work in one pixel of one instance. BreenGL's other systems allow 2^29, and VirGL needs the
+    /// smaller limit (`docs/gui/gpu-abi.md`).
+    pub const PIXEL: u64 = 1 << 27;
+    /// Steps for each command, and for each of its instances, also one that draws nothing.
+    pub const COMMAND: u64 = 1 << 12;
+    pub const INSTANCE: u64 = 1 << 8;
+    /// Steps for each time that the device begins on a target: for a `CLEAR` of all of it, for a `COPY`, and
+    /// for the first draw after either, or after a `BEGIN` of another target.
+    pub const PASS: u64 = 1 << 19;
     /// The pixels between the boxes of two blended draws that one copy for both may take,
     /// and all such pixels in a submission. The estimate charges them.
     pub const COPY_BETWEEN: u64 = 1 << 16;

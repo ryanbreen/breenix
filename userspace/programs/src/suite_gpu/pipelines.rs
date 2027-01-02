@@ -165,8 +165,14 @@ pub fn copy_clip() -> CaseResult {
     let t = scanout_target(format::R8G8B8A8, 9, 7)?;
     let mut s = scene(t, BG, &[]);
     s.extend([8, 6, 1, 2, 7, 6]);
-    encode::draw_sampled(&mut s, pipeline::COPY, texture, &[[-3, -1, 12, 12, 0, 0]]);
+    encode::draw_sampled(&mut s, pipeline::COPY, texture, &[[-3, -1, 5, 5, 0, 0]]);
     frame(ctx, &s)?;
+    // One column more than the source has is refused, also where the scissor would leave it out.
+    let mut beyond = scene(t, BG, &[]);
+    encode::draw_sampled(&mut beyond, pipeline::COPY, texture, &[[-3, -1, 6, 5, 0, 0]]);
+    let (r, a) = gpu::submit(ctx, &beyond);
+    ensure(r == -EINVAL && a.error == stream::error::SOURCE_RECT && a.error_index == 2,
+        || format!("a source beyond its texture returned {r} at command {} with code {}", a.error_index, a.error))?;
     expect_draw(
         ctx,
         t,
@@ -179,7 +185,7 @@ pub fn copy_clip() -> CaseResult {
                 BG
             }
         },
-        "copy source, target and scissor clipping",
+        "copy target and scissor clipping",
     )
 }
 pub fn copy_scaled() -> CaseResult {

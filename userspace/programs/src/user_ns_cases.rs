@@ -1316,6 +1316,12 @@ fn read_only_metadata() {
         0
     });
     say!("{}", wait(pid));
+    // Opening a terminal that had no screen gave it one. It goes back (ioctl_vt(2), VT_DISALLOCATE).
+    let console = open("/dev/tty0", RDWR);
+    for spare in [7, 8] {
+        sc(nr::IOCTL, &[console as u64, 0x5608, spare]);
+    }
+    close(console);
     // One of them alone.
     let pid = child(|| {
         own_mounts();

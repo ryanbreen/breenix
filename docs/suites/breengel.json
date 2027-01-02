@@ -1039,6 +1039,24 @@
       ]
     },
     {
+      "id": "sizes",
+      "title": "drawing at the sizes of a window",
+      "cases": [
+        {
+          "id": "shapes",
+          "title": "Every shape gives the reference renderer's pixels on one pixel, on a small window, and on one wider than 4K"
+        },
+        {
+          "id": "pictures",
+          "title": "Every way to draw a picture gives the reference renderer's pixels on one pixel, on a small window, and on one wider than 4K"
+        },
+        {
+          "id": "text",
+          "title": "Text gives the reference renderer's pixels on one pixel, on a small window, and on one wider than 4K"
+        }
+      ]
+    },
+    {
       "id": "windows",
       "title": "window lifecycle on every target",
       "cases": [
