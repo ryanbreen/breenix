@@ -271,8 +271,12 @@ fn image_inputs_cover_what_the_kernel_reads_outside_its_directory() {
     ] {
         assert!(found.contains(Path::new(known)), "{known}: {found:?}");
     }
+    // The build script asks lanes.py which BreenGL this is, and compiles in neither. Of BreenGL, image_changes compares
+    // what the kernel takes by the two commits' pins (the_kernel_differs_when_what_it_takes_of_breengel_does).
+    let asked = ["breengel", "breengel/breenix", "breengel/crates", "breengel.toml", "scripts/lanes.py"];
     let missing: Vec<_> = found
         .iter()
+        .filter(|path| !asked.iter().any(|name| path.as_path() == Path::new(name)))
         .filter(|path| !IMAGE_INPUTS.iter().any(|input| path.starts_with(input)))
         .collect();
     assert!(missing.is_empty(), "add to IMAGE_INPUTS: {missing:?}");
