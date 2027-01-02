@@ -346,8 +346,8 @@ pub mod limits {
     pub const BUFFERS: usize = 64;
     /// Steps of work per submission, all together.
     pub const WORK: u64 = 1 << 31;
-    /// Steps of work in one pixel of one instance. A device gives up on a pixel that takes it too long, and
-    /// VirGL's host does so below BreenGL's own limit of 2^29 (`docs/gui/gpu-abi.md`).
+    /// Steps of work in one pixel of one instance. BreenGL's other systems allow 2^29, and VirGL needs the
+    /// smaller limit (`docs/gui/gpu-abi.md`).
     pub const PIXEL: u64 = 1 << 27;
     /// Steps for each command, and for each of its instances, also one that draws nothing.
     pub const COMMAND: u64 = 1 << 12;

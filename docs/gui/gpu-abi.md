@@ -574,7 +574,7 @@ byte first, using integer byte extraction and the final `k / 255` conversion. No
 on the CPU. Inputs not used by a routine must be zero; word selects one of the result words below.
 An unknown routine, an out-of-range word selector, an operand outside its stated input domain, or a nonzero unused input returns EINVAL, code 18.
 The PROBE work estimate is 65,536 steps per pixel, a conservative budget for the fixed arithmetic
-program including its 96 division iterations. SCISSOR itself counts no draw, instance or work.
+program including its 96 division iterations. SCISSOR itself counts no draw and no instance.
 SCISSOR needs a current target, refuses inverted rectangles (code 6), and clips CLEAR as well as
 DRAW, DRAW_BUFFER, DRAW_SAMPLED and PROBE. COPY remains independent of drawing state.
 
@@ -627,9 +627,9 @@ rather than from the buffer after `SUBMIT`.
 
 `COPY` needs no `BEGIN` and leaves the current target as it is. Its source is a target or texture and its
 destination a target, both the process's (code 4 otherwise), of the same format (code 15 otherwise); the
-bytes are copied as they are, with no conversion. The source rectangle is clipped to the source, and the
-copied rectangle, anchored at `(dx, dy)`, to the destination; what is clipped away is not copied, and a
-copy whose clipped rectangle is empty sends no device command. When source and destination are one resource and the
+bytes are copied as they are, with no conversion. The source rectangle lies inside the source (code 23
+otherwise). The copied rectangle, anchored at `(dx, dy)`, is clipped to the destination; what is clipped
+away is not copied, and a copy whose clipped rectangle is empty sends no device command. When source and destination are one resource and the
 two rectangles overlap, the copy goes through a scratch texture, so the destination receives the source as
 it was before the copy (`docs/gui/gpu.md` section 1.3). On VirGL each device copy is a
 `RESOURCE_COPY_REGION`.
@@ -637,9 +637,8 @@ it was before the copy (`docs/gui/gpu.md` section 1.3). On VirGL each device cop
 `DRAW_SAMPLED` draws with a pipeline that samples a texture: `copy` from G3 (`docs/gui/gpu.md` section
 1.3). A sampling pipeline in `DRAW` or `DRAW_BUFFER`, or another pipeline in `DRAW_SAMPLED`, is code 16.
 The texture is a texture or target of the process (code 4 otherwise) other than the current target (code
-17). Each rectangle is clipped to the target and to the texture's footprint at the rectangle,
-`[x0 − sx, x0 − sx + texture width) × [y0 − sy, y0 − sy + texture height)`, so each pixel drawn reads a
-texel inside the texture. `copy` writes each texel converted channel by channel into the target's format:
+17). The texels that a rectangle names, `[sx, sx + x1 − x0) × [sy, sy + y1 − y0)`, lie inside the texture
+(code 23 otherwise), also those of pixels that the target or the scissor cuts off. `copy` writes each texel converted channel by channel into the target's format:
 B8G8R8A8 and R8G8B8A8 texels keep their four channels, and an R8 texel `r` reads as R `r`, G 0, B 0 and A
 255 (section 1.3 of `docs/gui/gpu.md`, sampling).
 
@@ -658,16 +657,33 @@ Validation walks the whole stream before anything reaches the device. Its codes 
 | 9 | more than 65,536 draws |
 | 10 | more than 1,048,576 instances |
 | 11 | more than 64 MiB of distinct buffers named, or more than 64 buffers |
-| 12 | more than 2³¹ estimated fragment-steps (EDQUOT) |
+| 12 | more than 2³¹ steps of work, or more than 2²⁷ in one pixel of one instance (EDQUOT) |
 | 13 | a stream length of 0, not a multiple of 4, or over 80 MiB (index 0) |
 | 14 | a command that samples a target or texture the device left invalid: a `COPY` source or a `DRAW_SAMPLED` texture |
 | 15 | a `COPY` between resources of different formats |
 | 16 | a pipeline used with the wrong drawing command: a sampling pipeline in `DRAW` or `DRAW_BUFFER`, or another pipeline in `DRAW_SAMPLED` |
 | 17 | a `DRAW_SAMPLED` whose texture is the target it draws into |
+| 23 | a source rectangle that is not inside its texture |
 
-The work estimate is, per draw, the clipped area times the pipeline's per-fragment steps (`solid` and
-`copy`: 1). A `COPY` counts as one draw of one instance writing its clipped rectangle, at one step per pixel
-for each device copy it makes: one, or two when it goes through a scratch texture.
+Work is what a stream costs the device, and the 2³¹ steps are the limit for all of it together:
+
+| Part of a stream | Steps |
+|---|---|
+| each command | 2¹² |
+| each instance, whether it keeps a pixel or not | 2⁸ |
+| each time that the device begins on a target | 2¹⁹ |
+| each pixel that is drawn | its pipeline's per-fragment steps (`solid` and `copy`: 1) |
+
+The device begins on a target for a `CLEAR` of all of it, for a `COPY`, and for the first draw after either or
+after a `BEGIN` of another target. That is one price for every size. A `COPY` counts as one draw of one
+instance writing its clipped rectangle, at one step per pixel for each device copy it makes: one, or two when
+it goes through a scratch texture. `SUBMIT`'s `estimate` is the steps of the pixels alone.
+
+BreenGL checks the same stream by the same rules on its other systems, with the same limits and prices. A
+stream that one of them takes is taken here, but for two things. `PROBE` is Breenix's own. And one pixel of
+one instance may take 2²⁷ steps here, where BreenGL allows 2²⁹: VirGL needs the smaller limit, which is
+about a `box_filter` that puts 512 × 511 texels into one pixel. A picture that shrinks by more is shrunk in
+two steps, as `libgfx` does.
 
 ## G5 parameterized draws
 
@@ -679,7 +695,11 @@ The rectangle bounds fragment execution; the shader evaluates the named pipeline
 pixel. BEGIN and SCISSOR apply as for DRAW. Unused parameters and unused handles are zero.
 SOLID, COPY and PROBE retain their existing commands; command 9 also accepts COPY with
 source-offset and opaque-output metadata, alongside pipelines 2–15.
-All sampled fetches are integer-addressed and outside-source pixels are discarded.
+All sampled fetches are integer-addressed. Each texel that an instance names lies inside its texture, or the
+stream is refused with code 23. nearest_scaled, box_filter, and bitmap_text name their source rectangle by
+parameters alone, so it is looked at even for an instance without a pixel. For the others the texels are those
+of the instance's rectangle, before the target and the scissor cut it, and a rectangle without a pixel names
+none. A fragment outside the box of its shape, scaled picture, or glyph is discarded and counts no work.
 For over and over_straight, colour bit 0 treats source X as opaque (over only), and bit 1
 writes destination X as 255. For copy_scaled, colour bit 0 forces output X to 255.
 Zero flags retain premultiplied alpha. These flags change no colour byte or geometry.
@@ -734,7 +754,8 @@ coverage and bitmap_text 256; circle_fill and circle_outline 2048; rounded_rect 
 triangle 4096; line 8192; gradient_v 32768. box_filter budgets 512 steps per texel in its
 bin plus 16384 for mapping and division. coverage_spans budgets 8192 steps per crossing
 on that row's eight sub-scanlines plus 8192 per pixel for accumulation and conversion.
-The existing 2^31 work cap and all deadlines are unchanged.
+One pixel of a box_filter or of coverage_spans may not exceed 2^27 steps (code 12). The 2^31 work cap and all
+deadlines are unchanged.
 
 ## Test-control points
 
