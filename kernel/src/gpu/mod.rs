@@ -997,7 +997,7 @@ impl Core {
         for (slot, s) in c.scanouts.iter_mut().zip(dev.info.scanouts.iter()) {
             *slot = abi::ScanoutInfo { enabled: s.enabled as u32, width: s.width, height: s.height, reserved: 0 };
         }
-        c.pipelines = (1 << abi::pipeline::COUNT) - 1;
+        c.pipelines = abi::context_flags::ALL | 1 << abi::pipeline::PROBE_INT;
         self.have[capability::FEATURE_3D as usize] = c.features & abi::feature::VIRGL != 0;
         let empty = Vec::new();
         let bytes = dev.info.capset.as_ref().map_or(&empty, |s| &s.2);
@@ -1087,7 +1087,7 @@ impl Core {
         c.scanout_count = 1;
         let (width, height) = dev.scanout_size();
         c.scanouts[0] = abi::ScanoutInfo { enabled: u32::from(width != 0 && height != 0), width, height, reserved: 0 };
-        c.pipelines = (1 << abi::pipeline::COUNT) - 1;
+        c.pipelines = abi::context_flags::ALL | 1 << abi::pipeline::PROBE_INT;
         let flags = |v: u32| {
             let mut f = 0;
             if v & (SUPPORTED | SAMPLE) == SUPPORTED | SAMPLE {

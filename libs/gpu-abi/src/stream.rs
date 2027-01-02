@@ -25,13 +25,14 @@ pub mod error {
     pub const BAD_PROBE: u32 = 18;
 }
 
-/// What Breenix's check has of its own.
+/// What Breenix's check has of its own. `PAINTS` says whether the backend draws `PAINT` and `CLIP`.
 #[cfg(feature = "alloc")]
-struct Breenix;
+struct Breenix<const PAINTS: bool>;
 #[cfg(feature = "alloc")]
-impl shared::Rules for Breenix {
+impl<const PAINTS: bool> shared::Rules for Breenix<PAINTS> {
     const PIXEL: u64 = limits::PIXEL;
-    const PIPELINES: u32 = pipeline::PROBE_INT;
+    const PAINTS: bool = PAINTS;
+    const PIPELINES: u32 = if PAINTS { pipeline::COUNT } else { pipeline::SHARED };
     const OWN_PIPELINE: Option<u32> = Some(pipeline::PROBE_INT);
     fn command(code: u32, length: usize, has_target: bool, word: &dyn Fn(usize) -> u32) -> Result<([i32; 4], u64), u32> {
         if code != cmd::PROBE {
@@ -50,10 +51,17 @@ impl shared::Rules for Breenix {
     }
 }
 
-/// Check `words` and return its plan, or the first refusal.
+/// Check `words` and return its plan, or the first refusal. This is the check of a backend without
+/// [`profile::PAINTS`](crate::profile::PAINTS).
 #[cfg(feature = "alloc")]
 pub fn validate(words: &(impl Words + ?Sized), resolver: &impl Resolver) -> Result<Plan, Refusal> {
-    shared::walk_by::<Breenix>(words, resolver, shared::Blending::Apart, &mut ())
+    shared::walk_by::<Breenix<false>>(words, resolver, shared::Blending::Apart, &mut ())
+}
+
+/// The same check for a backend with [`profile::PAINTS`](crate::profile::PAINTS).
+#[cfg(feature = "alloc")]
+pub fn validate_paints(words: &(impl Words + ?Sized), resolver: &impl Resolver) -> Result<Plan, Refusal> {
+    shared::walk_by::<Breenix<true>>(words, resolver, shared::Blending::Apart, &mut ())
 }
 
 /// A `COPY`'s rectangle, which the check found inside its source, `[sx, sx + w) x [sy, sy + h)` clipped to a `source`

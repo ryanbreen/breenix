@@ -329,7 +329,7 @@ fn warm_draws_cover_the_manifest_rendering_catalogue() {
     let names: Vec<_> = shaders.lines().filter_map(|line| {
         line.trim().strip_prefix("\"name\": \"").and_then(|s| s.split('"').next())
     }).take_while(|name| *name != "probe_int").collect();
-    assert_eq!(names.len(), pipeline::PROBE_INT as usize);
+    assert_eq!(names.len(), pipeline::SHARED as usize);
     let target = encode::Bindings::render_target(&View(format::B8G8R8A8), 1).unwrap();
     let source = encode::Bindings::sampled_source(&View(format::B8G8R8A8), 2).unwrap();
     let target = encode::Target { width: 1, height: 1, ..target };

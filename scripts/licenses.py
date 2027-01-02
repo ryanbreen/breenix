@@ -33,7 +33,7 @@ WONDERLAND = ('LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE', 'userland/NOTICE', 'lib
               'userland/data/unicode/LICENSE.txt', 'userland/data/collation/LICENSE.txt')
 
 GUSKIT = ('LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE')
-BREENGEL = ('LICENSE-MIT', 'LICENSE-APACHE')
+BREENGEL = ('LICENSE-MIT', 'LICENSE-APACHE', 'crates/libshape/LICENSE-UNICODE')
 
 
 def font_texts(notices, fonts):

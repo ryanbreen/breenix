@@ -1271,7 +1271,7 @@ name = "xhci_recovery"
 name = "xhci_wait_evidence"
 
 [workspace]
-exclude = ["build", "userland", "breengel", "libs/system", "libs/breengel", "libs/bgl", "libs/libbui", "libs/libclipboard", "libs/breengel-abi", "libs/gpu-abi", "libs/input-abi", "libs/libvt", "libs/libicon", "libs/libimg", "libs/libimg-encode", "libs/libbreenix", "libs/screen-capture", "libs/libpixcheck", "libs/libgfx", "libs/libjson", "libs/console-font", "libs/libgfx-pixel", "libs/libgfx-ref", "libs/libfont", "libs/breenix-logo", "libs/bwm-look", "guskit"]
+exclude = ["build", "userland", "breengel", "libs/system", "libs/breengel", "libs/bgl", "libs/libbui", "libs/libclipboard", "libs/breengel-abi", "libs/gpu-abi", "libs/input-abi", "libs/libvt", "libs/libicon", "libs/libimg", "libs/libshape", "libs/libimg-encode", "libs/libbreenix", "libs/screen-capture", "libs/libpixcheck", "libs/libgfx", "libs/libjson", "libs/console-font", "libs/libgfx-pixel", "libs/libgfx-ref", "libs/libfont", "libs/breenix-logo", "libs/bwm-look", "guskit"]
 members = [
     "kernel",
     "parallels-loader",

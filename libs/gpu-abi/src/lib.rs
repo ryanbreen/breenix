@@ -244,6 +244,8 @@ pub mod profile {
     pub const INTEGER_OPS: u32 = 1 << 0;
     pub const TEXEL_FETCH: u32 = 1 << 1;
     pub const REGION_COPY: u32 = 1 << 2;
+    /// The kernel takes `PAINT`, `CLIP`, and the pipelines from `pipeline::SHARED` on. Without it, it refuses them.
+    pub const PAINTS: u32 = 1 << 3;
 }
 
 /// BGL formats.
@@ -258,8 +260,10 @@ pub mod format_flag {
 /// The pipeline catalogue (`docs/gui/gpu.md` section 1.3): BreenGL's, and the one of `PROBE`.
 pub mod pipeline {
     pub use crate::breengel::pipeline::*;
-    pub const PROBE_INT: u32 = 16;
-    pub const COUNT: u32 = 17;
+    /// Every backend has the ones below this number. Those from it to `COUNT` come with `profile::PAINTS`.
+    pub const SHARED: u32 = 16;
+    /// Far from BreenGL's numbers, which go on from `COUNT`.
+    pub const PROBE_INT: u32 = 30;
 }
 
 /// `RESOURCE_CREATE` kinds.
@@ -298,9 +302,9 @@ pub mod context_state {
 /// What one submission may ask, which is BreenGL's, and the kernel's quotas.
 pub mod limits {
     pub use crate::breengel::limits::*;
-    /// Steps of work in one pixel of one instance. BreenGL's other systems allow 2^29, and VirGL needs the
+    /// Steps of work in one pixel of one instance. BreenGL's other systems allow 2^22, and VirGL needs the
     /// smaller limit (`docs/gui/gpu-abi.md`).
-    pub const PIXEL: u64 = 1 << 27;
+    pub const PIXEL: u64 = 1 << 20;
     /// Submissions in flight per context.
     pub const IN_FLIGHT: usize = 4;
     /// Contexts per process.
@@ -389,7 +393,7 @@ impl Caps {
 /// Renderer preparation requirements, one bit per rendering pipeline. Flags 0
 /// retain the general-purpose full catalogue; profile programs are not included.
 pub mod context_flags {
-    pub const ALL: u32 = (1 << super::pipeline::PROBE_INT) - 1;
+    pub const ALL: u32 = (1 << super::pipeline::SHARED) - 1;
     /// Opt in to a nonempty preparation mask in the low pipeline bits.
     pub const PREPARE: u32 = 1 << 31;
 
