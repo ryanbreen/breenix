@@ -770,8 +770,8 @@ fn run_trace_diag_probe_if_enabled() {
 fn older_programs() -> Option<String> {
     let needed: u32 = std::fs::read_to_string("/proc/sys/kernel/breenix_programs").ok()?.trim().parse().ok()?;
     let has = libbreenix::programs::PROGRAMS;
-    (has < needed).then(|| format!("[init] this system's programs are older than its kernel needs (generation {has}, and it needs {needed}), \
-        so some do not work, such as the desktop: install the programs that came with this kernel"))
+    (has < needed).then(|| format!("[init] This system's programs are older than its kernel needs (generation {has}, and it needs {needed}), \
+        so some do not work, such as the desktop: install the programs that came with this kernel."))
 }
 
 /// Say above each login prompt that the desktop did not start, and why if that is known: a login terminal
