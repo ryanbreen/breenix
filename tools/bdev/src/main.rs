@@ -48,7 +48,7 @@ const SSH: &str = "/usr/bin/ssh";
 const STAMP: &str = ".btest-tree.json";
 const TOOLCHAIN: &str = "/opt/breenix/rust";
 const USAGE: &str =
-    "usage: bdev [--config FILE | --host ALIAS] test [--installed] <prog>... | test --changed [--base REF]\n       bdev --host ALIAS sync [--delete] | build PACKAGE\n       bdev --host ALIAS sync-userland [COMMAND]... [--wonderland PATH|REF] [--guskit PATH|REF] [--commit REF] | sync-userland --status\n       bdev --host USER@HOST --source /BOX/SOURCE --cache /BOX/CACHE sync [--delete] | build PACKAGE";
+    "usage: bdev [--config FILE | --host ALIAS] test [--installed] <prog>... | test --changed [--base REF]\n       bdev --host ALIAS sync [--delete] | build PACKAGE\n       bdev --host ALIAS sync-userland [COMMAND]... [--wonderland PATH|REF] [--guskit PATH|REF] [--breengel PATH|REF] [--commit REF] | sync-userland --status\n       bdev --host USER@HOST --source /BOX/SOURCE --cache /BOX/CACHE sync [--delete] | build PACKAGE";
 
 /// The workspaces of the commands: Wonderland's, and Breenix's own.
 const WORKSPACES: [&str; 2] = ["userland", "userspace/commands"];
@@ -57,6 +57,8 @@ const WONDERLAND: &str = "build/wonderland";
 /// Gus Kit's worktree, where the link guskit leads, and its program's workspace.
 const GUSKIT: &str = "build/guskit";
 const GUSKIT_APP: &str = "guskit/app";
+/// BreenGL's worktree, where the link breengel leads, and through it each library of libs/ that draws.
+const BREENGEL: &str = "build/breengel";
 
 read_from_json! {
     Metadata { packages, resolve }
@@ -322,12 +324,21 @@ fn stage(
     for root in roots {
         fs::create_dir_all(snapshot.join(root))?;
     }
-    let is_link = |root: &&str| checkout.join(root).is_symlink();
-    let (linked, own): (Vec<_>, Vec<_>) = roots.iter().map(String::as_str).partition(is_link);
-    let wonderland = checkout.join(WONDERLAND);
-    for (checkout, roots) in [(checkout, own), (&wonderland, linked)] {
+    let mut from = [Vec::new(), Vec::new(), Vec::new()];
+    for root in roots {
+        // gpu-abi has a link to BreenGL's stream, which leads to the same place on the box.
+        let drawing = root.strip_prefix("breengel/");
+        let place = if drawing.is_some() { 2 } else { usize::from(checkout.join(root).is_symlink()) };
+        from[place].push(drawing.unwrap_or(root));
+    }
+    let [own, wonderland, breengel] = from;
+    for (checkout, snapshot, roots) in [
+        (checkout.to_owned(), snapshot.to_owned(), own),
+        (checkout.join(WONDERLAND), snapshot.to_owned(), wonderland),
+        (checkout.join(BREENGEL), snapshot.join("breengel"), breengel),
+    ] {
         if !roots.is_empty() {
-            stage_from(checkout, snapshot, &roots, packages)?;
+            stage_from(&checkout, &snapshot, &roots, packages)?;
         }
     }
     // Cargo makes this one, and git ignores it.

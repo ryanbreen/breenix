@@ -6,7 +6,8 @@
     "libs/libbreenix",
     "libs/input-abi",
     "libs/breengel-abi",
-    "libs/gpu-abi"
+    "libs/gpu-abi",
+    "breengel/crates/stream/src"
   ],
   "excludes": [
     ".git",

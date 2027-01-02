@@ -15,6 +15,7 @@ fn manifest_scopes_sync_and_protects_local_outputs() {
             "libs/input-abi",
             "libs/breengel-abi",
             "libs/gpu-abi",
+            "breengel/crates/stream/src",
         ]
     );
     let files = tempfile::tempdir().unwrap();
