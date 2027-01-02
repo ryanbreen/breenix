@@ -191,7 +191,8 @@ Every texel of a new target or texture is 0. The kernel writes that, on every ba
 returns the handle, and does not rely on what the device hands out: native backend 6 fills it on the copy
 engine, and backends 4 and 5 upload its zeroed backing. The kernel never gives a resource that one handle
 named to another handle, so each is made once and emptied once. A window's buffers are drawn opaque black
-when they are made.
+when they are made. On backend 4, emptying a new target takes 0.3 ms for 64×64 pixels, 1.0 ms for 700×700,
+1.5 ms for 1280×800, and 5.1 ms for 2560×1600, each the middle of 60 alternating pairs in an ARM64 guest.
 
 **`UPLOAD` (64 bytes):** `context: u64`, `resource: u64`, `x, y, width, height: u32` at 16, `pixels: u64`
 (address) at 32, `pixels_len: u64` at 40, `stride: u32` at 48, `source: u32` at 52, `purpose: u32` at 56,
@@ -810,7 +811,7 @@ On VirGL each source of a paint is a fragment program, which `tools/gpu-profile/
 with the ends that a pipeline gets where clips hold. A paint blends with a copy of the target, as the older blended pipelines
 do. What reads no target is mixed by the device under a clip, by the second colour. A context keeps one texture per target
 format for these copies, and its submissions share it, as the device runs them in order and each fills its part before it reads
-it. Every submission that uses it empties all of it first. It is charged to the process as vertex storage is, and goes with the
+it. Every submission that uses it empties all of it first, which takes 0.02 to 0.04 ms at every size up to 2560×1600. It is charged to the process as vertex storage is, and goes with the
 context. Backend 5 makes a texture for the copies of each submission, and backend 6 keeps one for each target, and both are
 emptied in the same way.
 
