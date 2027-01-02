@@ -238,3 +238,49 @@ fn a_port_used_again_at_once_connects_without_a_wait() {
     assert_eq!(again(), before + 2);
     tcp::tcp_unlisten(listener);
 }
+
+/// Defect: poll(2) told of room as soon as one byte was free. curl sends 16 KiB at a time
+/// once it hears of room, with a send that blocks, and stood in the last one until its time
+/// was up: a server had refused the upload, and read no more. On Linux a third of the
+/// buffer is free before poll, select, and epoll tell of room.
+#[test]
+fn a_sender_that_waits_for_room_is_free_to_hear_a_refusal() {
+    use crate::ipc::poll::events::{POLLIN, POLLOUT};
+    let _serial = harness::lock(16_000_000);
+    let pair = Pair::open(43_021, 43_022);
+    let [near, far] = pair.ends;
+    let ready = || tcp::tcp_readiness(&near).unwrap() as i16 & (POLLIN | POLLOUT);
+    let head = [0x5a; 167];
+    assert_eq!(tcp::tcp_sendmsg(&near, &head, false), Ok(head.len()));
+    pair.settle();
+    for _ in &head {
+        assert_eq!(tcp::tcp_recv(&far, &mut [0]), Ok(1));
+    }
+    let start = tcp::tcp_sender_info(&near).unwrap().send_unack;
+    let mut sent = 0;
+    while ready() & POLLOUT != 0 {
+        assert_eq!(tcp::tcp_sendmsg(&near, &[0x5a; 16_384], false), Ok(16_384), "after {sent}");
+        sent += 16_384;
+        pair.settle();
+    }
+    assert!(sent > tcp::DEFAULT_RCVBUF, "{sent}");
+    assert_eq!(tcp::tcp_sendmsg(&far, &[0x5a; 45], false), Ok(45));
+    pair.settle();
+    assert_ne!(ready() & POLLIN, 0);
+    assert_eq!(pair.read(0), 45);
+
+    // A send that does not wait fills the rest, and room comes back with a third free.
+    sent += pair.fill(0);
+    let waits = || sent - tcp::tcp_sender_info(&near).unwrap().send_unack.wrapping_sub(start) as usize;
+    assert!(waits() > tcp::DEFAULT_SNDBUF * 9 / 10);
+    while ready() & POLLOUT == 0 {
+        assert!(3 * waits() > 2 * tcp::DEFAULT_SNDBUF, "{}", waits());
+        assert_ne!(tcp::tcp_recv(&far, &mut [0; 1_024]), Ok(0));
+        pair.settle();
+    }
+    assert!(3 * waits() <= 2 * tcp::DEFAULT_SNDBUF, "{}", waits());
+    for end in pair.ends {
+        tcp::tcp_close_connection(&end, true, false).unwrap();
+    }
+    pair.settle();
+}

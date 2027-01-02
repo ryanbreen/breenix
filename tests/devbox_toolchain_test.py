@@ -520,6 +520,10 @@ class ToolchainStageTest(unittest.TestCase):
         subprocess.run([mke2fs, '-q', '-t', 'ext2', image, '8M'], check=True)
         commands = []
         for line in (toolchain.ROOT / 'libs/libbreenix/src/layout.tsv').read_text().splitlines():
+            if line.startswith('rule '):
+                if 'mkdir /etc/pam.d' not in commands:
+                    commands.append('mkdir /etc/pam.d')
+                line = f'file etc/pam.d/{line.split()[1]} 0644 0 0'
             if line.startswith(('dir ', 'file ')):
                 kind, path, mode, uid, gid = line.split()
                 commands.append(f'mkdir /{path}' if kind == 'dir' else f'write /dev/null /{path}')

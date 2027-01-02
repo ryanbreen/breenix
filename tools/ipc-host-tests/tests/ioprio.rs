@@ -142,9 +142,11 @@ fn selectors_ownership_and_priority() {
         assert_eq!(set(1, 0, value), Ok(0));
         assert_eq!(get(1, 0), Ok(value));
     }
-    for value in [1, 32768, 65536] {
+    for value in [1, 32768] {
         assert_eq!(set(1, 0, value), Err(errno::EINVAL as u64));
     }
+    // No bit above the value's 16 counts (Linux 6.12).
+    assert_eq!((set(1, 0, 65536), get(1, 0)), (Ok(0), Ok(0)));
     assert_eq!(get(4, 0), Err(errno::EINVAL as u64));
     assert_eq!(set(1, 99, 0), Err(errno::ESRCH as u64));
     assert_eq!(get(3, 99), Err(errno::ESRCH as u64));
@@ -167,6 +169,24 @@ fn raw_class_data() {
         assert_eq!(get(1, 0), Ok(raw));
     }
     assert_eq!(set(1, 0, 8200), Err(errno::EPERM as u64));
+}
+
+/// A value without a class can have other data. As on Linux 6.12, a question for a
+/// group or a user then has the priority that the nice value gives, and one for the
+/// thread has the value as it is.
+#[test]
+fn a_value_without_a_class_ranks_by_the_nice_value() {
+    use SyscallResult::Ok;
+    let _guard = fixture();
+    for (nice, effective) in [(0, 16388), (7, 16389), (19, 16391)] {
+        for raw in [0, 8, 16, 8184] {
+            manager().as_mut().unwrap().0[0].nice = nice;
+            assert_eq!(set(1, 0, raw), Ok(0));
+            assert_eq!((get(1, 0), get(3, 10)), (Ok(raw), Ok(effective)), "nice {nice}, value {raw}");
+        }
+    }
+    // The best of its group is another's.
+    assert_eq!(get(2, 0), Ok(16388));
 }
 
 #[test]

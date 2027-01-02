@@ -18,14 +18,13 @@ const RT: u16 = 1;
 const BE: u16 = 2;
 const IDLE: u16 = 3;
 
+/// A value has 16 bits: Linux 6.12 looks at no others.
 fn validate(raw: u32) -> Result<u16, u64> {
-    let value = u16::try_from(raw).map_err(|_| EINVAL as u64)?;
-    match (
-        value >> IOPRIO_CLASS_SHIFT,
-        value & ((1 << IOPRIO_CLASS_SHIFT) - 1),
-    ) {
+    let value = raw as u16;
+    match (value >> IOPRIO_CLASS_SHIFT, value & 7) {
         // tools/bcapture/ioprio.txt: levels 0..7 describe scheduling,
         // while get preserves the raw class data (including BE+8 and BE+16).
+        // No class has no level, and Linux 6.12 takes its other data too.
         (NONE, 0) | (RT | BE | IDLE, _) => Ok(value),
         _ => Err(EINVAL as u64),
     }
@@ -54,7 +53,7 @@ impl Target {
     }
 
     fn priority(&self, row: &Process) -> u16 {
-        // A single-thread query reports the raw reset value. Group and user
+        // A single-thread query reports the raw value, also without a class. Group and user
         // queries compare effective priorities (tools/bcapture/ioprio.txt).
         // A zombie has released its I/O context (tools/bcapture/ioprio.txt).
         let raw = if row.is_terminated() {
@@ -62,7 +61,7 @@ impl Target {
         } else {
             row.ioprio
         };
-        if raw == NONE && !matches!(self, Self::Thread(_)) {
+        if raw >> IOPRIO_CLASS_SHIFT == NONE && !matches!(self, Self::Thread(_)) {
             (BE << IOPRIO_CLASS_SHIFT) | ((row.nice + 20) as u16 / 5)
         } else {
             raw
@@ -77,8 +76,12 @@ fn apply(which: u32, who: u32, set: Option<u16>) -> Result<u64, u64> {
     let (me, caller) = manager.find_process_by_thread(tid).ok_or(ESRCH as u64)?;
     // The RT privilege check precedes target lookup, even for a missing
     // PID (tools/bcapture/ioprio.txt). Ownership still applies per row.
+    // Linux 6.12 takes either of the two capabilities.
+    use crate::process::capability::{SYS_ADMIN, SYS_NICE};
     let cred = &caller.cred;
-    if set.is_some_and(|value| value >> IOPRIO_CLASS_SHIFT == RT) && !cred.has(crate::process::capability::SYS_ADMIN, Over::First) {
+    if set.is_some_and(|value| value >> IOPRIO_CLASS_SHIFT == RT)
+        && !cred.has(SYS_ADMIN, Over::First) && !cred.has(SYS_NICE, Over::First)
+    {
         return Err(EPERM as u64);
     }
     let target = match which {
@@ -106,7 +109,7 @@ fn apply(which: u32, who: u32, set: Option<u16>) -> Result<u64, u64> {
             continue;
         }
         if set.is_some()
-            && !cred.has(crate::process::capability::SYS_NICE, Over::Owner(&row.cred.user_ns))
+            && !cred.has(SYS_NICE, Over::Owner(&row.cred.user_ns))
             && row.cred.uid != cred.uid
             && row.cred.uid != cred.euid
         {

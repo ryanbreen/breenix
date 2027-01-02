@@ -2905,6 +2905,17 @@
    "reason": "#3891: copy_header reserves the header before push_str; udp's append is Inet::append (net/socket_rows.rs), which reserves its 192-byte row (159 at most) before writing it."
   },
   {
+   "file": "kernel/src/fs/procfs/socket_tables.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM on a /proc/net/raw or raw6 read",
+   "rollback": "The read fails before any of the file reaches the reader",
+   "functions": [
+    "raw"
+   ],
+   "status": "converted",
+   "reason": "Inet::append reserves the longest row of its address family before raw's line is pushed."
+  },
+  {
    "file": "kernel/src/fs/procfs/status_memory.rs",
    "owner": "E1-20",
    "error": "ENOMEM on a read; logging does not allocate",
@@ -5947,6 +5958,18 @@
    "reason": "Socket connect prepares its unpublished connection and socket accept prepares the still-queued child because stream reservation refusal must leave the binding or accept queue intact. TX fallback refusal leaves already accepted bytes queued for wire retry. snapshot reserves SWEPT_AT_ONCE entries before each hold of the tables, and rows_with pushes at most that many in one. The queues that set_places and to_the_end push into run through links in the entries themselves, and allocate nothing."
   },
   {
+   "file": "kernel/src/net/tcp.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM on a listing of the connections",
+   "rollback": "The listing keeps its place, and the tables are only read",
+   "functions": [
+    "List::part",
+    "rows"
+   ],
+   "status": "converted",
+   "reason": "Each hold of the tables gives at most AT_ONCE connections, and that many places are reserved before it."
+  },
+  {
    "file": "kernel/src/net/tcp/buckets.rs",
    "owner": "E1-16",
    "error": "ENOMEM on control-plane setup or counted SYN drop",
@@ -6372,6 +6395,17 @@
    "reason": "copy and give reserve exactly what they extend by, and both queues reserve a slot before push_back. ErrorQueue::take, Wants::tell, tell_pktinfo, and tell_ttl push to ControlList, a fixed array, and Report::tell calls ErrorQueue::push. push_path reserves one entry before the push. take pushes into the message's fixed control list. Stamp::tell pushes to the fixed ControlList too."
   },
   {
+   "file": "kernel/src/socket/datagram.rs",
+   "owner": "E1-16",
+   "error": "a counted drop",
+   "rollback": "Reserve the copy and the place in the queue before the queue is charged",
+   "functions": [
+    "PacketQueue::admit"
+   ],
+   "status": "converted",
+   "reason": "copy reserves the packet exactly, and one entry is reserved before the push."
+  },
+  {
    "file": "kernel/src/socket/control.rs",
    "owner": "E1-16",
    "error": "none",
@@ -6392,6 +6426,17 @@
    ],
    "status": "converted",
    "reason": "The program and the table of written words are each reserved exactly before the extend and the resize."
+  },
+  {
+   "file": "kernel/src/socket/filter.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "nothing to undo: the program is only read",
+   "functions": [
+    "Filter::program"
+   ],
+   "status": "converted",
+   "reason": "The list is reserved exactly before the extend."
   },
   {
    "file": "kernel/src/socket/groups6.rs",
@@ -6434,6 +6479,17 @@
    "reason": "enter reserves its slot before the push, echo_request its exact length before the extend, and Watchers::of room for each socket before it clones the weak references. Watchers::deliver calls PacketQueue::push_back, which reserves. The list is reserved exactly before the extend; without memory the sockets miss the message. Watchers::entered_as reserves its list exactly before the extend, and IcmpSock::take calls PacketQueue::push_back. completed reserves the packet exactly before it copies it, and fails with ENOBUFS."
   },
   {
+   "file": "kernel/src/socket/icmp.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM on a listing of the sockets",
+   "rollback": "nothing to undo: the registry is only read",
+   "functions": [
+    "Registry::copy"
+   ],
+   "status": "converted",
+   "reason": "The number of entries is reserved under the lock that the extend holds."
+  },
+  {
    "file": "kernel/src/socket/icmp6.rs",
    "owner": "E1-16",
    "error": "ENOBUFS on send; a message the socket misses on receive",
@@ -6470,6 +6526,17 @@
    ],
    "status": "converted",
    "reason": "#3891: Socket::new prunes dead entries and reserves one slot when the Unix registry is full before pushing the new socket's Weak; unix_sockets reserves exactly the registry's length before extend clones it."
+  },
+  {
+   "file": "kernel/src/socket/object.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM on a listing of the Unix sockets",
+   "rollback": "nothing to undo: the registry is only read",
+   "functions": [
+    "unix_sockets_before"
+   ],
+   "status": "converted",
+   "reason": "Each hold of the registry gives at most as many sockets as were reserved before it."
   },
   {
    "file": "kernel/src/socket/paths6.rs",
@@ -6547,6 +6614,17 @@
    ],
    "status": "converted",
    "reason": "Each push or extend follows a try_reserve: the autobind name, the pending connection, the writer slot and the receive copy. copy_name reserves before it copies, and send and the name queries report its refusal as ENOBUFS. sendmsg's push is UnixQueue::push, which reserves and returns the message on refusal."
+  },
+  {
+   "file": "kernel/src/socket/unix.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM on a listing of the Unix sockets",
+   "rollback": "nothing to undo: the socket is only read",
+   "functions": [
+    "UnixSock::row"
+   ],
+   "status": "converted",
+   "reason": "The name is reserved exactly, and each round of waiting connections has AT_ONCE places reserved before its lock."
   },
   {
    "file": "kernel/src/socket/unix_msg.rs",
@@ -8407,6 +8485,17 @@
    "reason": "Each append follows a try_reserve, and a refused one marks the answer as failed."
   },
   {
+   "file": "kernel/src/net/netlink.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS",
+   "rollback": "The whole answer is dropped, and the socket has the error",
+   "functions": [
+    "Answer::push"
+   ],
+   "status": "converted",
+   "reason": "One message is reserved before the push. A refusal marks the answer failed, and finish returns ENOBUFS."
+  },
+  {
    "file": "kernel/src/socket/netlink.rs",
    "owner": "E1-16",
    "error": "ENOBUFS on send; ENOMEM on receive",
@@ -8439,6 +8528,18 @@
    ],
    "status": "converted",
    "reason": "open reserves a registry slot before its push; tap reserves the snapshot exactly before its extend and skips the frame when refused; deliver reserves the queue slot and the copy before push_back; frame reserves the whole frame before its extends; recvmsg reserves what it copies. Looped::tap reserves the frame exactly, and offer the snapshot of the sockets; both skip the frame when refused. PacketSock::join and ask reserve one entry each before either list changes, and fail with ENOBUFS. PacketSock::tunnel_frame reserves the packet for a TUN device exactly."
+  },
+  {
+   "file": "kernel/src/socket/packet.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM on a listing of the packet sockets",
+   "rollback": "nothing to undo: the sockets are only read",
+   "functions": [
+    "PacketSock::row",
+    "sockets"
+   ],
+   "status": "converted",
+   "reason": "row reserves the most memberships that a socket can have, and sockets the length of the registry under its lock."
   },
   {
    "file": "kernel/src/block/mod.rs",
@@ -8949,6 +9050,18 @@
    "reason": "The list of the port reserves one entry before the push, and the set of used ports is a fixed bitmap."
   },
   {
+   "file": "kernel/src/socket/udp.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM on a listing of the sockets",
+   "rollback": "nothing to undo: the bindings are only read",
+   "functions": [
+    "bound_after",
+    "find"
+   ],
+   "status": "converted",
+   "reason": "Each hold of the registry copies at most COPIED_AT_ONCE references, which are reserved before it."
+  },
+  {
    "file": "kernel/src/fs/vfs/mount_table.rs",
    "owner": "E1-14",
    "error": "none",
@@ -9003,6 +9116,30 @@
    ],
    "status": "converted",
    "reason": "copy reserves its bytes exactly, and queue reserves one entry before the push and drops the packet when refused."
+  },
+  {
+   "file": "kernel/src/net/diag.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM",
+   "rollback": "The request is refused before any socket is looked at",
+   "functions": [
+    "Filter::check"
+   ],
+   "status": "converted",
+   "reason": "Both lists are reserved exactly for the number of operations that the request can hold before any is pushed."
+  },
+  {
+   "file": "kernel/src/net/sock_diag.rs",
+   "owner": "E1-16",
+   "error": "ENOMEM, or ENOBUFS for the answer",
+   "rollback": "The walk ends and another can begin",
+   "functions": [
+    "Dump::some",
+    "answer",
+    "by_number"
+   ],
+   "status": "converted",
+   "reason": "Dump::some and by_number reserve their lists exactly before they fill them. answer calls Answer::push, which reserves, and a refusal ends the listing."
   },
   {
    "file": "kernel/src/drivers/hidraw.rs",

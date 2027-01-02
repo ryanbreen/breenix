@@ -1164,3 +1164,30 @@ fn a_row_tells_the_peer_and_who_waits() {
     drop(accepted);
     assert_eq!(row(&clients[0]).peer, Some(0));
 }
+
+/// Defect: poll told of room for one byte, and a program that then sent more with a send
+/// that blocks stood in it. On Linux there is room while no more than a quarter of SO_SNDBUF
+/// waits, and a send that does not block still fills the rest.
+#[test]
+fn a_socket_has_room_while_a_quarter_of_its_buffer_waits() {
+    for kind in [1, 5] {
+        let (a, b) = pair(kind);
+        let limit = a.common.sndbuf();
+        let room = || a.ops().poll(&a) & 4 != 0;
+        let part = vec![0; limit / 16];
+        let mut sent = 0;
+        while room() {
+            assert_eq!(send(&a, &part), Ok(part.len()));
+            sent += part.len();
+        }
+        assert!((limit / 4..=limit * 3 / 8).contains(&sent), "{sent} of {limit}");
+        while let Ok(took) = send(&a, &part) {
+            sent += took;
+        }
+        assert!(sent > limit * 3 / 4, "{sent} of {limit}");
+        while !room() {
+            sent -= receive(&b, part.len(), 0).unwrap().data.len();
+        }
+        assert!((limit / 8..=limit / 4).contains(&sent), "{sent} of {limit}");
+    }
+}

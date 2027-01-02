@@ -221,6 +221,8 @@ mod tunnel_checks;
 #[cfg(test)]
 mod udp6_checks;
 #[cfg(test)]
+mod udp_ends_checks;
+#[cfg(test)]
 mod tests {
     use super::*;
     use socket::addr::SockAddr;
@@ -992,6 +994,32 @@ mod tests {
         );
         let b = endpoint();
         b.ops().bind(&b, &old).unwrap();
+    }
+    /// As on Linux: the address stays, and a port that no program named is free again.
+    #[test]
+    fn disconnect_releases_a_port_that_bind_found() {
+        let _serial = serial();
+        let of = |sk: &Arc<socket::object::Socket>| match sk.ops().local_name(sk) {
+            SockAddr::Inet { addr, port } => (addr, port),
+            other => panic!("{other:?}"),
+        };
+        for named in [false, true] {
+            let a = endpoint();
+            a.ops().bind(&a, &address(if named { 45304 } else { 0 })).unwrap();
+            let (host, port) = of(&a);
+            a.ops().connect(&a, &address(45305), false).unwrap();
+            for _ in 0..2 {
+                a.ops().connect(&a, &SockAddr::Unspec, false).unwrap();
+                assert_eq!(of(&a), (host, if named { port } else { 0 }));
+            }
+            let b = endpoint();
+            assert_eq!(b.ops().bind(&b, &address(port)).is_ok(), !named);
+            if !named {
+                // The next port is bound with the address that stayed.
+                send(&a, b"x", Some(address(45305))).unwrap();
+                assert!(matches!(of(&a), (addr, next) if addr == host && next != 0 && next != port));
+            }
+        }
     }
     #[test]
     fn errqueue_does_not_consume_normal_messages() {

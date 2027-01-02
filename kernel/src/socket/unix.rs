@@ -987,22 +987,18 @@ impl ProtoOps for UnixSock {
         } else if self.kind == DGRAM && !connected {
             events |= 4;
         } else if let Some(peer) = peer {
-            if !peer.common.shut_rd()
-                && !sk.common.shut_wr()
-                && (if self.kind == STREAM {
-                    Self::of(&peer)
-                        .inner
-                        .lock()
-                        .rx
-                        .stream_room(sk.common.sndbuf().min(MAX_QUEUE_BYTES))
-                } else {
-                    Self::of(&peer)
-                        .inner
-                        .lock()
-                        .rx
-                        .room(sk.common.sndbuf().min(MAX_QUEUE_BYTES))
-                }) > 0
-            {
+            let limit = sk.common.sndbuf().min(MAX_QUEUE_BYTES);
+            let room = {
+                let rx = &Self::of(&peer).inner.lock().rx;
+                match self.kind {
+                    // While no more than a quarter waits, as on Linux, so that a send
+                    // that blocks does not stand where poll told of room.
+                    STREAM => rx.stream_room(limit) != 0 && rx.charged_bytes() <= limit / 4,
+                    DGRAM => rx.room(limit) != 0,
+                    _ => rx.room(limit) != 0 && rx.charged_bytes() <= limit / 4,
+                }
+            };
+            if room && !peer.common.shut_rd() && !sk.common.shut_wr() {
                 events |= 4;
             }
         }

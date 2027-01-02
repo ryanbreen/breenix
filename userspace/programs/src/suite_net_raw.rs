@@ -410,10 +410,9 @@ pub(super) fn with_ping_groups(low: u32, high: u32, f: impl FnOnce() -> CaseResu
 }
 
 pub(super) fn icmp_datagram() -> CaseResult {
-    // icmp(7): by default nobody may, root included.
-    let before = std::fs::read_to_string(PING_GROUPS).map_err(|e| format!("{PING_GROUPS}: {e}"))?;
-    want(before == "1\t0\n", format!("the range starts as {before:?}"))?;
-    refused("root's ICMP datagram socket", socket(SOCK_DGRAM, ICMP), EACCES)?;
+    // icmp(7): with the kernel's default nobody may, root included. What is set here
+    // can be another range, which /etc/sysctl.d has.
+    with_ping_groups(1, 0, || Ok(refused("root's ICMP datagram socket", socket(SOCK_DGRAM, ICMP), EACCES)?))?;
     with_ping_groups(UA, UA, || {
         as_user(B, || refused("a socket for a user of no such group", socket(SOCK_DGRAM, ICMP), EACCES))?;
         as_user(super::A, || {

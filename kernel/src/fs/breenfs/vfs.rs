@@ -536,18 +536,57 @@ pub mod measurement {
     ) -> Result<bool, crate::fs::errno::Errno> {
         as_worker(fs, || fs.commit_due(0))
     }
-    /// Run `run` as the mount's commit worker, as its kthread runs each pass.
+    /// A thread's turn as the mount's commit worker, until it is dropped.
+    struct Turn<'a>(&'a core::sync::atomic::AtomicUsize, usize);
+    impl<'a> Turn<'a> {
+        /// None while another thread has it: a mount has one worker.
+        fn take<W: crate::block::cache::Wait + 'static>(fs: &'a super::BreenFs<W>) -> Option<Self> {
+            use core::sync::atomic::Ordering::{AcqRel, Acquire};
+            let me = super::thread_token();
+            let previous = match fs.inner.worker.compare_exchange(0, me, AcqRel, Acquire) {
+                Ok(previous) => previous,
+                Err(owner) if owner == me => me,
+                Err(_) => return None,
+            };
+            Some(Self(&fs.inner.worker, previous))
+        }
+        fn run<T>(self, run: impl FnOnce() -> T) -> T {
+            worker_scope(true);
+            let was = super::i7::set_worker(true);
+            let result = run();
+            super::i7::set_worker(was);
+            worker_scope(false);
+            result
+        }
+    }
+    impl Drop for Turn<'_> {
+        fn drop(&mut self) { self.0.store(self.1, core::sync::atomic::Ordering::Release); }
+    }
+    /// Run `run` as the mount's commit worker, as its kthread runs each pass,
+    /// once no other thread is that worker.
     pub fn as_worker<W: crate::block::cache::Wait + 'static, T>(
         fs: &super::BreenFs<W>, run: impl FnOnce() -> T,
     ) -> T {
-        worker_scope(true);
-        let was = super::i7::set_worker(true);
-        let previous = fs.inner.worker.swap(super::thread_token(), core::sync::atomic::Ordering::AcqRel);
-        let result = run();
-        fs.inner.worker.store(previous, core::sync::atomic::Ordering::Release);
-        super::i7::set_worker(was);
-        worker_scope(false);
-        result
+        loop {
+            if let Some(turn) = Turn::take(fs) { return turn.run(run); }
+            std::thread::yield_now();
+        }
+    }
+    /// `as_worker` while another thread is the worker, which the check holds at
+    /// one place meanwhile. For what a pass does that finds a generation
+    /// another publisher has.
+    pub fn as_second_worker<W: crate::block::cache::Wait + 'static, T>(
+        fs: &super::BreenFs<W>, run: impl FnOnce() -> T,
+    ) -> T {
+        let first = fs.inner.worker.swap(super::thread_token(), core::sync::atomic::Ordering::AcqRel);
+        Turn(&fs.inner.worker, first).run(run)
+    }
+    /// A pass of the worker on the thread that waits for it, or Ok(false) while
+    /// another thread is the worker.
+    pub(super) fn stand_in<W: crate::block::cache::Wait + 'static>(
+        fs: &super::BreenFs<W>,
+    ) -> Result<bool, crate::fs::errno::Errno> {
+        Turn::take(fs).map_or(Ok(false), |turn| turn.run(|| fs.commit_due(super::monotonic_ns())))
     }
     pub fn service_at<W: crate::block::cache::Wait + 'static>(
         fs: &super::BreenFs<W>, now_ns: u64,
@@ -3990,11 +4029,28 @@ impl<W: Wait> MountState<W> {
     }
     fn attrs(&mut self, ino: u64) -> Result<NodeAttrs, Errno> {
         let mut inode = self.inode(ino)?;
-        if self.page_indexes(ino).next().is_some() {
-            let result = self.files.unmapped(ino, self.page_indexes(ino));
-            inode.nblocks += self.observed(result)?;
-        }
+        let node = self.nodes.get(&ino).and_then(|entry| entry.vnode(self.overlay.as_deref()));
+        inode.nblocks = self.blocks(ino, node.as_deref(), &inode)?;
         attributes(ino, inode)
+    }
+    /// The blocks that stat(2) counts: those stored, and one for each page that waits for
+    /// its own, in either generation or stored through a mapping. Those count from the
+    /// first store on, as on Linux, before a write-back takes their pages.
+    fn blocks(&mut self, ino: u64, node: Option<&VNode>, inode: &Inode) -> Result<u64, Errno> {
+        if let Some(blocks) = self.blocks_at_hand(ino, node, inode) {
+            return Ok(blocks);
+        }
+        let stores = node.filter(|node| node.map.has_dirty()).into_iter()
+            .flat_map(|node| node.map.dirty_indexes(0, inode.size.div_ceil(BLOCK_SIZE as u64)));
+        let result = self.files.unmapped(ino, Self::merge_page_indexes(self.page_indexes(ino), stores));
+        Ok(inode.nblocks + self.observed(result)?)
+    }
+    /// `blocks` where no page has to be looked at: the file has only those of the open
+    /// generation.
+    fn blocks_at_hand(&self, ino: u64, node: Option<&VNode>, inode: &Inode) -> Option<u64> {
+        let others = inode.nblocks != 0 || node.is_some_and(|node| node.map.has_dirty())
+            || self.frozen_pages().is_some_and(|frozen| frozen.nodes.contains_key(&ino));
+        (!others).then(|| self.dirty.get(&ino).map_or(0, |open| open.pages.bytes() / BLOCK_SIZE as u64))
     }
     /// The last inode of a removed directory that someone still holds.
     fn removed(&mut self, ino: u64) -> Option<&mut Inode> {
@@ -8588,7 +8644,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         #[cfg(test)]
         if !self.host_worker_runs() {
             let _publication = self.inner.costs.span(cost, CostPhase::Publication);
-            if measurement::as_worker(self, || self.commit_due(monotonic_ns()))? {
+            if measurement::stand_in(self)? {
                 return Ok(());
             }
         }
@@ -9179,19 +9235,14 @@ impl<W: Wait + 'static> BreenFs<W> {
         drop(copy_stage);
         #[cfg(any(test, feature = "profile"))]
         let _attrs_stage = self.inner.costs.span(cost, CostPhase::WriteAttrs);
-        let snapshot = if inode.nblocks == 0 && self.pathname_cache(node.ino).is_some()
-            && state.publication_trim != Some(node.ino)
-            && state.frozen_pages().is_none_or(|frozen| !frozen.nodes.contains_key(&node.ino))
-        {
+        let snapshot = if self.pathname_cache(node.ino).is_some() && state.publication_trim != Some(node.ino) {
             node.pin::<NodePin<W>>().and_then(|pin| {
                 let touch = TouchVersion::capture(pin.touched.clone());
                 if pin.touched.pending() || pin.touched.pending_frozen(open_generation - 1) {
                     return None;
                 }
-                // With no disk or frozen extent to merge, the open
-                // generation's page count is the full st_blocks value.
                 let mut inode = inode;
-                inode.nblocks = state.dirty.get(&node.ino).map_or(0, |open| open.pages.bytes() / BLOCK_SIZE as u64);
+                inode.nblocks = state.blocks_at_hand(node.ino, Some(node), &inode)?;
                 let value = attributes(node.ino, inode).ok()?;
                 Some(AttrSnapshot { value, touch: Some(touch), cacheable: true })
             })
@@ -9199,6 +9250,10 @@ impl<W: Wait + 'static> BreenFs<W> {
             None
         };
         state.path_cache.replace_attrs(node.ino, snapshot);
+        // A store through a mapping since the count retired the older attributes.
+        if node.map.has_dirty() {
+            state.path_cache.invalidate_attrs(node.ino);
+        }
         self.inner.costs.record_write(length);
         return Ok(WriteResult {
             offset,
@@ -9449,7 +9504,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             #[cfg(test)]
             if !self.inner.host_sync_waits.load(Ordering::Acquire) {
-                let _ = measurement::as_worker(self, || self.commit_due(monotonic_ns()));
+                let _ = measurement::stand_in(self);
             }
             if monotonic_ns() >= deadline || self.mutation_wait(CostOp::Fsync, observed, Some(deadline)).is_err() {
                 return;
@@ -11661,7 +11716,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             // and retries a pass that returned ENOMEM.
             #[cfg(test)]
             if !self.inner.host_sync_waits.load(Ordering::Acquire) {
-                if let Err(error) = measurement::as_worker(self, || self.commit_due(monotonic_ns())) {
+                if let Err(error) = measurement::stand_in(self) {
                     if error != Errno(ENOMEM) { return Err(error); }
                 }
             }

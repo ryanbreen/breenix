@@ -45,7 +45,6 @@ WAKE
 #![allow(dead_code)] // Park has an ARM-only address-space restore branch.
 use std::cell::{Cell,RefCell};
 thread_local!{static NOW:Cell<u64>=const{Cell::new(1_000_999_999)};static DUE:Cell<u64>=const{Cell::new(u64::MAX)};static SCHED:RefCell<task::scheduler::Scheduler>=RefCell::new(task::scheduler::Scheduler{thread:task::scheduler::Thread{state:task::thread::ThreadState::Ready,blocked_in_syscall:false,wake_time_ns:None}});}
-mod time{pub mod wakeup{pub fn arm(d:u64)->bool{crate::DUE.with(|v|v.set(d));true}}}
 mod task{
  pub mod thread{#[derive(PartialEq,Eq)]pub enum ThreadState{BlockedOnIO,Ready}
   pub struct Signals;
@@ -55,7 +54,8 @@ mod task{
   pub struct Thread{pub state:super::thread::ThreadState,pub blocked_in_syscall:bool,pub wake_time_ns:Option<u64>}
   impl Thread{pub fn set_ready(&mut self){self.state=super::thread::ThreadState::Ready;}}
   pub struct Scheduler{pub thread:Thread}
-  impl Scheduler{pub fn block_current_for_io_with_timeout(&mut self,d:Option<u64>){self.thread.state=super::thread::ThreadState::BlockedOnIO;self.thread.wake_time_ns=d;}
+  // The scheduler sets the timer for the earliest deadline as it releases its queue.
+  impl Scheduler{pub fn block_current_for_io_with_timeout(&mut self,d:Option<u64>){self.thread.state=super::thread::ThreadState::BlockedOnIO;self.thread.wake_time_ns=d;crate::DUE.with(|v|v.set(d.unwrap_or(u64::MAX)));}
    pub fn wake_expired_timers(&mut self){if self.thread.wake_time_ns.is_some_and(|d|crate::NOW.with(|n|n.get())>=d){self.thread.state=super::thread::ThreadState::Ready;}}
    pub fn current_thread_mut(&mut self)->Option<&mut Thread>{Some(&mut self.thread)}}
   pub fn with_current<R>(f:impl FnOnce(&mut Scheduler)->R)->Option<R>{Some(crate::SCHED.with(|s|f(&mut s.borrow_mut())))}

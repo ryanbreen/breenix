@@ -108,6 +108,11 @@ fn set_options(flow: &Flow, sndbuf: usize, nodelay: bool) {
 
 /// Send `total` bytes, written as fast as the send buffer takes them.
 fn send_over(port: u16, line: Line, total: usize) -> Run {
+    send_while(port, line, total, |_| true)
+}
+
+/// Send `total` bytes, written whenever `room` says so and the send buffer takes them.
+fn send_while(port: u16, line: Line, total: usize, room: fn(&Flow) -> bool) -> Run {
     let (flow, _) = Flow::connect_over(port, line.rtt_ms, true);
     flow.sent();
     if let Some(sndbuf) = line.sndbuf {
@@ -142,8 +147,8 @@ fn send_over(port: u16, line: Line, total: usize) -> Run {
         let rto = flow.info().rto_ms;
         tcp::run_timers();
         run.timeouts += u64::from(flow.info().rto_ms > rto);
-        while unwritten > 0 {
-            match tcp::tcp_sendmsg(&flow.id, &vec![0x5a; unwritten.min(32_768)], false) {
+        while unwritten > 0 && room(&flow) {
+            match tcp::tcp_sendmsg(&flow.id, &vec![0x5a; unwritten.min(16_384)], false) {
                 Ok(took) => unwritten -= took,
                 Err(_) => break,
             }
@@ -198,6 +203,10 @@ fn the_send_buffer_grows_to_what_a_distant_line_carries() {
     let _serial = harness::lock(9_000_000);
     let grown = send_over(42_001, LINE, 6_000_000);
     assert!(grown.ms < 800, "{grown:?}");
+    // One that waits for poll to tell of room never fills the last third.
+    let room = |flow: &Flow| tcp::tcp_readiness(&flow.id).unwrap() as i16 & crate::ipc::poll::events::POLLOUT != 0;
+    let polled = send_while(42_004, LINE, 6_000_000, room);
+    assert!(polled.ms < 800, "{polled:?}");
     let farther = send_over(42_002, Line { rtt_ms: 100, ..LINE }, 6_000_000);
     assert!(farther.ms < 2_000, "{farther:?}");
     let set = send_over(42_003, Line { sndbuf: Some(100_000), ..LINE }, 6_000_000);

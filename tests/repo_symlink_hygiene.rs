@@ -286,6 +286,7 @@ const GENERATED_SOURCES: &[&str] = &[
     "tests/fixtures/gt710_window_lifetime.rs",
     "tests/fixtures/gt710_window_residency.rs",
     "tests/fixtures/init_requests.rs",
+    "tests/fixtures/loopback_handoff.rs",
     "tests/fixtures/mmap_placement.rs",
     "tests/fixtures/panic_capture_complete.rs",
     "tests/fixtures/terminal_output.rs",

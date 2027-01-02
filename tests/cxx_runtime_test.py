@@ -95,8 +95,13 @@ class CxxRuntimeTest(unittest.TestCase):
             ['git', 'ls-files', '-z', '--', 'toolchain/corpus/*.c', 'userspace/*.c'],
             cwd=ROOT, text=True,
         ).split('\0')
+        # A program written since may ask for what the base's headers do not have.
+        later = subprocess.check_output(
+            ['git', 'diff', '--name-only', '-z', HEADER_BASE, '--', 'toolchain/corpus', 'userspace'],
+            cwd=ROOT, text=True,
+        ).split('\0')
         # Constraint inputs have their own diagnostics and cannot emit objects.
-        sources = [Path(path) for path in paths if path and '/constraints/' not in path
+        sources = [Path(path) for path in paths if path and '/constraints/' not in path and path not in later
                    and path != 'toolchain/corpus/c-core/diagnostic.c']
         clang = os.environ.get('BREENIX_TOOLCHAIN_CLANG', '/opt/homebrew/opt/llvm/bin/clang')
         require_tools(self, clang)

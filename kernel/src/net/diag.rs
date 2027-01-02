@@ -219,7 +219,7 @@ pub const MULTICAST_ALL: u8 = 64;
 
 /// sock_diag(7) has the low 32 bits of an inode's number, and 0 is none.
 fn inode(ino: u64) -> u32 {
-    ino as u32
+    (ino & 0xffff_ffff) as u32
 }
 
 fn bytes(count: usize) -> u32 {
