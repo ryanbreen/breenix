@@ -491,7 +491,6 @@ fn clip_coord(p: u32) -> u32 {
     scaled_int_bits(p as i64 - HALF, HALF_SHIFT)
 }
 
-/// Draw into `surface`: framebuffer and viewport.
 /// The surface by which resource `id` is drawn into, made on first use. None is for want of memory, which `enc` has noted.
 fn surface_of(enc: &mut Enc, o: &mut Objects, id: u32, format: u32) -> Option<u32> {
     if let Some(&s) = o.surfaces.get(&id) { return Some(s); }
@@ -505,6 +504,7 @@ fn surface_of(enc: &mut Enc, o: &mut Objects, id: u32, format: u32) -> Option<u3
     Some(s)
 }
 
+/// Draw into `surface`: framebuffer and viewport.
 fn bind_target(enc: &mut Enc, surface: u32, flip_y: bool) {
     // SET_FRAMEBUFFER_STATE: colour buffer count, depth surface (none), colour surfaces.
     enc.cmd(ccmd::SET_FRAMEBUFFER_STATE, 0, &[1, 0, surface]);
