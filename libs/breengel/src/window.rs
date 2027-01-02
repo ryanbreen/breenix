@@ -93,6 +93,8 @@ pub struct Window {
     held: Option<Held>,
     gpu: Option<libgfx::surface::Surface>,
     font_watcher: FontWatcher,
+    /// The appearance that it was told of last (`look::changes`).
+    appearance: u64,
     /// The highest serial whose handler has returned.
     handled: u64,
     /// Serials handled since the last pixel commit, with what their handlers returned.
@@ -167,6 +169,7 @@ impl Window {
             held: None,
             gpu: None,
             font_watcher,
+            appearance: crate::look::changes(),
             handled: 0,
             since_pixel: Vec::new(),
             published: 0,
@@ -632,7 +635,19 @@ impl Window {
             handler(&Delivered { serial: 0, time_ns: 0, clicks: 0, modifiers: Default::default(), num_lock: false, event: Event::FontChanged });
             count += 1;
         }
+        if let Some(event) = self.appearance_change() {
+            handler(&Delivered { serial: 0, time_ns: 0, clicks: 0, modifiers: Default::default(), num_lock: false, event });
+            count += 1;
+        }
         count
+    }
+
+    /// What to tell the window if the desktop became a light or a dark one. The widgets have that look then.
+    fn appearance_change(&mut self) -> Option<Event> {
+        let changes = crate::look::changes();
+        if changes == core::mem::replace(&mut self.appearance, changes) { return None; }
+        crate::look::follow();
+        Some(Event::AppearanceChanged { dark: crate::look::dark() })
     }
 
     /// Run `handler` on every queued event, without waiting. A serial counts as handled once
@@ -721,6 +736,7 @@ impl Window {
         if matches!(self.font_watcher.poll(), Ok(Some(_))) {
             events.push(Event::FontChanged);
         }
+        events.extend(self.appearance_change());
         // Polling alone does not handle timer callbacks. Idle legacy pollers can
         // still acknowledge epochs when they have no timer or animation work.
         let _ = self.acknowledge_clock();

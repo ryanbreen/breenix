@@ -286,6 +286,8 @@ pub struct Runner<'a, A: App> {
     others: Vec<u32>,
     resize: Option<(u32, u32)>,
     fonts_changed: bool,
+    /// Lay the app out again, as for another look.
+    anew: bool,
     /// Whether the tree had a reader at the last frame.
     read: bool,
     shape: Followed,
@@ -306,6 +308,7 @@ impl<'a, A: App> Runner<'a, A> {
             others: Vec::new(),
             resize: None,
             fonts_changed: false,
+            anew: false,
             read: false,
             shape: Followed::default(),
         }
@@ -479,6 +482,10 @@ impl<'a, A: App> Runner<'a, A> {
                 self.fonts_changed = true;
                 Handled::Redraw
             }
+            Event::AppearanceChanged { .. } => {
+                self.anew = true;
+                Handled::Redraw
+            }
             Event::Timer { id, missed } => self.send(&UiEvent::Timer { id: *id, missed: *missed }),
             _ => Handled::NoChange,
         }
@@ -523,7 +530,7 @@ impl<'a, A: App> Runner<'a, A> {
         if fonts {
             self.load_fonts(win);
         }
-        if resized || fonts {
+        if core::mem::take(&mut self.anew) || resized || fonts {
             self.ui.resized(win.width(), win.height());
             self.layout();
         }
