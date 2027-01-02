@@ -66,7 +66,7 @@ fn folded_intent_batches_small_tiles_within_the_work_limit() {
     let page = plans.into_iter().next().unwrap();
     let area = page.picture[2..].iter().map(|&side| u64::from(side)).product::<u64>();
     let streams = super::intent::streams(resources.picture, resources.mode, 1, 2, page).unwrap();
-    let pixels_per_stream = (abi::limits::WORK - 2 * abi::limits::PASS) / abi::draw::steps(abi::pipeline::NEAREST_SCALED).unwrap();
+    let pixels_per_stream = (abi::limits::WORK - 2 * abi::limits::PASS) / abi::stream::steps(abi::pipeline::NEAREST_SCALED, false).unwrap();
     // One backdrop and the minimum number of streams for this page's uniform tiles.
     assert_eq!(streams.len() as u64, 1 + area.div_ceil(pixels_per_stream));
     for words in streams {

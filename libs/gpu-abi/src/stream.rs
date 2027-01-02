@@ -26,22 +26,34 @@ pub mod error {
     pub const BAD_PROBE: u32 = 18;
 }
 
-/// The steps of work of one pixel of a pipeline (of a texel for `BOX_FILTER`, and of a crossing for `COVERAGE_SPANS`): what
-/// BreenGL's other systems count, or more where VirGL was measured to take longer, so that no stream that the limits let
-/// through comes near the watchdog's time (`docs/gui/gpu-abi.md`).
-pub fn steps(pipe: u32) -> Option<u64> {
+/// The steps of work of one pixel of a pipeline (of a texel for `BOX_FILTER`, and of a crossing for `COVERAGE_SPANS`), so that
+/// no stream that the limits let through comes near the watchdog's time (`docs/gui/gpu-abi.md`).
+///
+/// With [`profile::PAINTS`](crate::profile::PAINTS) the device is VirGL, which was measured: it is what BreenGL's other
+/// systems count, or more where VirGL takes longer. The other devices were not measured, and have estimates that are high.
+pub fn steps(pipe: u32, paints: bool) -> Option<u64> {
+    use pipeline as p;
+    let shared = crate::draw::steps(pipe);
     match pipe {
-        pipeline::GRADIENT_V => Some(32),
-        pipeline::BITMAP_TEXT | pipeline::LINE => Some(8),
-        _ => crate::draw::steps(pipe),
+        p::GRADIENT_V if paints => Some(32),
+        p::BITMAP_TEXT | p::LINE if paints => Some(8),
+        _ if paints => shared,
+        p::OVER | p::OVER_STRAIGHT => Some(128),
+        p::COVERAGE | p::BITMAP_TEXT => Some(256),
+        p::BOX_FILTER => Some(512),
+        p::CIRCLE_FILL | p::CIRCLE_OUTLINE => Some(2048),
+        p::ROUNDED_RECT | p::TRIANGLE => Some(4096),
+        p::COPY_SCALED | p::NEAREST_SCALED | p::LINE | p::COVERAGE_SPANS => Some(8192),
+        p::GRADIENT_V => Some(32_768),
+        _ => shared,
     }
 }
-/// What a rectangle counts beside that for each texel or crossing of its deepest pixel, for the same reason: a host's GPU
-/// waits for one of them before it comes to the next.
-pub fn depth(pipe: u32) -> u64 {
+/// What a rectangle counts beside that for each texel or crossing of its deepest pixel: the GPU of VirGL's host waits for one
+/// of them before it comes to the next. The estimates of the other devices have room for it.
+pub fn depth(pipe: u32, paints: bool) -> u64 {
     match pipe {
-        pipeline::BOX_FILTER => 32,
-        pipeline::COVERAGE_SPANS => 2048,
+        pipeline::BOX_FILTER if paints => 32,
+        pipeline::COVERAGE_SPANS if paints => 2048,
         _ => 0,
     }
 }
@@ -54,10 +66,10 @@ impl<const PAINTS: bool> shared::Rules for Breenix<PAINTS> {
     const PIXEL: u64 = limits::PIXEL;
     const PAINTS: bool = PAINTS;
     fn steps(pipe: u32) -> Option<u64> {
-        steps(pipe)
+        steps(pipe, PAINTS)
     }
     fn depth(pipe: u32) -> u64 {
-        depth(pipe)
+        depth(pipe, PAINTS)
     }
     const PIPELINES: u32 = if PAINTS { pipeline::COUNT } else { pipeline::SHARED };
     const OWN_PIPELINE: Option<u32> = Some(pipeline::PROBE_INT);

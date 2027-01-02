@@ -2840,11 +2840,13 @@ fn font_parser_work_bound() -> CaseResult {
     ensure(bitmap.coverage[512 * 1_024 + 512] == 255 && bitmap.coverage[0] == 0, "7", "the square rasterized to the wrong coverage")?;
     ensure((8_192..=214_084).contains(&steps),"7",format!("gpu-text: square took {steps} CPU crossing steps; bound is [8192,214084]"))?;
     let gpu_after=crate::gpu_checks::counters().cite("7")?;
-    // 1022 interior rows, 16 crossings per row, 1024 pixels per row; one scratch copy per pixel.
-    const EXPECTED:u64=8192*(1024*1024+1024*16*1022)+1024*1024;
-    ensure(EXPECTED==145_761_501_184,"7","independent square GPU formula is wrong")?;
-    ensure(gpu_after.work_estimate-gpu_before.work_estimate==EXPECTED,"7",
-        format!("gpu-text: square GPU work is {}; expected exactly {EXPECTED}, split across submissions below 2^31",gpu_after.work_estimate-gpu_before.work_estimate))?;
+    // 1022 interior rows, 16 crossings per row, 1024 pixels per row; one scratch copy per pixel. Where a device counts the
+    // deepest pixel of a rectangle once more, the square is two rectangles, of half a submission at most.
+    let paints=breengel_system::gpu::paints();
+    let each=breengel_system::gpu::abi::stream::steps(breengel_system::gpu::abi::pipeline::COVERAGE_SPANS,paints).expect("a pipeline of the catalogue");
+    let expected=each*(1024*1024+1024*16*1022)+1024*1024+2*16*breengel_system::gpu::abi::stream::depth(breengel_system::gpu::abi::pipeline::COVERAGE_SPANS,paints);
+    ensure(gpu_after.work_estimate-gpu_before.work_estimate==expected,"7",
+        format!("gpu-text: square GPU work is {}; expected exactly {expected}, split across submissions below 2^31",gpu_after.work_estimate-gpu_before.work_estimate))?;
     let mut corpus = Vec::new();
     for entry in corpus_index().cite("10")? {
         let file = read_file(&format!("{CORPUS_DIR}/{}", entry.file)).cite("10")?;

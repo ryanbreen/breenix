@@ -28,7 +28,7 @@ pub fn context_create() -> CaseResult {
     // each profile-only `probe_int` routine's pair waits for that routine's first PROBE
     // (gpu-abi.md, CONTEXT_CREATE and COUNTERS; ruling 33, #1725; ruling 48).
     let probe = c.pipelines & 1 << pipeline::PROBE_INT != 0;
-    let programs = 2 * (c.pipelines & !(1 << pipeline::PROBE_INT)).count_ones() as u64;
+    let programs = 2 * (c.pipelines & gpu::abi::context_flags::ALL).count_ones() as u64;
     // Use a late catalogue pipeline so this draw creates programs before its warm-up step.
     let mut first = scene(t, GREEN, &[]);
     let mut params = [0; 16];

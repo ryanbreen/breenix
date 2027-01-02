@@ -709,6 +709,10 @@ The check is BreenGL's own module (`libs/gpu-abi/src/breengel`), which its other
 - One pixel of one instance may take 2²⁰ steps, where BreenGL allows 2²²: VirGL needs the smaller limit, which is about a
   `box_filter` that puts 512 × 511 texels into one pixel. A picture that shrinks by more is shrunk in two steps, as
   `libgfx` does. This limit counts by BreenGL's prices.
+- The table holds for VirGL, the device with `PAINTS`. The others were not measured, and keep estimates that are high: `over` and
+  `over_straight` 128, `coverage` and `bitmap_text` 256, `circle_fill` and `circle_outline` 2,048, `rounded_rect` and `triangle`
+  4,096, `copy_scaled`, `nearest_scaled`, and `line` 8,192, `gradient_v` 32,768, `coverage_spans` 8,192 and as many for each
+  crossing, and `box_filter` 16,384 and 512 for each texel. Nothing counts for the deepest pixel there.
 - `gradient_v` counts 32 here and 4 there, `line` and `bitmap_text` count 8 and 2, and only here does a rectangle count its
   deepest pixel once more. VirGL was measured to take so much longer for them than BreenGL's other device does. The prices of
   `PAINT`, of `CLIP`, and of the other pipelines hold on VirGL. `stream::steps` and `stream::depth` say these numbers to

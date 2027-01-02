@@ -23,6 +23,7 @@ fn main() {
             costs::pipelines(number(1, 2048) as u32);
             costs::painted(number(1, 2048) as u32);
         }
+        Some("first") => costs::first(),
         Some("costliest") => { costs::costliest(number(1, 2048) as u32, words.get(2).map(String::as_str)); }
         Some("strangers") => {
             let check = |words: &[u32], world: &streams::World| stream::validate_paints(words, world).map(drop);
@@ -30,7 +31,7 @@ fn main() {
             println!("{}", streams::strangers(all));
         }
         _ => {
-            eprintln!("usage: paints-probe pixels|costliest|strangers ...");
+            eprintln!("usage: paints-probe pixels|first|costliest|strangers ...");
             std::process::exit(2);
         }
     }

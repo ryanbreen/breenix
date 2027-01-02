@@ -226,7 +226,7 @@ fn the_estimate_charges_what_the_copies_take() {
         let sizes = copied(&words);
         assert_eq!(sizes.len() as u64, plan.shared);
         let sizes = sizes.concat();
-        let charged = plan.estimate - plan.area * draw::steps(pipeline::OVER).unwrap();
+        let charged = plan.estimate - plan.area * stream::steps(pipeline::OVER, false).unwrap();
         assert_eq!(sizes.iter().sum::<u64>(), charged, "{pairs} pairs");
         sizes
     };
@@ -247,7 +247,7 @@ fn a_draw_that_a_pass_has_no_room_for_is_copied_with_the_next_ones() {
     over(&mut words, &[instance([1, 1, 513, 513], 0, false)]);
     let plan = stream::validate(&words[..], &Wide).unwrap();
     let sizes = copied(&words);
-    let charged = plan.estimate - 63 - (plan.area - 63) * draw::steps(pipeline::OVER).unwrap();
+    let charged = plan.estimate - 63 - (plan.area - 63) * stream::steps(pipeline::OVER, false).unwrap();
     assert_eq!(sizes, [vec![1], vec![512 * 512]]);
     assert_eq!((charged, plan.shared), (1 + 512 * 512, 2));
 }
