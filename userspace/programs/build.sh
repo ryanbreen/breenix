@@ -73,6 +73,11 @@ PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 [ -e "$PROJECT_ROOT/userland/Cargo.toml" ] || "$PROJECT_ROOT/scripts/lanes.py" wonderland >&2
 [ -e "$PROJECT_ROOT/guskit/app/Cargo.toml" ] || "$PROJECT_ROOT/scripts/lanes.py" guskit >&2
 [ -e "$PROJECT_ROOT/breengel/Cargo.toml" ] || "$PROJECT_ROOT/scripts/lanes.py" breengel >&2
+# A pull that brings another commit in breengel.toml leaves the checkout where it was.
+BREENGEL_NAMED=$(sed -n 's/^commit = "\(.*\)"$/\1/p' "$PROJECT_ROOT/breengel.toml")
+BREENGEL_THERE=$(git -C "$PROJECT_ROOT/breengel" rev-parse HEAD 2>/dev/null) || BREENGEL_THERE=$BREENGEL_NAMED
+[ "$BREENGEL_THERE" = "$BREENGEL_NAMED" ] ||
+    echo "note: this builds with BreenGL $BREENGEL_THERE, and breengel.toml names $BREENGEL_NAMED (scripts/lanes.py breengel puts that one there)" >&2
 
 # One run of this script per checkout at a time. Each run rebuilds
 # libs/libbreenix-libc, and cargo republishes the uncleaned libc.a (with
