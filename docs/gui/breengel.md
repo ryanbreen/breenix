@@ -923,7 +923,7 @@ architecture only.
 | Op | Name | Argument (size) | Returns | Errors besides EFAULT and the authority table |
 |---|---|---|---|---|
 | 0 | `VERSION` | none (0) | 2 | — |
-| 1 | `CREATE` | `Create` (64) | 0 | EINVAL size or buffer count; EAGAIN past the window limit; ENOMEM against `RLIMIT_AS` |
+| 1 | `CREATE` | `Create` (64) | 0 | EINVAL size or buffer count; EAGAIN past the window limit; EMFILE past the process's 256 graphics handles; ENOMEM against `RLIMIT_AS` |
 | 2 | `DESTROY` | `WinId` (8) | 0 | ENOENT stale id |
 | 3 | `REGISTER` | `Title` (24) | 0 | EINVAL title; ENOENT |
 | 4 | `SET_TITLE` | `Title` (24) | 0 | EINVAL title; ENOENT |

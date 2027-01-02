@@ -119,7 +119,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use gpu_abi::errno::{EAGAIN, EDQUOT, EFAULT, EINTR, EINVAL, EIO, ENODEV, ENOMEM, ENOSYS, ESTALE, ETIMEDOUT};
+use gpu_abi::errno::{EAGAIN, EDQUOT, EFAULT, EINTR, EINVAL, EIO, EMFILE, ENODEV, ENOMEM, ENOSYS, ESTALE, ETIMEDOUT};
 use gpu_abi::stream::{self, Resolver, TargetInfo};
 use gpu_abi::{self as abi, readback_reason, capability, fence_status, format, kind, limits, record, test_point, Plain};
 
@@ -1295,7 +1295,7 @@ impl Core {
     fn reserve_handle(&mut self, tgid: u64) -> Result<(), i64> {
         let p = self.procs.get_mut(&tgid).ok_or(EIO)?;
         if p.resources.len() >= RESOURCE_QUOTA {
-            return Err(EAGAIN);
+            return Err(EMFILE);
         }
         p.resources.try_reserve(1).map_err(|_| ENOMEM)
     }
@@ -4030,7 +4030,7 @@ fn op_resource_create(arg: u64, len: u64) -> Result<u64, i64> {
     let (id, quota_charge) = with_core(|c| {
         let p = c.procs.get_mut(&tgid).ok_or(EIO)?;
         if p.resources.len() >= RESOURCE_QUOTA {
-            return Err(EAGAIN);
+            return Err(EMFILE);
         }
         p.resources.try_reserve(1).map_err(|_| ENOMEM)?;
         let q = QuotaCharge::try_new(&p.quota, charge, false).ok_or(ENOMEM)?;
