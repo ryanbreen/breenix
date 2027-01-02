@@ -2,7 +2,7 @@
 //! does to a system call (`process::seccomp` has the filters and the sources;
 //! `docs/users/seccomp.md` lists what is a stub).
 
-use super::errno::{EINVAL, EOPNOTSUPP};
+use super::errno::{EINVAL, EOPNOTSUPP, ESRCH};
 use super::userptr::{copy_from_user, read_user_bytes};
 use super::SyscallResult;
 use crate::process::privilege::{self, Operation};
@@ -14,6 +14,11 @@ use crate::task::thread::current_thread_signals;
 /// seccomp(2)'s operations.
 const SET_MODE_FILTER: u32 = 1;
 const GET_ACTION_AVAIL: u32 = 2;
+/// SECCOMP_FILTER_FLAG_TSYNC: give the filters to the process's other threads
+/// too, or to none. SECCOMP_FILTER_FLAG_TSYNC_ESRCH: when one cannot take them,
+/// fail with ESRCH and not with that thread's number.
+const FLAG_TSYNC: u32 = 1;
+const FLAG_TSYNC_ESRCH: u32 = 16;
 /// SECCOMP_FILTER_FLAG_SPEC_ALLOW: do not turn the Speculative Store Bypass
 /// mitigation on for the thread. Breenix does not have that mitigation, so the
 /// flag asks for what is already so.
@@ -34,12 +39,14 @@ struct UserProgram {
 
 /// seccomp(operation, flags, args). These are stubs, and fail with the error
 /// the page gives for an operation or a flag the kernel does not know, EINVAL:
-/// SECCOMP_SET_MODE_STRICT, SECCOMP_GET_NOTIF_SIZES, and the filter flags TSYNC,
-/// LOG, NEW_LISTENER, TSYNC_ESRCH, and WAIT_KILLABLE_RECV. The operation and
-/// the flags are unsigned ints: only their low 32 bits.
+/// SECCOMP_SET_MODE_STRICT, SECCOMP_GET_NOTIF_SIZES, and the filter flags LOG,
+/// NEW_LISTENER, and WAIT_KILLABLE_RECV. The operation and the flags are
+/// unsigned ints: only their low 32 bits.
 pub fn sys_seccomp(operation: u64, flags: u64, args: u64) -> SyscallResult {
     result(match (operation as u32, flags as u32) {
-        (SET_MODE_FILTER, 0 | FLAG_SPEC_ALLOW) => install(args),
+        (SET_MODE_FILTER, flags) if flags & !(FLAG_TSYNC | FLAG_TSYNC_ESRCH | FLAG_SPEC_ALLOW) == 0 => {
+            install(args, flags)
+        }
         (GET_ACTION_AVAIL, 0) => copy_from_user(args as *const u32).and_then(|action| {
             if has_action(action) { Ok(0) } else { Err(EOPNOTSUPP as u64) }
         }),
@@ -51,7 +58,7 @@ pub fn sys_seccomp(operation: u64, flags: u64, args: u64) -> SyscallResult {
 /// filter mode only: strict mode is a stub, EINVAL.
 pub fn prctl(option: u32, mode: u64, program: u64) -> Option<SyscallResult> {
     Some(result(match (option, mode) {
-        (PR_SET_SECCOMP, MODE_FILTER) => install(program),
+        (PR_SET_SECCOMP, MODE_FILTER) => install(program, 0),
         (PR_SET_SECCOMP, _) => Err(EINVAL as u64),
         (PR_GET_SECCOMP, _) => {
             Ok(if current_thread_signals().is_some_and(|thread| thread.entry.count() != 0) { MODE_FILTER } else { 0 })
@@ -71,7 +78,8 @@ fn result(r: Result<u64, u64>) -> SyscallResult {
 /// no_new_privs or privilege (EACCES otherwise): without either, a set-user-ID
 /// program would run with system calls that fail as its caller chose. Each
 /// instruction is read from user memory once, and the copy is what is checked.
-fn install(at: u64) -> Result<u64, u64> {
+/// With FLAG_TSYNC the process's other threads get the caller's filters as well.
+fn install(at: u64, flags: u32) -> Result<u64, u64> {
     let program: UserProgram = copy_from_user(at as *const UserProgram)?;
     let len = usize::from(program.len);
     let mut compiler = Compiler::new(len).map_err(|errno| errno as u64)?;
@@ -91,8 +99,30 @@ fn install(at: u64) -> Result<u64, u64> {
         done += some.len();
     }
     let program = compiler.finish().map_err(|errno| errno as u64)?;
-    let thread = current_thread_signals().ok_or(super::errno::ESRCH as u64)?;
-    thread.entry.add(program).map_err(|errno| errno as u64)?;
+    let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
+    let mut guard = crate::process::manager();
+    let manager = guard.as_mut().ok_or(ESRCH as u64)?;
+    let (pid, row) = manager.find_process_by_thread(tid).ok_or(ESRCH as u64)?;
+    let (caller, promised) = (row.signals.thread.clone(), row.cred.no_new_privs);
+    let group = (flags & FLAG_TSYNC != 0).then(|| row.thread_group_id.unwrap_or(pid.as_u64()));
+    // A new thread is made, and its row inserted, within one hold of
+    // PROCESS_MANAGER (`syscall::clone`), and each filter is installed in one.
+    // So the threads seen here are all there are, with the filters they have.
+    let diverged = group.and_then(|group| {
+        manager.group_rows(group).find(|row| row.id != pid && !row.signals.thread.entry.can_follow(&caller.entry))
+    });
+    if let Some(row) = diverged {
+        let number = crate::task::thread::current_pid_ns().number(row.id);
+        return if flags & FLAG_TSYNC_ESRCH != 0 { Err(ESRCH as u64) } else { Ok(number) };
+    }
+    caller.entry.add(program).map_err(|errno| errno as u64)?;
+    if let Some(group) = group {
+        for row in manager.group_rows_mut(group).filter(|row| row.id != pid) {
+            row.signals.thread.entry.follow(&caller.entry);
+            // What let the caller install the filter holds for each thread with it.
+            row.cred.no_new_privs |= promised;
+        }
+    }
     Ok(0)
 }
 

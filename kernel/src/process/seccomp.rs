@@ -432,9 +432,9 @@ pub struct EntryHook {
     /// entry tests this one word, and is done with the hook while it is 0.
     work: AtomicU32,
     /// The newest filter, one strong reference to it, or null. It is replaced
-    /// only by a filter whose chain holds it (`add`), so what it has pointed
-    /// to stays allocated until the hook goes or the thread has (`release`).
-    /// Only the thread itself reads through it.
+    /// only by a filter whose chain holds it (`add`, `follow`), so what it has
+    /// pointed to stays allocated until the hook goes or the thread has
+    /// (`release`). Only the thread itself reads through it.
     newest: AtomicPtr<Filter>,
     /// How many filters there are, for any reader. It outlasts them.
     count: AtomicU32,
@@ -495,7 +495,8 @@ impl EntryHook {
     }
 
     /// Install `program` ahead of the thread's filters: ENOMEM without
-    /// memory, or past `MAX_TOTAL`.
+    /// memory, or past `MAX_TOTAL`. The caller holds PROCESS_MANAGER, as each
+    /// that puts a filter into a hook does.
     pub fn add(&self, program: Program) -> Result<(), i32> {
         let older = self.shared();
         let len = program.0.len();
@@ -507,12 +508,12 @@ impl EntryHook {
         let count = older.as_ref().map_or(0, |filter| filter.count) + 1;
         let filter = Filter { program, older, count, cost: held + len + FILTER_COST };
         let filter = Arc::into_raw(Arc::try_new(filter).map_err(|_| ENOMEM)?).cast_mut();
-        // Only the thread itself installs a filter, so this has no rival. Were
-        // that to change, this must not drop a filter it has not chained.
+        // PROCESS_MANAGER keeps rivals away. Were that to change, this must not
+        // drop a filter it has not chained.
         match self.newest.compare_exchange(before, filter, Ordering::AcqRel, Ordering::Acquire) {
             Ok(before) => {
-                self.work.fetch_or(FILTERED, Ordering::Relaxed);
                 self.count.store(count, Ordering::Relaxed);
+                self.work.fetch_or(FILTERED, Ordering::Release);
                 if !before.is_null() {
                     // SAFETY: the hook's own reference to the filter it held.
                     // The new filter holds another, so the older one stays.
@@ -525,6 +526,35 @@ impl EntryHook {
                 drop(unsafe { Arc::from_raw(filter) });
                 Err(ENOMEM)
             }
+        }
+    }
+
+    /// Whether this thread can take the filters of `caller`, which is the running
+    /// thread's hook: it has none, or those that `caller` has had too. The caller
+    /// holds PROCESS_MANAGER.
+    pub fn can_follow(&self, caller: &Self) -> bool {
+        // Compared and not read: it is another thread's.
+        let newest = self.newest.load(Ordering::Acquire).cast_const();
+        newest.is_null()
+            || caller.newest().is_some_and(|filter| filter.chain().any(|older| core::ptr::eq(older, newest)))
+    }
+
+    /// Give this thread the filters of `caller`, the running thread's hook, from
+    /// its next system call on. It `can_follow`, by the same hold of
+    /// PROCESS_MANAGER. The thread may be running its filters now: what it reads
+    /// is in the chain that it gets.
+    pub fn follow(&self, caller: &Self) {
+        let Some(filter) = caller.shared() else {
+            return;
+        };
+        let count = filter.count;
+        let before = self.newest.swap(Arc::into_raw(filter).cast_mut(), Ordering::AcqRel);
+        self.count.store(count, Ordering::Relaxed);
+        self.work.fetch_or(FILTERED, Ordering::Release);
+        if !before.is_null() {
+            // SAFETY: the hook's own reference to the filter it held. The chain
+            // that replaced it holds another.
+            drop(unsafe { Arc::from_raw(before) });
         }
     }
 
@@ -558,7 +588,8 @@ impl EntryHook {
     /// # Safety
     ///
     /// The thread has run for the last time: no call that reads the filters
-    /// (`verdict`, `add`, `for_child`) is under way or follows.
+    /// (`verdict`, `add`, `for_child`, `can_follow` and `follow` as the caller) is
+    /// under way or follows.
     pub unsafe fn release(&self) {
         let newest = self.newest.swap(core::ptr::null_mut(), Ordering::AcqRel);
         if !newest.is_null() {
@@ -828,6 +859,34 @@ mod tests {
         assert_eq!((Arc::strong_count(&newest), Arc::strong_count(&first)), (1, 2));
         drop(newest);
         assert_eq!(Arc::strong_count(&first), 1);
+    }
+
+    /// SECCOMP_FILTER_FLAG_TSYNC: another thread takes the caller's filters when
+    /// its own are among them, and keeps what it has when they are not.
+    #[test]
+    fn a_thread_follows_one_whose_filters_hold_its_own() {
+        let caller = hook(&[RET_ALLOW, RET_ERRNO | 5]);
+        let (bare, before) = (EntryHook::default(), caller.for_child());
+        let older = before.shared().unwrap();
+        let other = hook(&[RET_ALLOW]);
+        caller.add(returns(RET_ERRNO | 6)).unwrap();
+        let ahead = caller.for_child();
+        ahead.add(returns(RET_ALLOW)).unwrap();
+        assert!(!other.can_follow(&caller) && !ahead.can_follow(&caller));
+        assert!(!before.can_follow(&EntryHook::default()) && bare.can_follow(&EntryHook::default()));
+        for thread in [&bare, &before, &caller.for_child()] {
+            assert!(thread.can_follow(&caller));
+            thread.follow(&caller);
+            assert!(thread.armed());
+            assert_eq!((answer(thread), thread.count()), (Verdict::Errno(6), 3));
+        }
+        // What the second thread was reading is held by the chain it has now:
+        // this test, and the newest filter.
+        assert_eq!(Arc::strong_count(&older), 2);
+        drop((caller, bare, ahead));
+        assert_eq!(answer(&before), Verdict::Errno(6));
+        drop(before);
+        assert_eq!(Arc::strong_count(&older), 1);
     }
 
     /// A pidfd keeps the hook of a thread that has gone, and not its filters (#4515).

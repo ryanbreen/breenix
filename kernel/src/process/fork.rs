@@ -476,6 +476,9 @@ pub fn copy_process_state(parent_process: &Process, child_process: &mut Process)
     // address space was built with them, and replacing them here would leave
     // it enforcing other limits than the row reports (#3375 review).
     child_process.signals.follow_dispositions(&parent_process.signals);
+    // Another thread may have given the forking one its filters meanwhile
+    // (SECCOMP_FILTER_FLAG_TSYNC), and the child has those as well.
+    child_process.signals.thread.entry.follow(&parent_process.signals.thread.entry);
     child_process.persona = parent_process.persona;
 
     // Verify/correct process group and session IDs.
