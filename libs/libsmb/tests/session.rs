@@ -281,6 +281,64 @@ fn encryption_required_by_tree_or_session_wraps_outgoing_requests() {
     }
 }
 
+/// The parts of a message with several, each with its padding.
+fn parts(mut message: &[u8]) -> Vec<&[u8]> {
+    let mut parts = Vec::new();
+    loop {
+        let next = u32::from_le_bytes(message[20..24].try_into().unwrap()) as usize;
+        if next == 0 {
+            parts.push(message);
+            return parts;
+        }
+        let (part, rest) = message.split_at(next);
+        parts.push(part);
+        message = rest;
+    }
+}
+/// MS-SMB2 3.2.4.1.4 and 3.2.5.1.9: requests about one file in one message, each
+/// signed with its padding, and their responses in one.
+#[test]
+fn requests_about_one_file_go_in_one_message() {
+    for encrypt in [false, true] {
+        let (mut s, keys) = authenticated(DialectCap::Default, 0);
+        connect(&mut s, &keys, encrypt);
+        let c2s = Transform::new(Cipher::Aes128Gcm, keys.encryption, 9, [0; 3]);
+        let mut s2c = Transform::new(Cipher::Aes128Gcm, keys.decryption, 9, [4, 5, 6]);
+        let read = ReadRequest { file_id: FileId::NONE, offset: 0, length: 3 };
+        let wire = s.build_related([Request::Read(read), Request::Flush(FileId::NONE)]).unwrap();
+        let sent = if encrypt { c2s.decrypt(&wire).unwrap() } else { wire };
+        let sent = parts(&sent);
+        assert_eq!(sent.len(), 2);
+        for (at, part) in sent.iter().enumerate() {
+            let header = SyncHeader::decode(part).unwrap();
+            assert_eq!((header.message_id, header.tree_id, header.session_id), (4 + at as u64, 7, 9));
+            assert_eq!(header.flags & 4 != 0, at == 1, "only the second is about the file of another");
+            assert!(encrypt || verify(&keys.signing, part));
+        }
+        assert_eq!(sent[0].len() % 8, 0);
+
+        let mut first = response(8, 4, 7, 1, READ);
+        first.resize(first.len().next_multiple_of(8), 0);
+        let length = first.len() as u32;
+        first[20..24].copy_from_slice(&length.to_le_bytes());
+        let mut second = response(7, 5, 7, 1, &[4, 0, 0, 0]);
+        if !encrypt {
+            sign(&keys.signing, &mut first).unwrap();
+            sign(&keys.signing, &mut second).unwrap();
+            let mut forged = first.clone();
+            forged[82] ^= 1;
+            assert!(s.consume_related(&[forged, second.clone()].concat()).is_err());
+        }
+        let answer = [first, second].concat();
+        let answer = if encrypt { s2c.encrypt(&answer).unwrap() } else { answer };
+        assert!(s.consume(&answer).is_err(), "one response was asked for");
+        let answers = s.consume_related(&answer).unwrap();
+        assert_eq!(answers.len(), 2);
+        assert_eq!(answers[0].decode(ReadResponse::decode).unwrap().data, b"abc");
+        assert_eq!((answers[1].header.command, answers[1].header.status), (7, 0));
+    }
+}
+
 #[test]
 fn smb302_validate_mismatch_ends_session_and_match_unlocks_io() {
     for mismatch in [None, Some(112), Some(116), Some(132), Some(134)] {

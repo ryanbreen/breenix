@@ -6,6 +6,7 @@ use libgfx::surface::Surface;
 use libgfx::ttf_font::{self, CachedFont};
 use libgfx::{bitmap_font, shapes};
 
+use super::faces::{Faces, Pick};
 use super::paint::{Look, Paint};
 use super::selection::Selection;
 
@@ -53,7 +54,7 @@ impl TermEmu {
     /// under them, and the cursor. A cell is drawn only when it lies inside the clip area, edge to edge.
     /// The rest of `area` around `grid` takes the terminal's background.
     pub fn render(&mut self, fb: &mut Surface, area: Rect, grid: Rect, cell_w: usize, cell_h: usize,
-                  font_size: f32, bitmap_height: bitmap_font::RasterHeight, ttf: Option<&mut CachedFont>) {
+                  font_size: f32, bitmap_height: bitmap_font::RasterHeight, ttf: Option<&mut CachedFont>, faces: &mut Faces) {
         if !self.dirty { return; }
         self.dirty = false;
         let (x_off, y_off) = (grid.x as usize, grid.y as usize);
@@ -72,8 +73,13 @@ impl TermEmu {
                 shapes::fill_rect(fb, x, y, x1 - x, y1 - y, color(self.background()));
             }
         }
-        let changed = self.paint.changes(&self.vt, &self.selection, look, geometry);
+        let mut changed = self.paint.changes(&self.vt, &self.selection, look, geometry);
         if !changed.iter().any(|&cell| cell) { return; }
+        // A wide character is drawn across its two cells, so neither is painted without the other.
+        let wide = |col: usize, row: usize| col + 1 < cols && self.vt.view_text_char(col + 1, row).is_none();
+        for at in 0..changed.len() {
+            if (changed[at] || changed.get(at + 1) == Some(&true)) && wide(at % cols, at / cols) { changed[at..at + 2].fill(true); }
+        }
         let cursor = look.cursor(&self.vt).filter(|cursor| cursor.at.0 < cols && cursor.at.1 < rows);
         // A cell under a cursor that is a block has its colour behind it, and hidden text stays hidden.
         let colors = |col: usize, row: usize| {
@@ -106,12 +112,37 @@ impl TermEmu {
                 let (x, y) = corner(col, row);
                 ttf_font::CellGlyph { ch, x, y, fg: color(colors(col, row).0) }
             };
-            let (slanted, upright): (Vec<_>, Vec<_>) = glyphs.partition(|&at| cell(at).italic());
-            let own = |places: Vec<(usize, usize)>| places.into_iter().map(|at| glyph(cell(at).display_char(), at)).collect::<Vec<_>>();
+            // The cells of each font and slant, which are drawn together.
+            let mut drawings: Vec<(Pick, Vec<(usize, usize)>)> = Vec::new();
+            for at in glyphs {
+                let (cell, ch) = (cell(at), cell(at).display_char());
+                let pick = faces.pick(ch, cell.bold, cell.italic(), ch.is_ascii() || font.glyph_index(ch) != 0);
+                match drawings.iter_mut().find(|drawing| drawing.0 == pick) {
+                    Some(drawing) => drawing.1.push(at),
+                    None => drawings.push((pick, vec![at])),
+                }
+            }
             fb.push_clip(libgfx::surface::Rect::new(x_off as i32, y_off as i32,
                 (max_x - x_off) as i32, (max_y - y_off) as i32));
-            ttf_font::draw_cells(fb, font, &own(upright), font_size, cell_w, cell_h);
-            ttf_font::draw_cells_slanted(fb, font, &own(slanted), font_size, cell_w, cell_h);
+            let baseline = |font: &CachedFont| (font.metrics(font_size).ascender + 0.5) as i32;
+            let own_baseline = baseline(font);
+            for (pick, places) in drawings {
+                let Some(font) = (match pick.face { Some(face) => faces.font(face), None => Some(&mut *font) }) else { continue };
+                if pick.is_guest() {
+                    let down = own_baseline - baseline(font);
+                    for at in places {
+                        let (place, room) = (glyph(cell(at).display_char(), at), cell_w << usize::from(wide(at.0, at.1)));
+                        let pen = font.font().centered(place.ch, font_size, room).unwrap_or(0);
+                        fb.push_clip(libgfx::surface::Rect::new(place.x, place.y, room as i32, cell_h as i32));
+                        ttf_font::draw_char(fb, font, place.ch, place.x + pen, place.y + down, font_size, place.fg);
+                        fb.pop_clip();
+                    }
+                    continue;
+                }
+                let places: Vec<_> = places.into_iter().map(|at| glyph(cell(at).display_char(), at)).collect();
+                let draw = if pick.slanted { ttf_font::draw_cells_slanted } else { ttf_font::draw_cells };
+                draw(fb, font, &places, font_size, cell_w, cell_h);
+            }
             for &(col, row) in &drawn {
                 let ((x, y), (fg, _)) = (corner(col, row), colors(col, row));
                 for &mark in self.vt.marks(cell((col, row))) {

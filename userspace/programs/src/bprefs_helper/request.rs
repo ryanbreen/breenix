@@ -7,9 +7,9 @@ use crate::timechange::TimeChange;
 use crate::timeconf::{self, MAX_SERVERS_TEXT};
 use crate::wire::{Op, MAX_FULL_NAME, MAX_LOGIN, MAX_SECRET, MIN_NEW_SECRET};
 
-/// The twelve operations, for the argument and the usage line.
-pub const OPS: [Op; 12] =
-    [Op::Password, Op::SetPassword, Op::AddUser, Op::RemoveUser, Op::SetAdmin, Op::Interface, Op::Dns, Op::Hostname, Op::Zone, Op::NetworkTime, Op::Time, Op::Hours];
+/// The operations, for the argument and the usage line.
+pub const OPS: [Op; 13] =
+    [Op::Password, Op::SetPassword, Op::AddUser, Op::RemoveUser, Op::SetAdmin, Op::Interface, Op::Dns, Op::Hostname, Op::Zone, Op::NetworkTime, Op::Time, Op::Hours, Op::Appearance];
 /// The largest request: add-user's five fields at their limits. The network,
 /// date, and time operations' fields are shorter (an interface request is at
 /// most 24 bytes of lengths, a password, and 66 bytes of values; a
@@ -24,9 +24,10 @@ pub fn op(name: &[u8]) -> Option<Op> {
 
 impl Op {
     /// Whether a caller other than root gives their password. How times are
-    /// written does no harm, so an administrator changes it with one press.
+    /// written and how the desktop looks do no harm, so an administrator
+    /// changes them with one press.
     pub fn needs_password(self) -> bool {
-        self != Op::Hours
+        !matches!(self, Op::Hours | Op::Appearance)
     }
 }
 
@@ -44,7 +45,7 @@ pub struct Request<'a> {
     pub admin: bool,
     /// For `Interface`, `Dns`, and `Hostname`: the checked values.
     pub network: Option<Change>,
-    /// For `Zone`, `NetworkTime`, `Time`, and `Hours`: the checked values.
+    /// For `Zone`, `NetworkTime`, `Time`, `Hours`, and `Appearance`: the checked values.
     pub time: Option<TimeChange>,
 }
 
@@ -183,6 +184,14 @@ pub fn parse(op: Op, input: &[u8]) -> Result<Request<'_>, &'static str> {
                 _ => return Err("times have 12 or 24 hours"),
             };
             request.time = Some(TimeChange::Hours24(on));
+        }
+        Op::Appearance => {
+            let light = match f[1] {
+                b"light" => true,
+                b"dark" => false,
+                _ => return Err("the desktop is light or dark"),
+            };
+            request.time = Some(TimeChange::Light(light));
         }
     }
     Ok(request)

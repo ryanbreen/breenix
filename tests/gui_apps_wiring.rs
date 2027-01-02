@@ -6,7 +6,8 @@ fn gui_apps_cases_have_sessions_and_no_placeholder() {
     // Preferences adds 7 cases (#4367), its Network pane 3 more, and its Date & Time pane 6;
     // init-desktop moved to window-manager's session category when init desktop came to start
     // bdm's login screen. Collaboration has a join whose host is silent for a while.
-    assert_eq!(cases.len(), 90);
+    // Preferences changes the desktop's appearance in one.
+    assert_eq!(cases.len(), 91);
     for case in cases {
         assert!(case.contains(".session(libuitest::supervisor::serve)"), "missing session: {case}");
         assert!(!case.contains("pending::"), "placeholder: {case}");

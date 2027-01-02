@@ -63,7 +63,7 @@ self.scan = Some(Job::start("font-scan", move |worker| scan(&folder, worker))?);
 ```
 
 The closure can report parts done with `worker.progress(done, total)`, and should stop when
-`worker.cancelled()` is true. After each event, call `ui.poll_every` with `job::LOOK` while
+`worker.canceled()` is true. After each event, call `ui.poll_every` with `job::LOOK` while
 the job is `running()`, and turn it off when it is not. On `Poll`, take the result with
 `poll()`, which gives it once. After `cancel()`, or once the job is dropped, the result does not
 arrive, even if the work was already done. Do not cancel a write that must finish.

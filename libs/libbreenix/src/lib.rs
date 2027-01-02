@@ -58,6 +58,7 @@ pub mod io;
 pub mod etc_reconcile;
 pub mod memory;
 pub mod process;
+pub mod programs;
 pub mod pty;
 #[cfg(feature = "runtime")]
 pub mod runtime;

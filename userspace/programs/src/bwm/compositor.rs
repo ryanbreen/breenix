@@ -340,7 +340,7 @@ impl Compositor {
     }
 
     /// Fill the atlas with the shadows and border curves that each frame blends.
-    fn paint_atlas(&self) -> Result<(), String> {
+    pub fn paint_atlas(&self) -> Result<(), String> {
         let mut words = Vec::new();
         encode::begin(&mut words, self.atlas);
         for (colour, rects) in look::active().atlas(self.scale) {

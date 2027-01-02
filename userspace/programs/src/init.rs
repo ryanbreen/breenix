@@ -184,6 +184,9 @@ fn main() {
             eprintln!("[init] boot accounting: {error}");
         }
     }
+    if let Some(why) = older_programs().filter(|_| pid == 1 && !sequence_entry) {
+        println!("{why}");
+    }
     // Suite launches intentionally have test controls; the ordinary desktop still checks absence.
     if !matches!(mode.as_deref(), Some("suite" | "sequence")) {
         check_test_controls(pid);
@@ -760,6 +763,23 @@ fn run_trace_diag_probe_if_enabled() {
         Err(e) => {
             print!("[init] Warning: failed to start trace diag probe: {}\n", e);
         }
+    }
+}
+
+/// What to say when the kernel needs newer programs than this system has. An older kernel has no such number.
+fn older_programs() -> Option<String> {
+    let needed: u32 = std::fs::read_to_string("/proc/sys/kernel/breenix_programs").ok()?.trim().parse().ok()?;
+    let has = libbreenix::programs::PROGRAMS;
+    (has < needed).then(|| format!("[init] This system's programs are older than its kernel needs (generation {has}, and it needs {needed}), \
+        so some do not work, such as the desktop: install the programs that came with this kernel."))
+}
+
+/// Say above each login prompt that the desktop did not start, and why if that is known: a login terminal
+/// clears the screen, and with it what init printed there.
+fn greet_logins(why: Option<&str>) {
+    let text = format!("The desktop did not start.\n{}\n", why.map_or(String::new(), |why| format!("{}\n", why.trim_start_matches("[init] "))));
+    if let Err(error) = std::fs::create_dir_all("/run/issue.d").and_then(|()| std::fs::write("/run/issue.d/desktop.issue", text)) {
+        eprintln!("[init] login greeting: {error}");
     }
 }
 

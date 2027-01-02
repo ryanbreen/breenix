@@ -5,7 +5,7 @@ use super::suite_sched_needs::{cat_after_exec, in_child, read_text};
 use super::{as_account, exec, ok, read_all, refused, sc, wait, want, with_thread, Checked, A, EACCES, SIGKILL};
 use breenix_suite::suite::CaseResult;
 use libbreenix::io;
-use libbreenix::process::{self, ForkResult, PR_GET_SECCOMP, PR_SET_NO_NEW_PRIVS, PR_SET_SECCOMP};
+use libbreenix::process::{self, ForkResult, PR_GET_NO_NEW_PRIVS, PR_GET_SECCOMP, PR_SET_NO_NEW_PRIVS, PR_SET_SECCOMP};
 use libbreenix::signal::{sigaction, Sigaction};
 use libbreenix::syscall::nr;
 use std::time::{Duration, Instant};
@@ -15,6 +15,7 @@ const EFAULT: i64 = 14;
 const EINVAL: i64 = 22;
 const EOPNOTSUPP: i64 = 95;
 const EBADF: i64 = 9;
+const ESRCH: i64 = 3;
 const SIGSYS: i32 = 31;
 
 /// seccomp(2)'s operations and filter flags.
@@ -23,8 +24,10 @@ const SET_MODE_FILTER: u64 = 1;
 const GET_ACTION_AVAIL: u64 = 2;
 const GET_NOTIF_SIZES: u64 = 3;
 const FLAG_SPEC_ALLOW: u64 = 4;
-/// TSYNC, LOG, NEW_LISTENER, TSYNC_ESRCH, and WAIT_KILLABLE_RECV.
-const STUB_FLAGS: [u64; 5] = [1, 2, 8, 16, 32];
+const FLAG_TSYNC: u64 = 1;
+const FLAG_TSYNC_ESRCH: u64 = 16;
+/// LOG, NEW_LISTENER, and WAIT_KILLABLE_RECV.
+const STUB_FLAGS: [u64; 3] = [2, 8, 32];
 
 /// SECCOMP_RET_*.
 const KILL_PROCESS: u32 = 0x8000_0000;
@@ -312,6 +315,105 @@ pub(super) fn inherit() -> CaseResult {
         refused("getppid after a child's own filter", getppid(), 77)?;
         reports(&cat_after_exec("/proc/self/status")?, "2", "1")?;
         reports(&spawned_status()?, "2", "1")
+    })
+}
+
+/// What a thread says of itself: its number, its no_new_privs, its mode, and what
+/// getppid gives.
+type Seen = [i64; 4];
+
+/// Threads that ran before a filter was installed: each installs `own` first, and
+/// says what it has once `main` has run.
+fn with_running<T>(own: &[Option<u32>], main: impl FnOnce(&[i64]) -> T) -> Result<(T, Vec<Seen>), String> {
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let threads: Vec<_> = own.iter().enumerate().map(|(at, &own)| {
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let ready = ready_tx.clone();
+        let thread = std::thread::spawn(move || {
+            let installed = own.map_or(0, |value| set_nnp() | install(&on(nr::GETPPID, value)));
+            let tid = sc(nr::GETTID, &[]);
+            let _ = ready.send((at, tid, installed));
+            let _ = go_rx.recv();
+            [tid, prctl(PR_GET_NO_NEW_PRIVS, 0, 0), mode(), getppid()]
+        });
+        (go_tx, thread)
+    }).collect();
+    let mut tids = vec![0; own.len()];
+    for _ in own {
+        let (at, tid, installed) = ready_rx.recv().map_err(|e| format!("a thread did not start: {e}"))?;
+        want(installed == 0, format!("a thread's own filter gave {installed}"))?;
+        tids[at] = tid;
+    }
+    let done = main(&tids);
+    let mut seen = Vec::new();
+    for (go, thread) in threads {
+        let _ = go.send(());
+        seen.push(thread.join().map_err(|_| String::from("a thread panicked"))?);
+    }
+    Ok((done, seen))
+}
+
+/// SECCOMP_FILTER_FLAG_TSYNC and its ESRCH, as Linux 7.0 answered a probe.
+pub(super) fn tsync() -> CaseResult {
+    as_account(Some(A), || {
+        // A thread whose filter the caller does not have: no thread changes.
+        let parent = getppid();
+        let (answers, seen) = with_running(&[None, Some(ERRNO | 70)], |tids| {
+            let filter = on(nr::GETPPID, ERRNO | 77);
+            let refused = install_with(FLAG_TSYNC, &filter);
+            (set_nnp(), refused, install_with(FLAG_TSYNC, &filter), install_with(FLAG_TSYNC | FLAG_TSYNC_ESRCH, &filter), mode(), tids[1])
+        })?;
+        let (nnp, without, named, esrch, left, other) = answers;
+        ok("PR_SET_NO_NEW_PRIVS", nnp)?;
+        refused("TSYNC without no_new_privs", without, EACCES)?;
+        want(named == other, format!("TSYNC gave {named}, and the thread with a filter of its own is {other}"))?;
+        refused("TSYNC with TSYNC_ESRCH", esrch, ESRCH)?;
+        want(left == 0, "a TSYNC that failed left the caller a filter")?;
+        want(seen[0][1..] == [0, 0, parent], format!("a TSYNC that failed changed a thread: {:?}", seen[0]))?;
+        want(seen[1][1..] == [1, 2, -70], format!("a TSYNC that failed changed the other thread: {:?}", seen[1]))?;
+
+        // Threads with the older of the caller's two filters, and a process that the
+        // caller starts.
+        ok("a filter of the caller's alone", install_with(FLAG_TSYNC_ESRCH, &on(nr::GETPPID, ERRNO | 76)))?;
+        let (gave, seen) = with_running(&[None; 6], |_| install_with(FLAG_TSYNC | FLAG_SPEC_ALLOW, &on(nr::GETPPID, ERRNO | 77)))?;
+        ok("TSYNC", gave)?;
+        want(seen.iter().all(|seen| seen[1..] == [1, 2, -77]), format!("after TSYNC the threads have {seen:?}"))?;
+        reports(&read_text("/proc/self/status")?, "2", "2")?;
+        reports(&spawned_status()?, "2", "2")
+    })?;
+    // Threads that had none when the caller had none, among them one that forks
+    // without an end: each child has the filters that its parent has by then.
+    as_account(Some(A), || {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let forks = stop.clone();
+        let forker = std::thread::spawn(move || {
+            let mut done = 0;
+            while !forks.load(std::sync::atomic::Ordering::Acquire) {
+                // What the parent has after the fork, its child had at its start.
+                let before = mode();
+                let status = status_of(|| process::exit(if before == 2 && getppid() != -77 { 1 } else { 0 }))?;
+                want(status == 0, format!("a child of a thread with a filter ended with status {status:#x}"))?;
+                done += 1;
+            }
+            want(mode() == 2, "the thread that forks has no filter")?;
+            let status = status_of(|| process::exit(if getppid() == -77 { 0 } else { 1 }))?;
+            want(status == 0 && done > 0, format!("the last child ended with status {status:#x} after {done}"))
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        let nnp = set_nnp();
+        let gave = install_with(FLAG_TSYNC, &on(nr::GETPPID, ERRNO | 77));
+        std::thread::sleep(Duration::from_millis(20));
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        let forked = forker.join().map_err(|_| String::from("the thread that forks panicked"))?;
+        ok("PR_SET_NO_NEW_PRIVS", nnp)?;
+        ok("TSYNC beside forks", gave)?;
+        forked
+    })?;
+    // Root needs no no_new_privs, and then gives none.
+    as_account(None, || {
+        let (gave, seen) = with_running(&[None], |_| install_with(FLAG_TSYNC, &on(nr::GETPPID, ERRNO | 77)))?;
+        ok("root's TSYNC", gave)?;
+        want(seen[0][1..] == [0, 2, -77], format!("after root's TSYNC a thread has {:?}", seen[0]))
     })
 }
 

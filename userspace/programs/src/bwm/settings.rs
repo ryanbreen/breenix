@@ -13,9 +13,9 @@ impl Paths {
     }
 }
 #[derive(Clone, Debug, PartialEq)]
-pub struct Settings { pub font_size: f32, pub clock_visible: bool, pub display_mode: Option<(u32, u32)>, pub display_scale: Option<u32>, pub look: Option<String>, pub warnings: Vec<String> }
+pub struct Settings { pub font_size: f32, pub clock_visible: bool, pub display_mode: Option<(u32, u32)>, pub display_scale: Option<u32>, pub look: Option<String>, pub light: bool, pub warnings: Vec<String> }
 impl Default for Settings {
-    fn default() -> Self { Self { font_size: 14.0, clock_visible: true, display_mode: None, display_scale: None, look: None, warnings: Vec::new() } }
+    fn default() -> Self { Self { font_size: 14.0, clock_visible: true, display_mode: None, display_scale: None, look: None, light: false, warnings: Vec::new() } }
 }
 impl Settings {
     /// Read `key=value` lines and `#` comments. A line that cannot be used costs only itself: it
@@ -54,6 +54,8 @@ impl Settings {
             }
             // The name is `look`'s to know; bwm reports one that it does not.
             "look" => self.look = Some(data.into()),
+            // breengel::look reads this one again and again, for the widgets of each program.
+            "appearance" => self.light = match data { "light" => true, "dark" => false, _ => return Err("not dark or light") },
             _ => return Err("no such setting"),
         }
         Ok(())

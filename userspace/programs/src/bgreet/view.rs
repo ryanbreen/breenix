@@ -19,10 +19,18 @@ use libgfx::surface::Surface;
 pub const FIELD: Color = Color::rgb(15, 20, 35);
 /// Text on the field: the splash's wordmark, dimmed.
 const ON_FIELD: Color = Color::rgb(150, 160, 185);
-/// A form's labels and hints, brighter than the look's secondary text so that they read on the
+/// Whether the card is light, as on a light desktop.
+fn light(theme: &Theme) -> bool {
+    theme.text_primary.r < 128
+}
+/// A form's labels and hints, brighter than a dark look's secondary text so that they read on the
 /// card.
-const LABEL: Color = Color::rgb(186, 191, 205);
-const CAPS: Color = Color::rgb(240, 180, 80);
+fn label(theme: &Theme) -> Color {
+    if light(theme) { theme.text_secondary } else { Color::rgb(186, 191, 205) }
+}
+fn caps(theme: &Theme) -> Color {
+    if light(theme) { Color::rgb(150, 92, 0) } else { Color::rgb(240, 180, 80) }
+}
 
 const CARD_W: i32 = 368;
 const CARD_PAD: i32 = 32;
@@ -153,7 +161,7 @@ impl Pen<'_> {
 
 fn tone(tone: Tone, theme: &Theme) -> Color {
     match tone {
-        Tone::Quiet => LABEL,
+        Tone::Quiet => label(theme),
         Tone::Good => theme.dialog.good_text,
         Tone::Bad => theme.dialog.error_text,
     }
@@ -245,20 +253,25 @@ fn person(pen: &mut Pen, account: &Listed, r: Rect, fixture: bool, chosen: bool,
     let wide = r.right() - 10 - x;
     let size = if fixture { theme.text.body } else { theme.text.heading };
     let login = login_line(account);
+    let (ink, dim) = if chosen && focused && light(theme) {
+        (theme.text_active, theme.text_active)
+    } else {
+        (theme.text_primary, label(theme))
+    };
     if fixture {
         let login_w = login.map_or(0, |l| text_width_at(l.as_bytes(), theme.text.small, theme));
         let name = fit(&account.full_name, wide - login_w - 8, size, theme);
-        pen.label(&name, Rect::new(x, r.y, wide, r.h), Align::Left, size, theme.text_primary);
-        pen.label(login.unwrap_or(""), Rect::new(x, r.y, wide, r.h), Align::Right, theme.text.small, LABEL);
+        pen.label(&name, Rect::new(x, r.y, wide, r.h), Align::Left, size, ink);
+        pen.label(login.unwrap_or(""), Rect::new(x, r.y, wide, r.h), Align::Right, theme.text.small, dim);
         return;
     }
     let name = fit(&account.full_name, wide, size, theme);
     let Some(login) = login else {
-        pen.label(&name, Rect::new(x, r.y, wide, r.h), Align::Left, size, theme.text_primary);
+        pen.label(&name, Rect::new(x, r.y, wide, r.h), Align::Left, size, ink);
         return;
     };
-    pen.label(&name, Rect::new(x, r.y + 7, wide, 18), Align::Left, size, theme.text_primary);
-    pen.label(login, Rect::new(x, r.y + 25, wide, 16), Align::Left, theme.text.small, LABEL);
+    pen.label(&name, Rect::new(x, r.y + 7, wide, 18), Align::Left, size, ink);
+    pen.label(login, Rect::new(x, r.y + 25, wide, 16), Align::Left, theme.text.small, dim);
 }
 
 /// Where the card's rows go: what each holds, in order.
@@ -398,7 +411,7 @@ pub fn render(fb: &mut Surface, model: &Model, clock: &str, pointer: Pointer, ma
             Row::Title(text, size) => pen.title(text, r, size),
             Row::Text(text) => {
                 let text = fit(&text, r.w, theme.text.body, theme);
-                pen.label(&text, r, Align::Center, theme.text.body, LABEL);
+                pen.label(&text, r, Align::Center, theme.text.body, label(theme));
             }
             Row::Notice(text) => {
                 pen.round(r, theme.radius + 2, theme.widget_bg_active);
@@ -419,15 +432,15 @@ pub fn render(fb: &mut Surface, model: &Model, clock: &str, pointer: Pointer, ma
                 }
                 let sign = if model.expanded { "\u{25be}" } else { "\u{25b8}" };
                 let inside = Rect::new(r.x + 10, r.y, r.w - 20, r.h);
-                pen.label(sign, Rect::new(inside.x + 4, r.y, 24, r.h), Align::Center, theme.text.body, LABEL);
-                pen.label("Other accounts", Rect::new(inside.x + PERSON_AVATAR + 12, r.y, inside.w, r.h), Align::Left, theme.text.body, LABEL);
-                pen.label(&(model.accounts.len() - model.people).to_string(), inside, Align::Right, theme.text.small, LABEL);
+                pen.label(sign, Rect::new(inside.x + 4, r.y, 24, r.h), Align::Center, theme.text.body, label(theme));
+                pen.label("Other accounts", Rect::new(inside.x + PERSON_AVATAR + 12, r.y, inside.w, r.h), Align::Left, theme.text.body, label(theme));
+                pen.label(&(model.accounts.len() - model.people).to_string(), inside, Align::Right, theme.text.small, label(theme));
                 hit(target, r);
             }
             Row::Label(focus, text) => {
-                pen.label(text, r, Align::Left, theme.text.body, LABEL);
+                pen.label(text, r, Align::Left, theme.text.body, label(theme));
                 if model.caps && model.focus == focus && live {
-                    pen.label("Caps Lock is on", r, Align::Right, theme.text.small, CAPS);
+                    pen.label("Caps Lock is on", r, Align::Right, theme.text.small, caps(theme));
                 }
             }
             Row::Secret(focus) => {

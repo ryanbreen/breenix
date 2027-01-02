@@ -1167,6 +1167,31 @@ pub fn datetime_hours() -> CaseResult {
     Ok(logged(&helper_lines(offset)?, "pfhours", "24", "ok", "hours")?)
 }
 
+/// An open window follows the desktop's appearance, and an administrator changes that with one press and no
+/// password.
+pub fn appearance() -> CaseResult {
+    let _back = TimeBack::save()?;
+    let admin = Account::add("pflight", TIME_PASS, true)?;
+    let offset = auth_log_len();
+    let mut t = launch("appearance", admin.uid()?)?;
+    let session = format!("{}/etc/bwm.conf", t.config_root());
+    std::fs::remove_file(&session).and_then(|()| std::os::unix::fs::symlink(DESKTOP_SETTINGS, &session)).map_err(|e| format!("{session}: {e}"))?;
+    let shows = |tree: &Tree, light: bool| node(tree, "appearance").is_some_and(|v| v["light"] == light);
+    t.wait_tree(|tree| shows(tree, false))?;
+    // Somebody else's change reaches the window as an event.
+    std::fs::write(DESKTOP_SETTINGS, "appearance=light\n").map_err(|e| format!("{DESKTOP_SETTINGS}: {e}"))?;
+    t.wait_tree(|tree| shows(tree, true))?;
+    tab_to(&mut t, "light-appearance")?;
+    t.key(SPACE, &[])?;
+    t.wait_tree(|tree| tree.root.value["status"] == "The desktop is dark" && shows(tree, false))?;
+    t.finish()?;
+    let settings = String::from_utf8_lossy(&read_optional(DESKTOP_SETTINGS)?.unwrap_or_default()).into_owned();
+    if settings != "appearance=dark\n" {
+        return Err(format!("the dark desktop is not in {DESKTOP_SETTINGS}: {settings:?}").into());
+    }
+    Ok(logged(&helper_lines(offset)?, "pflight", "dark", "ok", "appearance")?)
+}
+
 pub fn datetime_zone() -> CaseResult {
     let mut back = TimeBack::save()?;
     // The case compiles a zone that no image has with zic.

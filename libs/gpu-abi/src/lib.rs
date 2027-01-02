@@ -102,6 +102,8 @@ pub mod errno {
     pub const EFAULT: i64 = 14;
     pub const ENODEV: i64 = 19;
     pub const EINVAL: i64 = 22;
+    /// The process has as many textures, targets, and buffers as it may have.
+    pub const EMFILE: i64 = 24;
     pub const ENOSYS: i64 = 38;
     pub const ETIMEDOUT: i64 = 110;
     /// The context is gone: the watchdog gave it up or the device was reset. No call in it

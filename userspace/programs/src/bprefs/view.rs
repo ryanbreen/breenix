@@ -3,7 +3,8 @@
 //! Logical units throughout; this file calls libbui and libgfx only, so the host renderer
 //! draws exactly what the app draws.
 use crate::about;
-use crate::app::{self, capitalized, sentence, App, Button, Loaded, Pane, UserRow, Users, BUTTONS, MANUAL_TIME_LASTS, NET_BUTTONS, PANES, TIME_BUTTONS};
+use crate::app::{self, capitalized, sentence, App, Button, Loaded, Pane, Switch, UserRow, Users, APPEARANCE_IS, BUTTONS, MANUAL_TIME_LASTS, NET_BUTTONS, PANES, TIME_BUTTONS};
+use crate::rules::Refusal;
 use crate::{datetime, network};
 use libbui::text::{self, Align};
 use libbui::theme::Hue;
@@ -34,6 +35,7 @@ const USERS: &str = "users";
 const INTERFACES: &str = "interfaces";
 const RETRY: &str = "retry";
 const HOURS: &str = "clock-24-hour";
+const LIGHT: &str = "light-appearance";
 
 pub struct Prefs {
     pub app: App,
@@ -142,8 +144,8 @@ impl Prefs {
     fn took(&mut self, event: FormEvent) -> bool {
         match event {
             FormEvent::Pressed(key) => self.press(&key),
-            FormEvent::Toggled(key, on) if key == HOURS => {
-                self.app.set_hours(on);
+            FormEvent::Toggled(key, on) if key == HOURS || key == LIGHT => {
+                self.app.turn(if key == HOURS { Switch::Hours(on) } else { Switch::Light(on) });
                 self.refresh();
             }
             FormEvent::Selected(key, i) => {
@@ -296,7 +298,7 @@ impl Prefs {
         flag(&mut children[0], Flag::Focused, self.focused() == PANE_LIST);
 
         let mut parts = self.form.tree_nodes("form", Some("prefs"), window, theme);
-        for key in [INTERFACES, RETRY, HOURS] {
+        for key in [INTERFACES, RETRY, HOURS, LIGHT] {
             rename(&mut parts, &format!("form/{key}"), key);
         }
         // The pane's state, on the list it has or else on the form as a whole.
@@ -477,6 +479,7 @@ fn state_value(app: &App) -> Value {
             "service": d.service.as_ref().map(|s| json!({"state": s.state, "pid": s.pid, "starts": s.starts})),
             "sync": d.sync.as_ref().map(|s| json!({"syncs": s.syncs, "last_ms": s.last_ms, "source": s.source})),
         })),
+        (Pane::Appearance, ..) => json!({"error": Value::Null, "light": app.light}),
         _ => Value::Null,
     }
 }
@@ -490,6 +493,8 @@ fn failure(app: &App) -> Option<&str> {
         Pane::Users => failed(&app.users),
         Pane::Network => failed(&app.network),
         Pane::DateTime => failed(&app.datetime),
+        // Whether a change is offered is for the accounts to say.
+        Pane::Appearance => failed(&app.users),
     };
     error.map(String::as_str)
 }
@@ -521,6 +526,7 @@ fn sections(app: &App) -> Vec<Section> {
         }
         Pane::Network => out.extend(app.network().map(|n| network_sections(app, n)).into_iter().flatten()),
         Pane::DateTime => out.extend(app.datetime().map(|d| datetime_sections(app, d)).into_iter().flatten()),
+        Pane::Appearance => out.push(appearance_section(app)),
     }
     out
 }
@@ -631,7 +637,7 @@ fn datetime_sections(app: &App, d: &datetime::DateTime) -> Vec<Section> {
             .row(button(Button::SetTime, "Time", &time, "Set\u{2026}"))
             .row(button(Button::SetZone, "Time zone", &d.zone.shown(), "Change\u{2026}"))
             // Offered to whom the helper would take it from, as the zone is.
-            .row(Row::switch(HOURS, "24-hour clock", app.hours.unwrap_or(d.hours_24)).enabled(app.available(Button::SetZone)))
+            .row(Row::switch(HOURS, "24-hour clock", if let Some(Switch::Hours(on)) = app.switch { on } else { d.hours_24 }).enabled(app.available(Button::SetZone)))
             .note(&lasts),
         Section::new("Network Time")
             .row(button(Button::NetworkTime, "Network time", now, turn))
@@ -639,6 +645,20 @@ fn datetime_sections(app: &App, d: &datetime::DateTime) -> Vec<Section> {
             .row(Row::value("time-client", "Time client", &service_label(&d.service)))
             .row(Row::value("synchronized", "Last synchronized", &synced)),
     ]
+}
+
+fn appearance_section(app: &App) -> Section {
+    let light = match app.switch {
+        Some(Switch::Light(on)) => on,
+        _ => app.light,
+    };
+    let why = app.light_disabled();
+    Section::new("Desktop")
+        .row(Row::switch(LIGHT, "Light appearance", light).enabled(why.is_none()))
+        .note(&why.map_or_else(|| APPEARANCE_IS.to_string(), |why| capitalized(match why {
+            Refusal::NotAdmin => "only administrators can change how the desktop looks",
+            why => why.message(),
+        })))
 }
 
 /// A button's whole name, for the UI tree and for a button without a label beside it.
@@ -738,6 +758,7 @@ fn pane_hue(pane: Pane) -> Hue {
         Pane::Users => Hue::Orange,
         Pane::Network => Hue::Teal,
         Pane::DateTime => Hue::Purple,
+        Pane::Appearance => Hue::Graphite,
     }
 }
 
@@ -747,6 +768,7 @@ fn description(pane: Pane) -> &'static str {
         Pane::Users => "Who can sign in to this computer.",
         Pane::Network => "How this computer reaches the network.",
         Pane::DateTime => "This computer\u{2019}s clock, time zone, and network time.",
+        Pane::Appearance => "How this computer\u{2019}s desktop looks.",
     }
 }
 
@@ -844,7 +866,7 @@ fn draw_account(fb: &mut Surface, app: &App, user: &UserRow, r: Rect, (side, ini
 }
 
 /// A pane's coloured tile with its glyph: an "i" for About, a head and shoulders for Users, a
-/// globe for Network, and a clock for Date & Time. Proportions are of the tile's side.
+/// globe for Network, a clock for Date & Time, and a disc that is half light for Appearance. Proportions are of the tile's side.
 fn draw_pane_tile(fb: &mut Surface, pane: Pane, tile: Rect, radius: i32, theme: &Theme) {
     let back = group::hue(theme, pane_hue(pane));
     group::draw_tile(fb, &tile, radius, back);
@@ -865,6 +887,14 @@ fn draw_pane_tile(fb: &mut Surface, pane: Pane, tile: Rect, radius: i32, theme: 
             let body = s * 17 / 24;
             fb.push_clip(Clip::new(left, top, s, s * 20 / 24));
             smooth::disc(fb, cx - body / 2, top + s * 14 / 24, body, color);
+            fb.pop_clip();
+        }
+        Pane::Appearance => {
+            let (d, w) = (s * 16 / 24, (s * 2 / 24).max(1));
+            let (x, y) = (cx - d / 2, top + (s - d) / 2);
+            smooth::disc(fb, x, y, d, color);
+            fb.push_clip(Clip::new(cx, y, d - d / 2, d));
+            smooth::disc(fb, x + w, y + w, d - 2 * w, back);
             fb.pop_clip();
         }
         Pane::Network | Pane::DateTime => {

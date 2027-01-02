@@ -97,6 +97,10 @@ VM's Rust toolchain builds links that toolchain's own C library, so the same hol
 commit's and `provision` it, as under "Set it up" below. A VM that runs says what it has, and for one that is stopped
 `kernel` reads it from the system disk.
 
+A system that got such a kernel another way says so itself: init compares the number in
+`/proc/sys/kernel/breenix_programs` with its own (`libs/libbreenix/src/programs.rs`), and prints a line on the console at
+each boot, and above the login prompt when the desktop does not start.
+
 The VM can go on running during the build, and both disks stay as they are.
 `/proc/version` in the guest names the kernel's commit. `vm/source-commit` still
 names the system disk's.
