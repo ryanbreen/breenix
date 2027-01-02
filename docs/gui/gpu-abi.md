@@ -674,7 +674,7 @@ Work is what a stream costs the device, and the 2³¹ steps are the limit for al
 |---|---|
 | each command | 2¹² |
 | each instance, whether it keeps a pixel or not | 2⁸ |
-| each time that the device begins on a target | 2¹⁹ |
+| each time that the device begins on a target, and each copy that blended draws need | 2¹⁹ |
 | each pixel that is drawn | its pipeline's per-fragment steps (`solid` and `copy`: 1) |
 
 The device begins on a target for a `CLEAR` of all of it, for a `COPY`, and for the first draw after either or
@@ -746,10 +746,12 @@ primitive order and giving each new draw a fresh GPU destination snapshot. Inval
 nonzero unused parameters are EINVAL, code 21. Each blended draw reserves scratch for its
 write rectangle union in the target's format, and copies that union before drawing.
 The copy sees earlier draws in the same context. The estimate includes its copied pixels,
-in addition to the pipeline's fragment work. Blended draws of one BEGIN may share a copy that
-also takes the pixels between their write rectangles: each after the first is charged 65,536
-steps for them, or the target's pixels if it has fewer, up to 2²⁴ steps in one submission. No
-blend uses fixed-function blending.
+in addition to the pipeline's fragment work. Blended draws of one BEGIN that keep apart share a
+copy, which also takes the pixels between their write rectangles: at most 65,536 for one draw and
+2²⁴ in one submission, each of them a step. A blended draw that lies on what was drawn since the
+last copy needs another, for which VirGL leaves the render pass and comes back: that counts 2¹⁹
+steps, as a BEGIN of another target does. The check and the VirGL translation go by one rule for
+it, BreenGL's `blend::Group`. No blend uses fixed-function blending.
 
 <!-- claim-lint:ok: Proposed budgets implementing docs/gui/gpu.md section 1.4.1. -->
 Per-fragment weights are: copy_scaled and nearest_scaled 8192; over and over_straight 128;

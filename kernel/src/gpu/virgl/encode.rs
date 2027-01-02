@@ -23,7 +23,7 @@ use host_rows::Rows;
 use alloc::vec::Vec;
 
 use gpu_abi::float::{ratio_bits, scaled_int_bits};
-use gpu_abi::limits;
+use gpu_abi::breengel::blend::Group;
 use gpu_abi::stream::{self, cmd as bgl, TargetInfo, Words};
 
 use super::wire::{self, ccmd, cmd0, obj, pipe};
@@ -655,8 +655,8 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
     let mut alike: [Alike; 4] = core::array::from_fn(|_| Alike { params: [0; 16], round: [0; 4], verts: Vec::new() });
     // The blended draws before this word have what they blend with in the scratch texture.
     let mut staged = 0;
-    // The pixels between those draws that their copies may still take.
-    let mut between = limits::COPIES_BETWEEN;
+    // Which blended draws share a copy: the rule that the stream's price was counted with.
+    let mut group = Group::new();
     while at < words.len() {
         let code = words.word(at);
         let len = words.word(at + 1) as usize;
@@ -877,14 +877,14 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                 bind_programs(enc,o,&mut programs,if p == gpu_abi::pipeline::COPY { Bound::Copy } else { Bound::Catalogue(p) });
                 let tex = b.source(texture);
                 if let Some(tex) = tex { bind_view_at(enc,o,&tex,0); }
-                if d::blended(p) && drawn_box(words, at, b, &t.info, scissor).is_some() {
+                if let Some(drawn) = d::blended(p).then(|| drawn_box(words, at, b, &t.info, scissor)).flatten() {
                     let via = scratch[usize::from(t.info.format == gpu_abi::format::R8G8B8A8)];
                     if at >= staged {
-                        let (boxes, end) = stage(words, at, b, current_handle, &t.info, scissor, &mut between);
-                        for [x0, y0, x1, y1] in boxes.iter() {
+                        group.begin(drawn);
+                        staged = group_end(&mut group, words, at + len, b, current_handle, &t.info, scissor);
+                        for &[x0, y0, x1, y1] in group.copies() {
                             copy_region(enc, via, x0, y0, t.id, x0, y0, x1 - x0, y1 - y0);
                         }
-                        staged = end;
                     }
                     bind_view_at(enc,o,&SourceRes{id:via,format:t.format,width:t.info.width,height:t.info.height},1);
                 }
@@ -974,48 +974,6 @@ struct Alike {
     verts: Vec<u32>,
 }
 
-/// At most `N` boxes, `[x0, y0, x1, y1]` each.
-struct Boxes<const N: usize> {
-    at: [[u32; 4]; N],
-    len: usize,
-}
-
-impl<const N: usize> Boxes<N> {
-    fn new() -> Self {
-        Self { at: [[0; 4]; N], len: 0 }
-    }
-    fn iter(&self) -> impl Iterator<Item = [u32; 4]> + '_ {
-        self.at[..self.len].iter().copied()
-    }
-    fn has_room(&self) -> bool {
-        self.len < N
-    }
-    fn push(&mut self, value: [u32; 4]) -> bool {
-        let room = self.has_room();
-        if room {
-            self.at[self.len] = value;
-            self.len += 1;
-        }
-        room
-    }
-    /// Add a box to copy: to one that it lies near, with what is between them, or its own.
-    /// Copying some pixels more costs less than another copy. `between` is how many the
-    /// submission may still copy so, which its estimate charged (`gpu_abi::limits`).
-    fn join(&mut self, value: [u32; 4], between: &mut u64) -> bool {
-        let area = |r: [u32; 4]| u64::from(r[2] - r[0]) * u64::from(r[3] - r[1]);
-        for old in &mut self.at[..self.len] {
-            let both = union(*old, value);
-            let more = area(both).saturating_sub(area(*old) + area(value));
-            if more <= limits::COPY_BETWEEN.min(*between) {
-                *between -= more;
-                *old = both;
-                return true;
-            }
-        }
-        self.push(value)
-    }
-}
-
 fn meets(a: [u32; 4], b: [u32; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
@@ -1041,44 +999,39 @@ fn drawn_box(words: &(impl Words + ?Sized), at: usize, b: &impl Bindings, target
     round
 }
 
-/// What to copy to the scratch texture before the blended draw at `at`, and the word up to
-/// which blended draws need no copy of their own. A copy ends the device's render pass, so
-/// the draws that follow into places nothing has drawn since share it: a line of text takes
-/// one pass and not one for each character.
-fn stage(words: &(impl Words + ?Sized), mut at: usize, b: &impl Bindings, handle: u64, target: &TargetInfo, mut scissor: Option<[i32; 4]>, between: &mut u64) -> (Boxes<4>, usize) {
-    let mut copies = Boxes::new();
-    let mut drawn = Boxes::<64>::new();
+/// The word up to which the draws from `at` on are in `group`, which began with the blended draw before them. Their copies
+/// are made before that draw: a copy ends the device's render pass.
+fn group_end(group: &mut Group, words: &(impl Words + ?Sized), mut at: usize, b: &impl Bindings, handle: u64, target: &TargetInfo, mut scissor: Option<[i32; 4]>) -> usize {
     while at < words.len() {
-        match words.word(at) {
-            bgl::SCISSOR => scissor = Some([2, 3, 4, 5].map(|k| words.word(at + k) as i32)),
+        let goes_on = match words.word(at) {
+            bgl::SCISSOR => {
+                scissor = Some([2, 3, 4, 5].map(|k| words.word(at + k) as i32));
+                true
+            }
             bgl::DRAW => {
                 let rects = (0..words.word(at + 4) as usize).map(|n| [0, 1, 2, 3].map(|k| words.word(at + 5 + 4 * n + k) as i32));
-                if !rects.filter_map(|r| stream::clipped(r, target.width, target.height, scissor)).all(|r| drawn.push(r)) { break; }
+                rects.filter_map(|r| stream::clipped(r, target.width, target.height, scissor)).all(|r| group.plain(r))
             }
             bgl::COPY => {
                 let [source, destination] = [2, 8].map(|k| words.word(at + k) as u64 | (words.word(at + k + 1) as u64) << 32);
-                let Some(from) = b.source(source) else { break };
-                if source == destination || destination != handle { break; }
                 let r = [4, 5, 6, 7, 10, 11].map(|k| words.word(at + k));
-                if let Some([_, _, w, h, x, y]) = stream::copy_clip(r, [from.width, from.height], [target.width, target.height]) {
-                    if !drawn.push([x, y, x + w, y + h]) { break; }
+                match b.source(source).filter(|_| source != destination && destination == handle) {
+                    Some(from) => stream::copy_clip(r, [from.width, from.height], [target.width, target.height])
+                        .is_none_or(|[_, _, w, h, x, y]| group.plain([x, y, x + w, y + h])),
+                    None => false,
                 }
             }
-            gpu_abi::draw::COMMAND => {
-                if let Some(r) = drawn_box(words, at, b, target, scissor) {
-                    // Before its copy is taken, or it would be made again with the next ones.
-                    if !drawn.has_room() { break; }
-                    if gpu_abi::draw::blended(words.word(at + 2)) {
-                        if drawn.iter().any(|d| meets(d, r)) || !copies.join(r, between) { break; }
-                    }
-                    if !drawn.push(r) { break; }
-                }
-            }
-            _ => break,
+            gpu_abi::draw::COMMAND => drawn_box(words, at, b, target, scissor).is_none_or(|r| {
+                if gpu_abi::draw::blended(words.word(at + 2)) { group.blended(r).is_some() } else { group.plain(r) }
+            }),
+            _ => false,
+        };
+        if !goes_on {
+            break;
         }
         at += words.word(at + 1) as usize;
     }
-    (copies, at)
+    at
 }
 
 /// The two triangles of a clipped rectangle, as clip coordinates.
