@@ -1055,6 +1055,11 @@ fn main() {
                 validation.invalidate_scene();
                 gpu.repaint_all();
                 full_redraw = true;
+                // A window looks for it when an event comes, so an idle one hears of its focus once more.
+                for win in &windows {
+                    let has_focus = stack.focus() == Some(win.window_id);
+                    input::send_id(win.window_id, if has_focus { Input::FocusGained } else { Input::FocusLost });
+                }
             }
         }
         if clock.due() && clock_pace.ready(pacing_ns(),

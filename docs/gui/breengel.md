@@ -563,7 +563,8 @@ gives it `local_time::hours_24()`. File names, logs, and formats that programs r
 
 The desktop is a dark one unless `appearance=light` is in `/etc/bwm.conf`, the switch on Preferences' Appearance page.
 bwm looks at the file once a second, and each window four times a second while it handles events, by the file's date
-and size alone. A window then has the toolkit's look for it (`Theme::light()`, or the product's) and gets
+and size alone. When bwm sees another appearance it tells each window once more whether it has the focus, so an
+idle window looks too. A window then has the toolkit's look for it (`Theme::light()`, or the product's) and gets
 `Event::AppearanceChanged { dark }`; an app of `breengel::app` is laid out and drawn again. `breengel::look::dark()` says
 which one it is. A `look=` line names a look for good, so bwm and the widgets keep that one, while `dark()` still
 says what the setting is. The terminal keeps its own colors, which are light on dark.
